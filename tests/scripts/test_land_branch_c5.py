@@ -240,15 +240,14 @@ def test_a_grant_that_cannot_be_written_starts_nothing(bs, monkeypatch):
 def test_interrupt_stops_every_child_and_records_it(bs, monkeypatch):
     monkeypatch.setenv("LB_SLEEP", "30")
     todo = _todo(bs, ["a", "b"], monkeypatch)
-    real_sleep = time_sleep = lb.time.sleep
     calls = []
 
-    def interrupt(s):
-        calls.append(s)
+    def interrupt():
+        calls.append(1)
         if len(calls) == 11:          # one interrupt, as Ctrl-C sends
             raise KeyboardInterrupt
-        real_sleep(0.05)
-    monkeypatch.setattr(lb.time, "sleep", interrupt)
+        lb.time.sleep(0.05)
+    monkeypatch.setattr(lb, "poll_sleep", interrupt)
     out = {}
     with pytest.raises(KeyboardInterrupt):
         _run_bs(bs, todo, out=out)
@@ -259,7 +258,6 @@ def test_interrupt_stops_every_child_and_records_it(bs, monkeypatch):
     for s in starts:                  # the child is gone, so its suite lock is released
         with pytest.raises(ProcessLookupError):
             os.kill(s["pid"], 0)
-    del time_sleep
 
 
 # ---- each surviving or timed-out mutant of the 2116665f run gets a row here (S1 22:02 handoff)
@@ -373,11 +371,23 @@ def test_reused_state_table(bs, monkeypatch, env, state):
     assert _run_bs(bs, _todo(bs, ["a"], monkeypatch))["a"]["state"] == state
 
 
+def test_the_poll_loop_sleeps_through_its_seam_for_the_poll_interval(bs, monkeypatch):
+    slept, polls = [], []
+    real = lb.poll_sleep
+    monkeypatch.setattr(lb, "poll_sleep", lambda: polls.append(1) or lb.time.sleep(0.05))
+    _run_bs(bs, _todo(bs, ["a"], monkeypatch))
+    assert polls
+    monkeypatch.setattr(lb.time, "sleep", slept.append)
+    real()
+    assert lb.SUITE_POLL_S in slept
+
+
 def test_no_poll_sleep_when_nothing_is_running(bs, monkeypatch):
-    """Every branch held at its lock: nothing ever runs, so the loop never sleeps."""
+    """Every branch held at its lock: nothing ever runs, so the loop never sleeps. The seam is
+    the loop's own: patching time.sleep counted other threads' sleeps in a full suite run."""
     monkeypatch.setenv("LB_HELD", "a,b")
     calls = []
-    monkeypatch.setattr(lb.time, "sleep", lambda s: calls.append(s))
+    monkeypatch.setattr(lb, "poll_sleep", lambda: calls.append(1))
     res = _run_bs(bs, _todo(bs, ["a", "b"], monkeypatch))
     assert {r["state"] for r in res.values()} == {"held"}
     assert calls == []
@@ -395,19 +405,13 @@ def test_interrupt_kills_a_child_that_ignores_sigterm(bs, monkeypatch):
     def short_wait(self, timeout=None):
         return real_wait(self, timeout=0.5 if timeout == 30 else timeout)
     monkeypatch.setattr(subprocess.Popen, "wait", short_wait)
-    real_sleep = _t.sleep
 
-    fired = []
-
-    def interrupt(s):
-        if fired:                         # Popen.wait(timeout) sleeps too: interrupt once
-            return real_sleep(s)
+    def interrupt():
         deadline = _t.monotonic() + 5     # SIGTERM only once the child has set SIG_IGN
         while _t.monotonic() < deadline and not [x for x in _times(bs) if x["ev"] == "start"]:
-            real_sleep(0.02)
-        fired.append(1)
+            _t.sleep(0.02)
         raise KeyboardInterrupt
-    monkeypatch.setattr(lb.time, "sleep", interrupt)
+    monkeypatch.setattr(lb, "poll_sleep", interrupt)
     out = {}
     t0 = _t.monotonic()
     with pytest.raises(KeyboardInterrupt):

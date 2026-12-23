@@ -1119,7 +1119,7 @@ def ready_branch(repo, name, files):
     return wt, tip
 
 
-PF_OK = {"ok": True, "runs": [], "failing": [], "data_changed": [], "problem": None,
+PF_OK = {"ok": True, "runs": [], "failing": [], "problem": None,
          "duration_s": 0.1}
 
 
@@ -2402,7 +2402,7 @@ def test_preflight_selects_live_data_tests_and_the_backlog_file(pf_main):
     assert [(r["select"], r["rc"], r["collected"], r["passed"]) for r in pf["runs"]] == [
         ("-m live_data tests", 0, 1, 1),
         ("tests/scripts/test_workstream_backlog.py", 0, 1, 1)]
-    assert pf["failing"] == [] and pf["data_changed"] == [] and pf["problem"] is None
+    assert pf["failing"] == [] and pf["problem"] is None
 
 
 def test_preflight_stops_on_a_stale_header_in_under_60_s(pf_main):
@@ -2457,30 +2457,132 @@ def test_preflight_ignores_caller_pytest_addopts(pf_main, monkeypatch):
     assert pf["ok"], pf
 
 
-@pytest.mark.parametrize("target", ["data/written.md", "memory/lessons.md"])
-def test_preflight_refuses_when_a_test_writes_live_data(pf_main, target):
+WRITERS = [
+    ("new data file", "pathlib.Path('data/written.md').write_text('x')", "data/written.md"),
+    ("memory file", "pathlib.Path('memory/other.md').write_text('longer')", "memory/other.md"),
+    ("append", "open('data/notes.md', 'a').write('x')", "data/notes.md"),
+    ("delete", "pathlib.Path('data/notes.md').unlink()", "data/notes.md"),
+    ("rename over", "pathlib.Path('scratch').write_text('x'); "
+                    "pathlib.Path('scratch').rename('data/notes.md')", "data/notes.md"),
+    ("child process", "import subprocess; subprocess.run(['/bin/sh', '-c', "
+                      "'echo x > data/notes.md'], check=True, capture_output=True)",
+     "data/notes.md"),
+]
+
+
+@pytest.mark.parametrize("act,target", [w[1:] for w in WRITERS], ids=[w[0] for w in WRITERS])
+def test_preflight_denies_a_test_that_writes_live_data(pf_main, act, target):
+    """The write fails, the test is named, and the live file is as it was."""
     (pf_main / "tests" / "test_writer.py").write_text(
         "import pathlib, pytest\n\n\n@pytest.mark.live_data\ndef test_writes():\n"
-        f"    pathlib.Path({target!r}).write_text('written by a test, longer\\n')\n")
+        f"    {act}\n")
     _pf_commit(pf_main)
+    f = pf_main / target
+    before = f.read_text() if f.exists() else None
     pf = lb.preflight(pf_main)
-    assert not pf["ok"] and pf["problem"] is None
-    assert pf["data_changed"] == [target]
+    assert not pf["ok"] and pf["failing"] == ["tests.test_writer::test_writes"]
+    assert (f.read_text() if f.exists() else None) == before
+
+
+def test_preflight_refusal_says_when_a_test_writes_live_data(pf_main):
+    (pf_main / "tests" / "test_writer.py").write_text(
+        "import pathlib, pytest\n\n\n@pytest.mark.live_data\ndef test_writes():\n"
+        "    pathlib.Path('data/written.md').write_text('x')\n")
+    _pf_commit(pf_main)
+    msg = lb.preflight_refusal(lb.preflight(pf_main))
+    assert "test_writes" in msg and "A preflight test writes live data" in msg
+    (pf_main / "tests" / "test_writer.py").unlink()
+    _pf_commit(pf_main)
+    (pf_main / "data" / "notes.md").write_text("broken\n")
+    assert "writes live data" not in lb.preflight_refusal(lb.preflight(pf_main))
+
+
+@pytest.mark.parametrize("rel", ["data/networking.md", "data/workstreams/a.md",
+                                 "memory/other.md", "memory/canonical-sidecar/x.md"])
+def test_preflight_passes_while_another_session_writes_live_data(pf_main, rel):
+    """Root fix 2 (orchestration.md, 2026-12-21): mail capture wrote data/networking.md during
+    the preflight and the landing was refused."""
+    f = pf_main / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("STATUS: active\n")
+    (pf_main / "tests" / "test_wait.py").write_text(
+        "import pathlib, time, pytest\n\n\n@pytest.mark.live_data\ndef test_waits():\n"
+        f"    p = pathlib.Path({rel!r})\n    end = time.monotonic() + 20\n"
+        "    while 'other session' not in p.read_text():\n"
+        "        assert time.monotonic() < end\n        time.sleep(0.02)\n")
+    _pf_commit(pf_main)
+    other = subprocess.Popen(["/bin/sh", "-c", 'sleep 0.5; echo "other session" >> "$1"', "sh",
+                              str(f)])
+    try:
+        pf = lb.preflight(pf_main)
+    finally:
+        other.wait()
+    assert pf["ok"], pf
+    assert pf["retried"] == [] and "other session" in f.read_text()
+
+
+def _fails_until(pf_main, runs):
+    """A live test that fails its first `runs` runs (counted outside data/ and memory/)."""
+    (pf_main / "tests" / "test_racy.py").write_text(
+        "import pathlib, pytest\n\n\n@pytest.mark.live_data\ndef test_racy():\n"
+        f"    p = pathlib.Path({str(pf_main.parent / 'count')!r})\n"
+        "    n = len(p.read_text()) if p.exists() else 0\n    p.write_text('x' * (n + 1))\n"
+        f"    assert n >= {runs}\n")
+    _pf_commit(pf_main)
+    return pf_main.parent / "count"
+
+
+def test_preflight_runs_a_failing_selection_once_more(pf_main):
+    count = _fails_until(pf_main, 1)
+    pf = lb.preflight(pf_main)
+    assert pf["ok"] and pf["failing"] == [] and "tail" not in pf
+    assert pf["retried"] == [{"problem": "-m live_data tests: pytest exit 1",
+                              "failing": ["tests.test_racy::test_racy"]}]
+    assert [r["rc"] for r in pf["runs"]] == [0, 0] and count.read_text() == "xx"
+    text = lb.render_merge_push(_rep(preflight=pf))
+    assert ("  passed only when run again; first run: -m live_data tests: pytest exit 1"
+            in text.splitlines())
+
+
+def test_preflight_refuses_after_the_second_failure(pf_main):
+    count = _fails_until(pf_main, 2)
+    pf = lb.preflight(pf_main)
+    assert not pf["ok"] and count.read_text() == "xx"
+    assert pf["failing"] == ["tests.test_racy::test_racy"] and len(pf["runs"]) == 1
+    assert "passed only when run again" not in lb.render_merge_push(_rep(preflight=pf))
+
+
+@pytest.mark.parametrize("fake,why", [
+    (None, "sandbox-exec cannot deny writes"),                       # not on PATH
+    ("#!/bin/sh\nexit 71\n", "(rc 71)"),                             # cannot be applied
+    ("#!/bin/sh\nshift 2\nexec \"$@\"\n", "sandbox-exec cannot deny writes"),   # denies nothing
+])
+def test_preflight_refuses_when_the_jail_does_not_hold(pf_main, tmp_path, monkeypatch, fake, why):
+    d = tmp_path / "bin"
+    d.mkdir()
+    if fake:
+        (d / "sandbox-exec").write_text(fake)
+        (d / "sandbox-exec").chmod(0o755)
+    git_dir = str(Path(shutil.which("git")).parent) if fake else str(d)
+    if not fake:
+        (d / "git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("PATH", f"{d}:{git_dir}")
+    pf = lb.preflight(pf_main)
+    assert not pf["ok"] and pf["runs"] == []
     msg = lb.preflight_refusal(pf)
-    assert target in msg and "a preflight test writes live data" in msg
+    assert msg.startswith("live-data preflight refused before running: ") and why in msg
 
 
-def test_snapshot_changes_sees_add_remove_and_edit():
-    a = {"x": (1, 1), "y": (1, 1)}
-    assert lb.snapshot_changes(a, dict(a)) == []
-    assert lb.snapshot_changes(a, {"x": (2, 1), "z": (1, 1)}) == ["x", "y", "z"]
-
-
-def test_data_snapshot_covers_only_data_and_memory(pf_main):
-    (pf_main / "output").mkdir()
-    (pf_main / "output" / "o.md").write_text("o")
-    assert sorted(lb.data_snapshot(pf_main)) == [
-        "data/notes.md", "data/workstreams/a.md", "memory/lessons.md"]
+def test_write_jail_quotes_a_path_with_quotes_and_resolves_links(tmp_path):
+    real = tmp_path / 'da"ta \\ é'
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    for given in (real, link):
+        p = subprocess.run([*lb.write_jail([given]), "/bin/sh", "-c", ': > "$1/x"', "sh",
+                            str(real)], capture_output=True, text=True)
+        assert p.returncode != 0 and "not permitted" in p.stderr, p
+        assert list(real.iterdir()) == []
 
 
 def test_mp_failing_preflight_refuses_before_check_and_suite(mp, monkeypatch):
@@ -2522,14 +2624,6 @@ def test_mp_default_preflight_is_the_real_one(mp, monkeypatch):
 # Survivors of mutation r2 on 2026-11-24 (output/analysis/112426-s3-mutation-r2-land_branch.json),
 # one test each.
 
-def test_data_snapshot_skips_a_file_it_cannot_stat(pf_main):
-    """data_snapshot `continue` (line 907): a dangling symlink lists as a file and stat fails."""
-    (pf_main / "data" / "gone.md").symlink_to(pf_main / "data" / "nowhere.md")
-    snap = lb.data_snapshot(pf_main)
-    assert "data/gone.md" not in snap
-    assert sorted(snap) == ["data/notes.md", "data/workstreams/a.md", "memory/lessons.md"]
-
-
 def test_preflight_exit_0_without_a_report_is_a_failure(pf_main):
     """`elif counts is None` (line 946): pytest --version exits 0 and writes no JUnit report."""
     pf = lb.preflight(pf_main, runs=(("--version",),))
@@ -2559,35 +2653,9 @@ def test_preflight_removes_its_temp_dir(pf_main, tmp_path, monkeypatch):
 
 
 # ---- 11-24 P1s on the preflight (Grok F1/F2 on s3-preflight-1124, parked) ------------------
-# F1: memory/canonical-sidecar/ and memory/global-claude-mirror/ are backup-data.sh's rsync
-# targets; a backup overlapping the preflight made it refuse and blame a test.
+# F1, a backup writing during the preflight: test_preflight_passes_while_another_session_writes.
 # F2: the checkers-current rule statuses tools/ only, so a dirty tests/ in the main checkout
 # could weaken the live check; the preflight now refuses it before pytest, naming the paths.
-
-@pytest.mark.parametrize("tree", ["canonical-sidecar", "global-claude-mirror"])
-def test_a_write_under_a_backup_tree_does_not_trip_the_guard(pf_main, tree):
-    (pf_main / "memory" / tree).mkdir()
-    (pf_main / "tests" / "test_backup.py").write_text(
-        "import pathlib, pytest\n\n\n@pytest.mark.live_data\ndef test_backup_runs():\n"
-        f"    pathlib.Path('memory/{tree}/copy.md').write_text('rsync copy\\n')\n"
-        f"    pathlib.Path('memory/{tree}/sub').mkdir(exist_ok=True)\n"
-        f"    pathlib.Path('memory/{tree}/sub/x.md').write_text('deeper\\n')\n")
-    _pf_commit(pf_main)
-    pf = lb.preflight(pf_main)
-    assert pf["ok"], pf
-    assert pf["data_changed"] == []
-
-
-def test_the_backup_trees_are_left_out_of_the_snapshot_and_nothing_else(pf_main):
-    for rel in ("memory/canonical-sidecar/a.md", "memory/global-claude-mirror/b/c.md",
-                "memory/canonical-sidecar-not/d.md", "memory/other/e.md",
-                "data/canonical-sidecar/f.md"):
-        (pf_main / rel).parent.mkdir(parents=True, exist_ok=True)
-        (pf_main / rel).write_text("x")
-    assert sorted(lb.data_snapshot(pf_main)) == [
-        "data/canonical-sidecar/f.md", "data/notes.md", "data/workstreams/a.md",
-        "memory/canonical-sidecar-not/d.md", "memory/lessons" + ".md", "memory/other/e.md"]
-
 
 @pytest.mark.parametrize("dirt", ["modified", "untracked", "deleted"])
 def test_a_dirty_tests_dir_in_main_refuses_before_pytest_runs(pf_main, dirt):

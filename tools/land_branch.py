@@ -46,6 +46,8 @@ For each branch:
      mutation-record`. Refused when the branch changes tools/ Python and has no row, when a
      row's commit is not in the tip's history or its target or tests changed since, or when a
      row has unexplained survivors or unfinished mutants (design_checklist.landing_mutation_problems).
+ 10. The main checkout's copy of tests/scripts/test_tools_documented.py, run on the branch's
+     merged tree (docs_test_check), so a tool with no docs line is found before a suite.
 
 Steps 5 to 8 judge with the MAIN CHECKOUT's copies of those tools, never the branch's: a
 branch that edits its own gate, audit or PII scanner must not get to judge itself (Codex r1 F1,
@@ -60,8 +62,10 @@ could only run against a local origin/main that differs from GitHub main.
 Then it prints a push command with an explicit refspec for each ready branch, and a merge
 order: branches in no conflicting pair first, then each conflicting pair with its files.
 
-Writes: none, except the objects `git merge-tree --write-tree` and `git commit-tree` put in
-the object store (unreferenced, collected by gc). It never rebases: a rebase changes the tree
+Writes: none in check mode, except the objects `git merge-tree --write-tree` and `git
+commit-tree` put in the object store (unreferenced, collected by gc). --merge-push writes a
+push_line_shown row when it returns a push line, a dry run included, and --verify-landed a
+pushed row (PUSH_KINDS). It never rebases: a rebase changes the tree
 and voids the reviews keyed to it (Nick's tree-hash ruling, 2026-11-16).
 
 Exit: 0 every branch ready, 1 any branch not ready (or GitHub unreadable), 2 usage error.
@@ -80,7 +84,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -89,6 +93,7 @@ from outside_text import Raw, render_command  # noqa: E402
 import merge_chain as mc  # noqa: E402  (one rule for a valid merge, shared with both gates)
 import stack_check  # noqa: E402  (codify #3: one stacking rule, shared with suite_record)
 import review_rounds  # noqa: E402  (the round cap, one definition: RULING Q104)
+import swarm_events  # noqa: E402  (the one event writer: RULING Q121)
 
 ZERO = "0" * 40
 # Env vars that turn a gate dry run into a recorded waiver. A read-only check must never
@@ -106,6 +111,23 @@ SUITE_RUN_S = SUITE_WAIT_S + 4 * 3600
 # capacity_probe's slot count, never raise it.
 DEFAULT_JOBS = 3
 SUITE_POLL_S = 2.0
+
+# How long a push line waits for the owner, from rows (orchestration.md, 2026-12-20: it
+# had to be rebuilt by hand). The kinds are defined here, their only writer and
+# reader, and registered with swarm_events, which writes every row. branches is a list of
+# {branch, tip}. shown_at and wait_s are absent for a single fast-forward: land_branch prints
+# no push line to main for one.
+PUSH_KINDS = {
+    "push_line_shown": {"required": ("base", "tip", "branches"), "optional": ()},
+    "pushed": {"required": ("base", "tip", "branches"), "optional": ("shown_at", "wait_s")},
+}
+swarm_events.KINDS.update(PUSH_KINDS)
+
+
+def poll_sleep() -> None:
+    """The pause of start_branch_suites' poll loop, and of nothing else: a test that patches
+    time.sleep also sees every other thread's sleeps (orchestration.md, 2026-12-21)."""
+    time.sleep(SUITE_POLL_S)
 
 
 def suite_supports_wait(tool: Path) -> bool:
@@ -280,7 +302,7 @@ def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple
                           "started" if rc == 0 else "failed",
                           "rc": rc, "log": str(log), "code": suite_code(text), "hold": None}
             if running:
-                time.sleep(SUITE_POLL_S)
+                poll_sleep()
     finally:
         # Interrupted (Ctrl-C, SIGTERM via install_term_handler): no child is left running
         # and holding its branch's suite lock.
@@ -764,6 +786,48 @@ def commit_log_check(main: Path | None, root: Path, base: str, tip: str) -> dict
     return r
 
 
+DOCS_TEST = "tests/scripts/test_tools_documented.py"
+
+
+def docs_test_check(main: Path | None, root: Path, merge: str | None) -> dict:
+    """Run the MAIN checkout's copy of DOCS_TEST on the merged tree `merge`, in a throwaway
+    worktree. On 2026-12-21 one missing docs line was found only by a full suite. Nothing
+    of the branch executes: no conftest, no ini file, and neither its root nor its tests folder
+    is on sys.path. Skipped when main has no such test, or no merge was built (refused already)."""
+    test = main / DOCS_TEST if main else None
+    if test is None or not test.is_file() or not merge:
+        return {"ok": True, "skipped": True}
+    import suite_record as sr
+    tmp = Path(tempfile.mkdtemp(prefix="docs-test."))
+    wt = tmp / "wt"
+    try:
+        rc, _, err = git(["worktree", "add", "--detach", str(wt), merge], root)
+        if rc != 0:
+            return {"ok": False, "problem": f"{DOCS_TEST} could not run on the merged tree: "
+                                            f"{err.strip()[:200]}"}
+        dest = wt / DOCS_TEST
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.unlink(missing_ok=True)          # the branch may have made it a symlink
+        shutil.copyfile(test, dest)
+        try:
+            p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                "--noconftest", "-c", os.devnull, "--rootdir", str(tmp),
+                                "--import-mode=importlib", str(dest)],
+                               cwd=tmp, env={**sr.child_env(), "PYTHONDONTWRITEBYTECODE": "1"},
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               timeout=PREFLIGHT_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as e:
+            return {"ok": False, "problem": f"{DOCS_TEST} could not run on the merged tree: {e}"}
+        if p.returncode == 0:
+            return {"ok": True}
+        why = [ln[1:].strip() for ln in p.stdout.splitlines() if ln.startswith("E ")]
+        return {"ok": False, "problem": f"{DOCS_TEST} fails on the merged tree: "
+                + ("; ".join(why[:3]) or tail(p.stdout + p.stderr))}
+    finally:
+        git(["worktree", "remove", "--force", str(wt)], root)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None,
                  main_ref: str | None, remote_url: str, want_suite: bool,
                  stale_base: str | None = None, allowlist_ok: bool = False) -> dict:
@@ -885,6 +949,10 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
         r["refusals"].append(rr["problem"])
     elif rr.get("grant"):
         r.setdefault("notes", []).append(rr["note"])
+    dt = r["steps"]["docs_test"] = docs_test_check(tools.parent if tools else None, root,
+                                                   g.get("merge"))
+    if not dt["ok"]:
+        r["refusals"].append(dt["problem"])
     if want_suite:
         s = suite_check(tools, wt, tip, main_ref)
         r["steps"]["suite"] = s
@@ -1380,16 +1448,15 @@ def held_inside(root: Path, held: list[dict], base: str, tip: str) -> list[str]:
 # lands onto main and main disagrees with real data.
 #
 # Writer guard (b7's condition): a test run from the main checkout can write Nick's live data
-# (three tests in test_check_workstream_heading_time.py did, 11-24). data/ and memory/ are
-# gitignored, so `git status` cannot see a write there; the guard compares (mtime, size) of
-# every file under them before and after, and refuses when anything changed. Another session
-# appending a log in the same seconds trips it too, so the refusal says to re-run and treat a
-# repeat on the same file as a writer.
+# (three tests in test_check_workstream_heading_time.py did, 11-24). So the tests run under
+# sandbox-exec with every write under data/ and memory/ denied, their child processes
+# included: a test that writes there fails by name and the data is untouched. Until 2026-12-22
+# the guard compared the files before and after instead, and another session's write refused
+# the landing. A jail that does not hold refuses (fail closed).
 #
-# Backup trees (Grok F1 on s3-preflight-1124, P1 parked; fixed 2026-11-25): tools/backup-data.sh
-# rsyncs the live memory tier into memory/canonical-sidecar/ and memory/global-claude-mirror/,
-# so a nightly backup overlapping the preflight changed files there and the refusal blamed a
-# test. Those two trees are copies written only by the backup, so they are left out.
+# One re-run: a live test can also fail because another session wrote between two of its reads
+# (test_due_reader_parity, 2026-12-21, passed alone). A failing selection is run once
+# more; `retried` keeps the first failure.
 #
 # Dirty tests/ (Grok F2, same run): the checkers-current rule statuses tools/ only, so an
 # uncommitted change under the main checkout's tests/ would run here as if it were main and
@@ -1397,223 +1464,121 @@ def held_inside(root: Path, held: list[dict], base: str, tip: str) -> list[str]:
 # working-tree dirt; an unreadable git status refuses too (fail closed).
 PREFLIGHT_RUNS = (("-m", "live_data", "tests"), ("tests/scripts/test_workstream_backlog.py",))
 PREFLIGHT_GUARDED = ("data", "memory")
-PREFLIGHT_BACKUP_TREES = ("memory/canonical-sidecar", "memory/global-claude-mirror")
 PREFLIGHT_TIMEOUT = 600
 
 
-def dirty_tests(main: Path) -> tuple[list[str] | None, str | None]:
-    """(paths under tests/ with uncommitted changes, None), or (None, why) when git status
-    cannot be read. Untracked files count: pytest would collect them."""
+def status_paths(main: Path, *pathspec: str) -> tuple[list[str] | None, str | None]:
+    """(paths with uncommitted changes in the main checkout, None), or (None, why) when git
+    status cannot be read. Untracked files count; ignored ones do not."""
     # --no-renames: with -z a rename record carries the old path as a second NUL field,
     # which this parser would read as another record (Codex 11-25 F2 on s5).
-    rc, out, err = git(["status", "--porcelain=v1", "-z", "--no-renames",
-                        "--untracked-files=all", "--", "tests"], main)
+    rc, out, err = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames",
+                        "--untracked-files=all", "--", *pathspec], main)
     if rc != 0:
         return None, f"git status in the main checkout failed: {(err or out).strip()[:200]}"
-    paths = []
-    for entry in out.split("\0"):
-        if len(entry) > 3:
-            paths.append(entry[3:])
-    return sorted(paths), None
+    return sorted(entry[3:] for entry in out.split("\0") if len(entry) > 3), None
 
 
-def data_snapshot(main: Path) -> dict[str, tuple[int, int]]:
-    snap = {}
-    skip = {main / t for t in PREFLIGHT_BACKUP_TREES}
-    for top in PREFLIGHT_GUARDED:
-        for dirpath, dirs, files in os.walk(main / top):
-            dirs[:] = [d for d in dirs if Path(dirpath) / d not in skip]
-            for name in files:
-                p = Path(dirpath) / name
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                snap[str(p.relative_to(main))] = (st.st_mtime_ns, st.st_size)
-    return snap
+def ff_blockers(main: Path, base: str, tips: list[str]) -> tuple[list[str] | None, str | None]:
+    """(uncommitted files in the main checkout that the fast-forward to these tips changes,
+    None), or (None, why). The push line's second step fails on them after the push has
+    reached GitHub (a dirty .gitignore, 2026-12-21). Empty when main is not checked out
+    there: that step then moves only the ref (ff_main_command)."""
+    if git(["symbolic-ref", "-q", "--short", "HEAD"], main)[1].strip() != "main":
+        return [], None
+    dirty, why = status_paths(main)
+    if why:
+        return None, why
+    changed = set()
+    for rng in [f"HEAD..{base}", *(f"{base}...{t}" for t in tips)]:
+        rc, out, err = git(["diff", "--name-only", "-z", "--no-renames", rng], main)
+        if rc != 0:
+            return None, f"git diff {rng} in the main checkout failed: {err.strip()[:200]}"
+        changed.update(out.split("\0"))
+    return [p for p in dirty if p in changed], None
 
 
-# S14, 2026-12-15 (owner approved; orchestration.md:23725): another live session appending to
-# a log the snapshot watches refused 5 dry runs in 2 days. The snapshot still covers every file
-# under data/ and memory/; only these logs may change during the run, and only in the shape
-# their own writer makes. A rewrite, a shrink, or a change to any other file still refuses.
-#   data/workstreams/<name>.md: workstream_write add-section appends, so the new bytes start
-#     with the old bytes.
-#   memory/friction-log.md: friction_log cmd_append puts a new row at the top and rewrites
-#     the header, and a bump replaces its row, so a prefix test never matches; the ledger is
-#     read with friction_log's own read_ledger (imported, never copied).
-PREFLIGHT_WORKSTREAMS = "data/workstreams"
-PREFLIGHT_FRICTION_LOG = "memory/friction-log.md"
+def write_jail(denied: list[Path]) -> list[str]:
+    """The argv prefix that runs a command with every write under `denied` refused."""
+    rules = " ".join(f"(subpath {json.dumps(os.path.realpath(d), ensure_ascii=False)})"
+                     for d in denied)
+    return ["sandbox-exec", "-p", f"(version 1) (allow default) (deny file-write* {rules})"]
 
 
-def watched_log(rel: str) -> bool:
-    """Is `rel` (a path under the main checkout) a log another session's writer appends to?"""
-    parts = rel.split("/")
-    return rel == PREFLIGHT_FRICTION_LOG or (
-        len(parts) == 3 and "/".join(parts[:2]) == PREFLIGHT_WORKSTREAMS
-        and parts[2].endswith(".md"))
-
-
-def watched_bytes(main: Path) -> dict[str, bytes]:
-    """The bytes of every watched log, read before the run so allowed_change can compare."""
-    out = {}
-    for top in (PREFLIGHT_WORKSTREAMS, str(Path(PREFLIGHT_FRICTION_LOG).parent)):
-        for f in sorted((main / top).glob("*.md")):
-            rel = str(f.relative_to(main))
-            if watched_log(rel) and f.is_file() and not f.is_symlink():
-                try:
-                    out[rel] = f.read_bytes()
-                except OSError:
-                    continue
-    return out
-
-
-def _friction_ledger(text: bytes):
-    """friction_log.read_ledger on these bytes: (pre, trailing, rows), or None when it fails."""
-    import friction_log as fl
-    with tempfile.TemporaryDirectory(prefix="preflight-friction.") as d:
-        f = Path(d) / "friction-log.md"
-        f.write_bytes(text)
-        saved = fl.LEDGER
-        fl.LEDGER = f
-        try:
-            pre, _header, rows, trailing = fl.read_ledger()
-        except (SystemExit, OSError, UnicodeDecodeError):
-            return None
-        finally:
-            fl.LEDGER = saved
-    return pre, trailing, rows
-
-
-def _friction_append_only(old: bytes, new: bytes) -> bool:
-    """True when new is exactly what friction_log append makes from old, once or more: the
-    same preamble and trailing text, the header, separator and gap as friction_log.assemble
-    writes them (byte for byte, Grok r1 F1), and the rows as cmd_append orders them (Codex r1
-    F3): new rows on top, under them every old row in its old order, less each row that one
-    of the new rows bumps (same surface and nature, a higher count). Any other new row is a
-    first fire (count 1)."""
-    import friction_log as fl
-    a, b = _friction_ledger(old), _friction_ledger(new)
-    if a is None or b is None or a[0] != b[0] or a[1] != b[1]:
-        return False
-    if fl.assemble(b[0], fl.HEADER, b[2], b[1]).encode("utf-8") != new:
-        return False
-    old_rows, new_rows = a[2], b[2]
-    for h in range(len(new_rows) + 1):
-        top, rest = new_rows[:h], new_rows[h:]
-        kept, i = [], 0                  # rest must be old_rows in order, some rows left out
-        for row in old_rows:
-            if i < len(rest) and rest[i] == row:
-                i += 1
-            else:
-                kept.append(row)
-        if i != len(rest):
-            continue
-        left = list(top)
-        for row in kept:                 # each left-out old row is bumped by one top row
-            o = fl.parse_row(row)
-            match = [x for x in left if _bumps(fl.parse_row(x), o)]
-            if not match:
-                break
-            left.remove(match[0])
-        else:
-            if all((r := fl.parse_row(x)) and r["occurrences"] == "1" for x in left):
-                return True
-    return False
-
-
-def _bumps(new: dict, old: dict) -> bool:
-    """new is old's row after a bump: same surface and nature, a higher count (read with
-    friction_log's own _occ_int, as cmd_append reads it)."""
-    import friction_log as fl
-    return bool(new and old) and new["surface"] == old["surface"] \
-        and new["nature"] == old["nature"] \
-        and fl._occ_int(new["occurrences"]) > fl._occ_int(old["occurrences"])
-
-
-def allowed_change(rel: str, old: bytes | None, new: bytes | None) -> bool:
-    """May this watched log have changed while the preflight ran? Only in its writer's shape;
-    a file that appeared, vanished or is not a watched log never may."""
-    if old is None or new is None or not watched_log(rel):
-        return False
-    if rel == PREFLIGHT_FRICTION_LOG:
-        return new == old or _friction_append_only(old, new)
-    return new.startswith(old)
-
-
-def snapshot_changes(before: dict, after: dict, main: Path | None = None,
-                     logs: dict | None = None) -> list[str]:
-    """Paths whose (mtime, size) differ, less the watched logs whose change allowed_change
-    accepts against the bytes in `logs` (read before the run)."""
-    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
-    if main is None or logs is None:
-        return changed
-    out = []
-    for k in changed:
-        try:
-            now = (main / k).read_bytes() if k in after else None
-        except OSError:
-            now = None
-        if not allowed_change(k, logs.get(k), now):
-            out.append(k)
-    return out
+def jail_problem(tmp: Path) -> str | None:
+    """None when sandbox-exec denies a write where it is told to and allows it elsewhere."""
+    (tmp / "denied").mkdir()
+    rc, _, err = run([*write_jail([tmp / "denied"]), "/bin/sh", "-c",
+                      ': > "$1/allowed" && ! : > "$1/denied/x"', "sh", str(tmp)])
+    if rc == 0 and (tmp / "allowed").exists() and not (tmp / "denied" / "x").exists():
+        return None
+    return f"sandbox-exec cannot deny writes to live data here (rc {rc}): {err.strip()[:200]}"
 
 
 def preflight(main: Path, runs=PREFLIGHT_RUNS, timeout: int = PREFLIGHT_TIMEOUT) -> dict:
-    """Run the live-data tests in the main checkout. ok only when every run exits 0 with a
-    readable report, no failures or errors, more than 0 collected, and no file under
-    data/ or memory/ changed."""
-    import suite_record as sr   # one JUnit reader and one child env, shared with the suite
-    res = {"ok": False, "runs": [], "failing": [], "data_changed": [], "problem": None,
-           "dirty_tests": []}
-    dirty, why = dirty_tests(main)
+    """Run the live-data tests in the main checkout with writes to data/ and memory/ denied.
+    ok only when every run exits 0 with a readable report, no failures or errors, and more
+    than 0 collected; a failing run gets one re-run."""
+    res = {"ok": False, "runs": [], "failing": [], "problem": None, "dirty_tests": [],
+           "retried": [], "duration_s": 0.0}
+    dirty, why = status_paths(main, "tests")
     if why or dirty:
         res["dirty_tests"] = dirty or []
         res["git_status_error"] = why
         res["problem"] = why or ("uncommitted changes under tests/ in the main checkout: "
                                  + ", ".join(dirty))
-        res["duration_s"] = 0.0
         return res
-    env = {**sr.child_env(), "PYTHONDONTWRITEBYTECODE": "1"}
-    before = data_snapshot(main)
-    logs = watched_bytes(main)
     start = time.monotonic()
     tmp = Path(tempfile.mkdtemp(prefix="merge-push-preflight."))
     try:
+        res["problem"] = res["jail_error"] = jail_problem(tmp)
         for i, sel in enumerate(runs):
-            junit = tmp / f"run{i}.xml"
-            argv = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider",
-                    f"--junitxml={junit}", *sel]
-            try:
-                p = subprocess.run(argv, cwd=main, env=env, capture_output=True, text=True,
-                                   stdin=subprocess.DEVNULL, timeout=timeout)
-                rc, out = p.returncode, p.stdout + p.stderr
-            except subprocess.TimeoutExpired:
-                rc, out = None, f"timeout after {timeout} s"
-            except OSError as e:
-                rc, out = 127, f"{type(e).__name__}: {e}"
-            counts = sr.parse_junit(junit)
-            detail = sr.junit_cases(junit)
-            res["runs"].append({"select": " ".join(sel), "rc": rc, **(counts or {}),
-                                "skips_by_reason": detail["skips_by_reason"]})
-            res["failing"] += detail["failing"]
-            if rc is None:
-                res["problem"] = f"{' '.join(sel)}: {out}"
-            elif counts is None:
-                res["problem"] = f"{' '.join(sel)}: pytest exit {rc} wrote no readable report"
-            elif counts["failed"] or counts["errors"] or rc != 0:
-                res["problem"] = f"{' '.join(sel)}: pytest exit {rc}"
-            elif counts["collected"] <= 0:
-                res["problem"] = f"{' '.join(sel)}: collected 0 tests"
             if res["problem"]:
-                res["tail"] = tail(out, 15)
                 break
+            one = preflight_run(main, sel, tmp / f"run{i}.xml", timeout)
+            if one["problem"] and one["run"]["rc"] is not None:      # a timeout is not re-run
+                res["retried"].append({"problem": one["problem"], "failing": one["failing"]})
+                one = preflight_run(main, sel, tmp / f"run{i}-again.xml", timeout)
+            res["runs"].append(one["run"])
+            res["failing"] += one["failing"]
+            res["problem"] = one["problem"]
+            if one["problem"]:
+                res["tail"] = one["tail"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     res["duration_s"] = round(time.monotonic() - start, 1)
-    res["data_changed"] = snapshot_changes(before, data_snapshot(main), main, logs)
-    res["ok"] = res["problem"] is None and not res["data_changed"]
+    res["ok"] = res["problem"] is None
     return res
+
+
+def preflight_run(main: Path, sel: tuple, junit: Path, timeout: int) -> dict:
+    """One pytest selection of the preflight, once: {run, failing, problem, tail}."""
+    import suite_record as sr   # one JUnit reader and one child env, shared with the suite
+    argv = [*write_jail([main / d for d in PREFLIGHT_GUARDED]), sys.executable, "-m", "pytest",
+            "-q", "-x", "-p", "no:cacheprovider", f"--junitxml={junit}", *sel]
+    try:
+        p = subprocess.run(argv, cwd=main, env={**sr.child_env(), "PYTHONDONTWRITEBYTECODE": "1"},
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           timeout=timeout)
+        rc, out = p.returncode, p.stdout + p.stderr
+    except subprocess.TimeoutExpired:
+        rc, out = None, f"timeout after {timeout} s"
+    except OSError as e:
+        rc, out = 127, f"{type(e).__name__}: {e}"
+    counts = sr.parse_junit(junit)
+    detail = sr.junit_cases(junit)
+    name, problem = " ".join(sel), None
+    if rc is None:
+        problem = f"{name}: {out}"
+    elif counts is None:
+        problem = f"{name}: pytest exit {rc} wrote no readable report"
+    elif counts["failed"] or counts["errors"] or rc != 0:
+        problem = f"{name}: pytest exit {rc}"
+    elif counts["collected"] <= 0:
+        problem = f"{name}: collected 0 tests"
+    return {"run": {"select": name, "rc": rc, **(counts or {}),
+                    "skips_by_reason": detail["skips_by_reason"]},
+            "failing": detail["failing"], "problem": problem, "tail": tail(out, 15)}
 
 
 def preflight_refusal(pf: dict) -> str:
@@ -1627,13 +1592,13 @@ def preflight_refusal(pf: dict) -> str:
                 "uncommitted changes under tests/ (working-tree dirt, not main): "
                 + ", ".join(pf["dirty_tests"][:10])
                 + ". Commit or remove them in the main checkout, then re-run")
-    if pf["problem"]:
-        names = ", ".join(pf["failing"]) or "no test named (see preflight.tail)"
-        return (f"live-data preflight failed in the main checkout after {pf['duration_s']} s; "
-                f"the failure is on main, not this branch: {pf['problem']}. Failing: {names}")
-    return ("live-data preflight changed files under data/ or memory/: "
-            + ", ".join(pf["data_changed"][:10])
-            + ". Re-run; if the same file changes again, a preflight test writes live data")
+    if pf.get("jail_error"):
+        return "live-data preflight refused before running: " + pf["jail_error"]
+    names = ", ".join(pf["failing"]) or "no test named (see preflight.tail)"
+    return (f"live-data preflight failed in the main checkout after {pf['duration_s']} s; "
+            f"the failure is on main, not this branch: {pf['problem']}. Failing: {names}"
+            + (". A preflight test writes live data: writes to data/ and memory/ are denied "
+               "during the preflight" if "Operation not permitted" in pf.get("tail", "") else ""))
 
 
 def merge_push(root: Path, branches: list[str], **kw) -> dict:
@@ -1651,7 +1616,8 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
     """Build the merge chain and decide whether ONE push may land it. See the block above.
 
     A real run writes: the copied ledger rows into the main checkout, and the suite record.
-    A dry run writes neither (objects in the store aside) and judges with the tools/ next
+    A dry run writes neither (objects in the store aside). Either one writes a
+    push_line_shown row when it returns a push line. A dry run judges with the tools/ next
     to this file, so a new gate can be tried before it lands; a real run judges only with
     the main checkout's tools/ and only when they are current GitHub main."""
     gh = gh or gh_json
@@ -1691,7 +1657,8 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
     if base is None:
         rep["refusals"].append("GitHub main unreadable: " + "; ".join(m["warnings"]))
     elif m["method"] != "local":
-        rep["fetch_command"] = f"! git -C {main} fetch origin main"
+        rep["fetch_command"] = "! " + render_command(["git", Raw("-C"), main, "fetch", "origin",
+                                                      "main"])
         rep["refusals"].append(f"GitHub main {short(base)} is not in the local object store; "
                                "the chain must start on its exact sha. Fetch it (SSH, one "
                                "Touch ID), then re-run")
@@ -1717,6 +1684,15 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
             rep["held"].append({"branch": b, "tip": r.get("tip"), "reasons": reasons + probs})
         else:
             candidates[b] = (r["tip"], desc, r["worktree"])
+    # Before any suite: these files stop the local fast-forward after the push has landed.
+    blockers, why = ff_blockers(main, base, [c[0] for c in candidates.values()])
+    if why or blockers:
+        rep["refusals"].append(
+            f"could not check the main checkout for uncommitted changes: {why}" if why else
+            "the main checkout has uncommitted changes to files this landing changes, so its "
+            "fast-forward would fail after the push: " + ", ".join(blockers)
+            + ". Commit or move them, then re-run")
+        return rep
     if dry_run and want_suite and candidates:
         # C5 (design 120426): each branch's own merged tree on THIS base needs a PASS row
         # before it may be chained; the chain suite below proves only the chain tip, and the
@@ -1788,6 +1764,13 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
     if not g["ok"]:
         rep["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason')}")
         return rep
+    try:
+        swarm_events.append(main, "push_line_shown", base=base, tip=cur,
+                            branches=[{"branch": b["branch"], "tip": b["tip"]}
+                                      for b in rep["built"]])
+    except (swarm_events.EventError, OSError) as e:
+        rep["refusals"].append(f"no push line: its push_line_shown row was not written: {e}")
+        return rep
     rep["commands"] = [
         "! " + render_command(["git", Raw("-C"), main, "push", "origin", f"{cur}:refs/heads/main"]),
         ff_main_command(main, cur),
@@ -1848,6 +1831,9 @@ def render_merge_push(rep: dict) -> str:
                    f"({n} test(s) in {pf['duration_s']} s, main checkout)")
         if not pf["ok"] and pf.get("tail"):
             out += ["  " + ln for ln in pf["tail"].splitlines()]
+        if pf["ok"]:
+            out += [f"  passed only when run again; first run: {r['problem']}"
+                    for r in pf.get("retried", [])]
     if rep.get("base"):
         out.append(f"base: GitHub main {rep['base']}")
     for b in rep["built"]:
@@ -1969,6 +1955,32 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     # repair say when the landing was verified.
     repair = lines + [f"- Landing verified {ww._now().strftime(ww.STAMP_FMT)}; this section "
                       "was written later, by hand."]
+    # Rows hold the wait from the push line to the push. A chain always had a line; without its
+    # row the landing would be recorded with no wait to read (orchestration.md, 2026-12-20).
+    events_root = tools.parent if tools else root
+    row = {"base": base, "tip": tip,
+           "branches": [{"branch": b["branch"], "tip": b["tip"]} for b in res["branches"]]
+           or [{"branch": ff, "tip": tip}]}
+    shown = next((r for r in swarm_events.read(events_root, "push_line_shown")
+                  if (r.get("base"), r.get("tip")) == (base, tip)), None)
+    if shown is None and not ff:
+        res["problems"].append(
+            f"landing record not written: no push_line_shown row for {tip} in "
+            f"{swarm_events.EVENTS}, so this push line did not come from a --merge-push run "
+            "that recorded it. The push itself LANDED: every tip is on GitHub main. The "
+            f"record:\n## {title}\n\n" + "\n".join(repair))
+        return res
+    if not any(r.get("tip") == tip for r in swarm_events.read(events_root, "pushed")):
+        if shown:
+            waited = datetime.now(timezone.utc) - datetime.fromisoformat(shown["at"])
+            row.update(shown_at=shown["at"], wait_s=round(waited.total_seconds()))
+        try:
+            swarm_events.append(events_root, "pushed", **row)
+        except (swarm_events.EventError, OSError) as e:
+            res["problems"].append(f"landing record not written: the pushed row failed: {e}. "
+                                   "The push itself LANDED: every tip is on GitHub main. Once "
+                                   "that is fixed, run this --verify-landed command again")
+            return res
     if record is None or not record.is_file():
         res["problems"].append(f"landing record not written: {record} not found. The push "
                                "itself LANDED: every tip is on GitHub main. The record:\n"
