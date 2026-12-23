@@ -66,8 +66,8 @@ sessions that did not write this retro:
 PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py plan-claims --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)"
 ```
 
-It writes one row per Outcome, Target and Done when of each section, per backlog row, per owner
-ruling and approved proposal of the brief's "Owner rulings this run builds" block, and per
+It writes one row per Outcome, Target and Done when of each section, per ruling id on a section's
+Rulings line, per backlog row, per owner ruling and approved proposal of the brief's "Owner rulings this run builds" block, and per
 LEARNINGS-MAP.tsv row sent to a section. `check` refuses while a claim of the brief has no row, no
 verdict, no evidence or no result; while a PARTLY or NOT MET row cites no existing next item, lesson
 row or ruling; while a row's reviewer is the session on the `Author:` line, or its main sha is older

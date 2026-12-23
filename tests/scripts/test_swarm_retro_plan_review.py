@@ -183,6 +183,23 @@ def test_ruling_blocks_in_each_shape(repo, block, rulings, proposals):
     assert (c["ruling"], c["proposal"]) == (rulings, proposals)
 
 
+def test_each_ruling_on_a_sections_rulings_line_has_a_row(repo):
+    """Grok round 1 F1: the line launch_swarm stamps on the launch event got no row, unsaid."""
+    p = repo / "output" / f"swarm-{STEM}" / "brief.md"
+    p.write_text(BRIEF.replace("- **Done when:** the branch is READY",
+                               "- **Rulings:** Q121, Q122\n- **Done when:** the branch is READY"))
+    res = sr.plan_claims(SID, repo)
+    rows = {r["id"]: r for r in _rows(repo)}
+    assert rows["S1.Q121"]["claim"] == "S1 builds RULING Q121" and "S1.Q122" in rows
+    n = p.read_text().splitlines().index("- **Rulings:** Q121, Q122") + 1
+    assert rows["S1.Q122"]["source"] == f"brief.md:{n}"
+    assert res["counts"]["ruling"] == 5 and res["counts"]["section"] == 6
+    _fill(repo)
+    assert _probs(repo) == []
+    _save(repo, [r for r in _rows(repo) if r["id"] != "S1.Q121"])
+    assert _probs(repo) == ["plan review: S1.Q121: no row"]
+
+
 def test_a_rulings_heading_with_no_ruling_is_an_error(repo):
     p = repo / "output" / f"swarm-{STEM}" / "brief.md"
     old = BRIEF[BRIEF.index("**Owner rulings"):BRIEF.index("## Ranked")]

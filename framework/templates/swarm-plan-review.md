@@ -39,7 +39,8 @@ branch that landed is not evidence that its claim is met.
 ## Prompt A: section targets, tested on main
 
 > You test what a finished swarm promised. Read the swarm's brief.md and fill the rows of
-> analysis/plan-review.jsonl whose id starts with S, L or B. Do not read RETRO.md, MORNING.md or
+> analysis/plan-review.jsonl whose id starts with S, L or B, except ruling rows such as
+> `S1.Q121`. Do not read RETRO.md, MORNING.md or
 > anything under retro/: your verdicts must not come from the swarm's own account. For each claim,
 > run its command on main or read the code it names, and write down what you saw. For every claim
 > about behavior, run at least one case of your own that the existing tests do not hold; name the
@@ -52,7 +53,8 @@ branch that landed is not evidence that its claim is met.
 ## Prompt B: rulings, proposals, learnings, limits and time
 
 > You test what a finished swarm was told to build. Read the swarm's brief.md and fill the rows of
-> analysis/plan-review.jsonl whose id starts with R, P or M. Do not read RETRO.md, MORNING.md or
+> analysis/plan-review.jsonl whose id starts with R, P or M, and the ruling rows of
+> the sections, such as `S1.Q121`. Do not read RETRO.md, MORNING.md or
 > anything under retro/. A ruling, proposal or learning counts as built when the code or record on
 > main does what it says, not when a branch landed. For every claim about behavior, run at least one
 > case of your own that the existing tests do not hold; name the case in `evidence`. For a part that

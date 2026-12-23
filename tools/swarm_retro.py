@@ -32,8 +32,8 @@ Subcommands:
       is recorded so `check` can tell when it changed.
   plan-claims --swarm ID [--root ROOT]
       The stubs of the plan review: one row per Outcome, Target and Done when of each section, per
-      ranked backlog row, per owner-ruling clause and approved proposal of the "Owner rulings this
-      run builds" block, and per LEARNINGS-MAP.tsv row sent to a section, written to
+      ranked backlog row, per ruling id on a section's Rulings line, per owner-ruling clause and
+      approved proposal of the "Owner rulings this run builds" block, and per LEARNINGS-MAP.tsv row sent to a section, written to
       analysis/plan-review.jsonl beside the brief. A rerun keeps the rows already filled in.
       Reviewers fill the rows per framework/templates/swarm-plan-review.md.
   check --swarm ID [--root ROOT] [--memory-dir DIR]
@@ -1104,6 +1104,9 @@ def plan_stubs(brief: Path) -> list:
             if not claim:
                 raise ValueError(f"section {s.id} has no {name} line")
             add(f"{s.id}.{slug}", claim, f"{brief.name}:{line_of(f'- **{name}:**', at)}")
+        for qid in launch_swarm.launch_fields(s)[1]:    # the ids the launch event is stamped with
+            add(f"{s.id}.{qid}", f"{s.id} builds RULING {qid}",
+                f"{brief.name}:{line_of('- **Rulings:**', at)}")
     for n, cells in enumerate(_table_rows(launch_swarm._h2_block(b.text, "Ranked backlog")), 1):
         claim = cells[1] if len(cells) > 1 else ""
         add(f"B{n}", claim, f"{brief.name}:{line_of(claim, line_of('## Ranked backlog'))}")
@@ -1136,6 +1139,8 @@ def _map_rows(brief: Path, raw: str) -> list:
 
 
 def _kind(rid: str) -> str:
+    if re.match(r"[SL]\d+\.Q", rid):
+        return "ruling"
     return "map" if rid.startswith("M.") else {"S": "section", "L": "section", "B": "backlog",
                                                 "R": "ruling", "P": "proposal"}[rid[0]]
 
