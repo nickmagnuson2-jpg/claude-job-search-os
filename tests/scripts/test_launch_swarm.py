@@ -665,7 +665,9 @@ def test_the_backlog_header_and_separator_rows_are_not_checked_as_items(run_dir)
     (10, "No review, fix or test run happens in the morning."),
     (17, "Round 3 is the last"),
     (17, "register one design question with `tools/decision_write.py add` (rule 7)"),
-    (17, "so rule 4 steps 2 and 3 run again on the new tip"),
+    (17, "so rule 4 step 3 runs again on the new tip"),
+    (4, "when round 3 is already used, do not commit"),
+    (5, "the builder runs rule 4 steps 2 to 6 on that installed tip"),
 ])
 def test_a_brief_missing_a_rule_addition_is_refused(run_dir, n, sentence):
     t = filled_template()
@@ -1733,13 +1735,18 @@ def test_the_template_carries_the_11_29_rulings(phrase):
 
 
 def test_rule_4_puts_review_before_mutation_and_the_suite_last():
-    """RULING Q364 b, the order mutation_check.review_order_refusal enforces."""
-    rule = re.search(r"^4\. .*$", TEMPLATE.read_text(), re.M).group(0)
+    """RULING Q364 b, the order mutation_check.review_order_refusal enforces. Each numbered step is
+    read on its own, so a swapped number, a swapped text or a full mutation run in the build fails."""
+    rule = ls._rule_lines(TEMPLATE.read_text())[4]
+    parts = re.split(r"\((\d)\) ", rule[rule.index("**Order of work"):])
+    assert parts[1::2] == list("123456")
     steps = ["with tests written as tables", "codex_verify.py --sweep", "`/audit-pii` on the branch",
              "review that committed tip under rule 17", "mutation_check.py \"$(cat -- <file:file>)\" --isolation",
              "one full suite on the final tip"]
-    assert all(rule.count(s) == 1 for s in steps), [(s, rule.count(s)) for s in steps]
-    assert sorted(steps, key=rule.index) == steps
+    for n, (mark, text) in enumerate(zip(steps, parts[2::2]), 1):
+        assert mark in text and rule.count(mark) == 1, (n, mark)
+    assert "pass `--changed-lines-only` to `mutation_check.py`" in parts[2]
+    assert [n for n, text in zip(parts[1::2], parts[2::2]) if "mutation_check.py" in text] == ["1", "5"]
     assert "Mutation comes before review" not in rule and "review last" not in rule
 
 
@@ -2097,13 +2104,6 @@ def test_the_review_ask_carries_the_simplicity_clause():
 ])
 def test_the_old_order_of_work_is_gone_from_the_template(gone):
     assert gone not in TEMPLATE.read_text()
-
-
-def test_rule_4_orders_build_mutation_audit_then_review():
-    rule = ls._rule_lines(TEMPLATE.read_text())[4]
-    marks = ["red first", "mutation_check.py", "/audit-pii", "review that committed tip"]
-    at = [rule.index(m) for m in marks]
-    assert at == sorted(at), at
 
 
 def test_the_template_section_carries_the_requirements_line():
