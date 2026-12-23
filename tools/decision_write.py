@@ -43,14 +43,15 @@ candidate for goals.md that Nick approves), and counts overrides per topic (a to
 often is too broad).
 
 Every path comes from the MAIN checkout, so a worktree never reads or writes its own copy of
-the queue, the workstream files or the board.
+the queue, the workstream files or the swarm briefs.
 
 Routing (Q53, Nick 2026-11-28, superseding R7 of 11-06). A question routes to the session named
 in its workstream file's own Owner row (the first `| Field | Value |` table, read with
 workstream_state.read_header); an org question routes to org. A missing file, no Owner row, more
 than one, "unheld", or a value that is not a session name is "UNROUTED: <reason>". The sessions
 board (output/overnight-merge-back/SESSIONS.md) is no longer read for routing: it went stale on
-11-27 and left 6 of 6 open questions UNROUTED. Only `takeover` still reads its org row.
+11-27 and left 6 of 6 open questions UNROUTED. `takeover` reads the Organizer line of the newest
+swarm brief instead (newest_brief; S8, 2026-12-22).
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py add --owner <workstream|org> \
@@ -64,6 +65,8 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py list [--owner X] [--json]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py resolve Q12 [--same-reason|--new-reason] \
       [--topic <slug> --pattern <regex> ...]
+  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py resolve Q12 [--same-reason|--new-reason] \
+      --option <label|none> --reason "..." --window <session>   (writes the RULING line itself)
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py takeover --org <session>
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py check
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py show Q12
@@ -94,7 +97,9 @@ not be recorded (Q23, Q24, Q36), and resolve wrote no work for anyone, routed or
     the organizer's file naming the intended file and the refusal; if that refuses too, as a dated
     section there; if everything refuses, the resolve still lands, the item is printed, and
     `check` lists it under unwritten_next. Written BEFORE the resolved event, so a crash between
-    them leaves a duplicate item on retry, never a ruling without one.
+    them leaves a duplicate item on retry, never a ruling without one. When resolve writes the
+    RULING line itself and that line is refused, a "next-item" event records the item already
+    written, so the rerun does not repeat it.
   - WHY: a correction (or new direction) refuses without `--why "<one line>"` and stores it, with
     the prediction it overturned, on the resolved event. That event IS the rule candidate (one
     append, so no second event can fail to land: Grok r1 F3); `close-candidate` records where the
@@ -189,7 +194,6 @@ PROMOTE_AT = 3                     # Build Q spec: PROMOTE on a ruling's 3rd cit
 TOPIC_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 COMPANY_PREFIX = "company:"
 WORKSTREAMS_REL = Path("data/workstreams")
-BOARD_REL = Path("output/overnight-merge-back/SESSIONS.md")
 ORG_FILE_RELS = {(WORKSTREAMS_REL / f"{n}.md").as_posix() for n in (ORG_FILE, LEGACY_ORG_FILE)}
 
 OPTION_RE = re.compile(r"^([A-Za-z0-9]+):\s*(\S.*)$")
@@ -243,7 +247,7 @@ def resolve_main(root: Path) -> Path:
 
 def paths(main: Path) -> dict:
     return {"main": main, "questions": main / QUESTIONS_REL, "predictions": main / PREDICTIONS_REL,
-            "workstreams": main / WORKSTREAMS_REL, "board": main / BOARD_REL,
+            "workstreams": main / WORKSTREAMS_REL,
             "topics": main / TOPICS_REL, "pipeline": main / PIPELINE_REL,
             "companies": main / COMPANIES_REL, "asks": main / ASKS_REL}
 
@@ -352,17 +356,6 @@ def approval_payload(q: dict, ruling: dict) -> bytes:
     so a signature made for this purpose can never verify as an inbox or calendar approval."""
     return canonical({"namespace": SIGNING_NAMESPACE, "question_hash": q["question_hash"],
                       "option": ruling["option"], "owner": q["owner"], "window": ruling["window"]})
-
-
-# ---------------------------------------------------------------- the board (takeover only)
-# Routing no longer reads the sessions board (Q53, Nick 2026-11-28). `takeover` still checks the
-# board's org row before it records a takeover; these helpers serve only that check.
-def session_name(cell: str) -> str:
-    return re.split(r"[\s(\[]", cell.replace("*", "").strip(), maxsplit=1)[0]
-
-
-def cells(line: str) -> list:
-    return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
 # ---------------------------------------------------------------- routing
@@ -1106,13 +1099,68 @@ def check_why(why, outcome: str):
     return None
 
 
+def ruling_to_write(p: dict, q: dict, a) -> dict | None:
+    """The ruling given on the command line, checked in full before anything is written; None
+    when none was given (resolve then reads the line already in the workstream file)."""
+    given = (a.option, a.reason, a.window)
+    if given == (None, None, None):
+        return None
+    if None in given or a.topic or a.ruling_line is not None:
+        raise Refusal("ruling_flags", "--option, --reason and --window go together, and not with "
+                                      "--topic (use topic-add after) or --ruling-line")
+    option, reason, window = (x.strip() for x in given)
+    line = f"RULING {q['id']} | option: {option} | reason: {reason} | window: {window}"
+    labels = [OPTION_RE.match(o).group(1) for o in q["options"]]
+    m = RULING_RE.match(line)
+    # Read back as find_ruling will: a newline or a field mark inside a value changes the groups.
+    if (len(line.splitlines()) != 1 or not reason or not window or "| window:" in window
+            or option not in [*labels, NONE_OPTION]
+            or not m or m.groups() != (q["id"], option, reason, window)):
+        raise Refusal("bad_ruling", f"--option is one of {labels} or {NONE_OPTION}; --reason and "
+                                    "--window are one non-empty line each, with no '| window:'")
+    f = owner_file(p, q["owner"])
+    lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
+    if any(l.startswith(f"RULING {q['id']} |") for l in lines):
+        raise Refusal("ruling_exists", f"{f} already has a 'RULING {q['id']} |' line; run resolve "
+                                       "without --option, --reason and --window to record it")
+    return {"option": option, "reason": reason, "window": window, "text": line}
+
+
+def recorded_next_item(events: list, q: dict, ruling: dict) -> dict | None:
+    """The next item an earlier resolve of this same ruling wrote before its RULING line was
+    refused, so a rerun does not write a second one."""
+    return next((e["next_item"] for e in reversed(events) if e.get("type") == "next-item"
+                 and (e.get("id"), e.get("option"), e.get("reason"))
+                 == (q["id"], ruling["option"], ruling["reason"])), None)
+
+
+def write_ruling(p: dict, q: dict, ruling: dict, nxt: dict, recorded: bool) -> dict:
+    """Append the RULING line through workstream_write and read it back as find_ruling does.
+    Called after the next item: add_section refuses a file with no next item dated today."""
+    import workstream_write as ww
+    try:
+        ww.add_section(owner_file(p, q["owner"]), f"{q['id']} ruled {ruling['option']}",
+                       ruling["text"])
+    except ww.WriteError as e:
+        if not recorded and nxt["status"] != "unwritten":
+            append(p["questions"], sealed({"type": "next-item", "id": q["id"], "at": now(),
+                                           "option": ruling["option"], "reason": ruling["reason"],
+                                           "next_item": nxt}))
+        raise Refusal("ruling_not_written", f"the RULING line was refused ({e.code}: {e}); "
+                                            f"{q['id']} is still open. Run the same resolve again "
+                                            "once that is cleared; its next item is not repeated"
+                      ) from None
+    return find_ruling(p, q)
+
+
 def cmd_resolve(p: dict, a) -> dict:
     if a.pattern and not a.topic:
         raise Refusal("pattern_without_topic", "--pattern on resolve needs --topic")
     with inbox_lock.file_lock(p["questions"]):
         events = load_events(p["questions"])
         q = open_question(events, a.id)
-        ruling = find_ruling(p, q, getattr(a, "ruling_line", None))
+        to_write = ruling_to_write(p, q, a)
+        ruling = to_write or find_ruling(p, q, a.ruling_line)
         pred = find_prediction(p, q)
         pick = find_pick(events, a.id)
         if ruling["option"] == NONE_OPTION or ruling["option"] != pred["option"]:
@@ -1136,9 +1184,12 @@ def cmd_resolve(p: dict, a) -> dict:
             with inbox_lock.file_lock(p["topics"]):
                 topic = topic_event(p, a.topic, a.pattern, ruling["file"], anchor, "resolve",
                                     False, curated_topics(p))
-        payload = approval_payload(q, ruling)
         first_pick = pick["option"] if pick else None
-        nxt = write_next_item(p, q, ruling)        # before the resolved event: see the docstring
+        recorded = recorded_next_item(events, q, ruling)
+        nxt = recorded or write_next_item(p, q, ruling)   # before the resolved event: docstring
+        if to_write:
+            ruling = write_ruling(p, q, ruling, nxt, recorded is not None)
+        payload = approval_payload(q, ruling)
         # The window is what the ruling line says; it is recorded beside the route the Owner row
         # gave at that moment, never checked against it: a typed session name is not evidence.
         append(p["questions"], sealed({
@@ -1170,34 +1221,32 @@ def cmd_resolve(p: dict, a) -> dict:
     return out
 
 
-def org_names(first_cell: str) -> set:
-    return {session_name(first_cell), *re.findall(r"[(\[]([^)\]]+)[)\]]", first_cell)}
-
-
-def newest_org_row(lines: list) -> list:
-    """The first cells of the org rows in the board's NEWEST table: the first table, top down,
-    that has any row whose session is org. The board puts the newest live table first, and a
-    live table need not carry a Workstreams column (the 11-22 and 11-24 ones do not), so the
-    org row is read from the newest table. Only `takeover` reads it; routing comes from the
-    Owner rows (Q53)."""
-    table = []
-    for line in lines + [""]:
-        if line.strip().startswith("|"):
-            table.append(line)
-            continue
-        rows = [cells(l)[0] for l in table[2:]]
-        orgs = [c for c in rows if session_name(c) == ORG]
-        if orgs:
-            return orgs
-        table = []
-    return []
+def newest_brief(p: dict) -> tuple:
+    """(folder name, organizer) of the swarm brief whose 'Ends at' time is the latest, or None.
+    A folder name (MMDDYY) does not sort by date across a year end. launch_swarm reads both
+    lines, and brief_write keeps the Organizer line current on a handover. A brief with no
+    readable end is not counted."""
+    import launch_swarm                                    # lazy: only takeover reads briefs
+    import swarm_events
+    found = []
+    for f in sorted((p["main"] / "output").glob("swarm-*/brief.md")):
+        text = f.read_text(encoding="utf-8")
+        end, _ = launch_swarm.brief_end(text)
+        if end is not None:
+            found.append((swarm_events.parse_end(end), f.parent.name,
+                          launch_swarm.parse_brief(text).org))
+    return max(found, key=lambda x: x[0])[1:] if found else None
 
 
 def cmd_takeover(p: dict, a) -> dict:
-    lines = p["board"].read_text(encoding="utf-8").splitlines() if p["board"].is_file() else []
-    org_rows = newest_org_row(lines)
-    if len(org_rows) != 1 or a.org not in org_names(org_rows[0]):
-        raise Refusal("board_disagrees", f"the board's org row does not name {a.org!r}; update it first")
+    brief = newest_brief(p)
+    if brief is None:
+        raise Refusal("no_brief", "no output/swarm-*/brief.md has a readable 'Ends at' line, so no "
+                                  "brief names the organizer")
+    if a.org != brief[1]:
+        raise Refusal("brief_disagrees", f"the newest brief, output/{brief[0]}/brief.md, names "
+                                         f"{brief[1]!r} as Organizer, not {a.org!r}; change it with "
+                                         "brief_write.py first")
     qs, _ = listing(p)                     # refuses a corrupt queue before anything is written
     append(p["questions"], sealed({"type": "takeover", "id": None, "at": now(), "org": a.org}))
     return {"status": "ok", "org": a.org,
@@ -1604,6 +1653,10 @@ def parser() -> argparse.ArgumentParser:
     how.add_argument("--new-reason", action="store_true")
     res.add_argument("--topic", default=None, help="record a topic so the next asking is caught")
     res.add_argument("--pattern", action="append", default=[])
+    for flag, what in (("--option", f"an option label, or {NONE_OPTION}"),
+                       ("--reason", "why, one line"), ("--window", "the session Nick answered in")):
+        res.add_argument(flag, default=None, help=f"{what}; the three together write the RULING "
+                                                  "line, so none needs to be in the file first")
     res.add_argument("--ruling-line", type=int, default=None,
                      help="the line number of the RULING line that rules, when the workstream "
                           "file holds more than one for this id")

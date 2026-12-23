@@ -4,7 +4,6 @@
     `list` shows no lean. Every other class still needs one.
 (b) ladder(): one function computes, per class, the blind record and the rung, from the
     rulings only (output/codify-ui-102726/03-plan.md D1, D2, D6).
-(d) takeover reads the org row from the newest board table, not only the Workstreams table.
 
 Generic fixtures only (public repo).
 """
@@ -267,7 +266,7 @@ def test_check_carries_the_ladder(main, capsys):
     assert data["ladder"]["workstream-status"]["rung"] == "R1"
 
 
-# --- (d) takeover reads the newest table ------------------------------------------------------
+# --- routing never reads the sessions board ---------------------------------------------------
 
 NEW_TABLE = """# Sessions board
 
@@ -287,25 +286,7 @@ NEW_TABLE = """# Sessions board
 """
 
 
-def test_takeover_reads_the_org_row_of_the_newest_table(main, capsys):
-    (main / "output" / "overnight-merge-back" / "SESSIONS.md").write_text(NEW_TABLE, encoding="utf-8")
-    code, data = run(main, capsys, "takeover", "--org", "job-search-new")
-    assert code == 0, data
-    assert events(main)[-1]["org"] == "job-search-new"
 
-
-def test_takeover_refuses_an_org_only_an_older_table_names(main, capsys):
-    (main / "output" / "overnight-merge-back" / "SESSIONS.md").write_text(NEW_TABLE, encoding="utf-8")
-    code, data = run(main, capsys, "takeover", "--org", "job-search-old")
-    assert code == 1 and data["code"] == "board_disagrees"
-    assert not (main / "data" / "run-manifest" / "questions.jsonl").exists()
-
-
-def test_takeover_refuses_two_org_rows_in_the_newest_table(main, capsys):
-    two = NEW_TABLE.replace("| ff [def456] |", "| **org** (job-search-x) |")
-    (main / "output" / "overnight-merge-back" / "SESSIONS.md").write_text(two, encoding="utf-8")
-    code, data = run(main, capsys, "takeover", "--org", "job-search-new")
-    assert code == 1 and data["code"] == "board_disagrees"
 
 
 def test_routing_reads_the_owner_row_not_the_board(main, capsys):
@@ -319,10 +300,6 @@ def test_routing_reads_the_owner_row_not_the_board(main, capsys):
     code, listed = run(main, capsys, "list", "--json")
     assert listed["open"][0]["route"] == "s1"
 
-
-def test_newest_org_row_helper():
-    assert dw.newest_org_row(NEW_TABLE.splitlines()) == ["**org** (job-search-new) [abc123]"]
-    assert dw.newest_org_row(["no table here"]) == []
 
 
 # --- S6 (overnight-112926): first picks and the shown-ruling clock ---------------------------
