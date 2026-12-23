@@ -28,6 +28,8 @@ def no_dispatch(monkeypatch):
     monkeypatch.setattr(cv, "missing_reviewer", lambda model: "")
     monkeypatch.setattr(cv, "refuse_under_active_mutation", lambda root, paths: "")
     monkeypatch.setattr(cv, "refuse_unknown_paths", lambda root, paths: "")
+    # The sweep refusal has its own table (test_codex_verify.py); here only the cap refuses.
+    monkeypatch.setattr(cv, "refuse_without_sweep", lambda root, head, tree: "", raising=False)
     return sent
 
 

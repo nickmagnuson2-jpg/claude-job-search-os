@@ -11,6 +11,10 @@ count). A review row counts toward the work at `head` when ANY holds:
     cut from the capped tip carries the count);
   - one of its unlanded commits has the patch-id of a commit `git cherry <main> <head>` lists
     as not on main (the same patches carried onto a new branch);
+  - one of its unlanded commits has the patch-id of the COMBINED diff (merge-base with main to
+    X) of an unlanded commit X that is the reviewed commit or descends from it: `git merge
+    --squash` onto a new branch turns the whole reviewed line into one patch (swarm 122226 S4).
+    LIMIT: a squash whose content was edited, or conflicted, before its commit is another patch;
   - it carries this branch's name and its reviewed commit is not on main (an amended or
     rebased earlier version of the same branch).
 A reviewed commit that is an ancestor of main, and a patch already on main, count for nothing:
@@ -19,6 +23,11 @@ landed work never carries the cap to a later branch cut from main.
 The reviewed commit is the row's `head` (codex_verify records it from 2026-12-20). An older row
 has only `tree`; its commits are the commits whose tree it is (`git log --all`). A row whose
 tree no commit carries is counted by branch name alone, as land_branch counted before.
+
+A BRIEF is its own work, keyed by its file's path (swarm 122226 S4; the 121326 brief ran 16
+rounds). Its text is inline in the row's target and changes while the tree does not, so one
+round is one distinct text. codex_verify records `brief`: {"paths": [...], "sha": <sha256>} on
+the row. A row with a brief and no reviewed paths counts for its brief and for no branch.
 """
 from __future__ import annotations
 
@@ -81,6 +90,8 @@ class Lineage:
         self.patches = set().union(*_patch_ids(self.root, unlanded).values()) if unlanded else set()
         self._trees: dict[str, list[str]] | None = None
         self._unlanded_ids: dict[str, set[str]] = {}
+        self._combined: dict[str, set[str]] = {}
+        self.reviewed: list[str] = []      # every row's head: a deleted branch has no ref
 
     def commits_of_tree(self, tree: str) -> list[str]:
         if self._trees is None:
@@ -100,6 +111,24 @@ class Lineage:
                 if mine else set()
         return bool(self._unlanded_ids[commit] & self.patches)
 
+    def _combined_ids(self, commit: str) -> set[str]:
+        """The patch-id of everything `commit` holds that main does not, as one diff."""
+        if commit not in self._combined:
+            base = _lines(_git(self.root, "merge-base", self.main_ref, commit))
+            diff = _git(self.root, "diff", "--no-color", base[0], commit) if base else None
+            ids = _git(self.root, "patch-id", "--stable", stdin=diff) if diff else None
+            self._combined[commit] = {line.split()[0] for line in _lines(ids)}
+        return self._combined[commit]
+
+    def squashed(self, commit: str) -> bool:
+        """The work holds, as one commit, the whole line of `commit` or of a descendant."""
+        if not self.patches:
+            return False
+        line = _lines(_git(self.root, "rev-list", "--ignore-missing",
+                           f"--ancestry-path={commit}", "--all", *self.reviewed,
+                           f"^{self.main_ref}"))
+        return any(self._combined_ids(c) & self.patches for c in {commit, *line} - self.work)
+
 
 # ---------------------------------------------------------------- the count
 def _rows(ledgers: list[Path]):
@@ -116,7 +145,18 @@ def _rows(ledgers: list[Path]):
                     yield r
 
 
+def brief_key(row: dict) -> tuple[set[str], str] | None:
+    """(paths, text hash) of the brief a row reviewed, or None when it reviewed no brief."""
+    b = row.get("brief")
+    if not isinstance(b, dict) or not isinstance(b.get("sha"), str) \
+            or not isinstance(b.get("paths"), list):
+        return None
+    return {p for p in b["paths"] if isinstance(p, str)}, b["sha"]
+
+
 def counts_toward(row: dict, lin: Lineage, branch: str | None) -> bool:
+    if brief_key(row) and not row.get("paths"):
+        return False                       # a round of its brief, not of the branch it ran from
     head = row.get("head")
     commits = [head] if isinstance(head, str) and _SHA_RE.match(head) \
         else lin.commits_of_tree(row["tree"])
@@ -128,7 +168,7 @@ def counts_toward(row: dict, lin: Lineage, branch: str | None) -> bool:
     for c in commits:
         if c in lin.on_main:
             continue
-        if c in lin.work or same_name or lin.shares_patch(c):
+        if c in lin.work or same_name or lin.shares_patch(c) or lin.squashed(c):
             return True
     return False
 
@@ -138,8 +178,17 @@ def review_rounds(ledgers: list[Path], root: Path, branch: str | None, head: str
     """The distinct reviewed trees of the work at `head` (module docstring), from every ledger
     given. Rows with tree null, or waived, are not counted."""
     lin = Lineage(root, head, main_ref)
-    return sorted({r["tree"] for r in _rows(ledgers)
-                   if r.get("tree") and not r.get("waived") and counts_toward(r, lin, branch)})
+    rows = [r for r in _rows(ledgers) if r.get("tree") and not r.get("waived")]
+    lin.reviewed = sorted({r["head"] for r in rows
+                           if isinstance(r.get("head"), str) and _SHA_RE.match(r["head"])})
+    return sorted({r["tree"] for r in rows if counts_toward(r, lin, branch)})
+
+
+def brief_rounds(ledgers: list[Path], paths: list[str]) -> list[str]:
+    """The distinct reviewed texts of the brief at any of `paths`, from every ledger given.
+    Waived rows are not counted."""
+    keys = [brief_key(r) for r in _rows(ledgers) if not r.get("waived")]
+    return sorted({k[1] for k in keys if k and k[0] & set(paths)})
 
 
 # ---------------------------------------------------------------- the owner's grant
@@ -227,12 +276,13 @@ OPTION_B = "b: one more design pass, then a fresh round count under a new design
 OPTION_C = "c: shelve it as a dated next item"
 
 
-def design_values(branch: str | None, at: str, rounds: int) -> dict[str, str]:
+def design_values(branch: str | None, at: str, rounds: int,
+                  noun: str = "Branch") -> dict[str, str]:
     """The values the session writes to files for ASK_COMMAND. The question names exactly one
     `<branch> at <sha>`, the form round_cap_grant binds a grant to (question_binds)."""
     name = branch or "<detached HEAD>"
     return {
-        "question": (f"Branch {name} at {at} had {rounds} review rounds, past the cap of "
+        "question": (f"{noun} {name} at {at} had {rounds} review rounds, past the cap of "
                      f"{REVIEW_ROUND_CAP} (RULING Q104). Land it?"),
         "option_a": OPTION_A, "option_b": OPTION_B, "option_c": OPTION_C,
         "acts": "the org lands it, sends it back for design, or files a next item",
@@ -241,13 +291,13 @@ def design_values(branch: str | None, at: str, rounds: int) -> dict[str, str]:
     }
 
 
-def design_question(branch: str | None, at: str, rounds: int) -> str:
-    vals = design_values(branch, at, rounds)
+def design_question(branch: str | None, at: str, rounds: int, noun: str = "Branch") -> str:
+    vals = design_values(branch, at, rounds, noun)
     lines = [f"  {k}: {v}" for k, v in vals.items()]
     return ("register one design question (RULING Q105): write each value below to its own "
             "file, plus predict (your option label) and predict_reason, then run\n  "
             + ASK_COMMAND + "\n" + "\n".join(lines)
-            + "\nThe RULING line must name the same branch at sha once.")
+            + f"\nThe RULING line must name the same {noun.lower()} at sha once.")
 
 
 def cap_check(ledgers: list[Path], root: Path, main: Path | None, branch: str | None,
@@ -255,19 +305,32 @@ def cap_check(ledgers: list[Path], root: Path, main: Path | None, branch: str | 
     """Refuse when reviewing `tree` would be a round past the cap and no owner grant names
     `branch` at `head`. A tree already reviewed is not a new round."""
     trees = review_rounds(ledgers, root, branch, head, main_ref)
-    rounds = len(trees) + (0 if tree in trees else 1)
+    return _judge(trees, tree, main, branch, head, "Branch",
+                  "distinct trees already reviewed, counted by lineage and patch-id, not by "
+                  "branch name")
+
+
+def brief_cap_check(ledgers: list[Path], main: Path | None, paths: list[str], sha: str) -> dict:
+    """cap_check for a brief: refuse when reviewing the text `sha` of the brief at `paths`
+    would be a round past the cap and no owner grant names its first path at `sha`."""
+    return _judge(brief_rounds(ledgers, paths), sha, main, paths[0], sha, "Brief",
+                  f"distinct texts of {paths[0]} already reviewed")
+
+
+def _judge(seen: list[str], this: str | None, main: Path | None, name: str | None,
+           at_sha: str | None, noun: str, counted: str) -> dict:
+    """The one verdict on a count: `seen` are the rounds so far, `this` the one asked for."""
+    rounds = len(seen) + (0 if this in seen else 1)
     res = {"ok": rounds <= REVIEW_ROUND_CAP, "rounds": rounds, "cap": REVIEW_ROUND_CAP,
-           "trees": trees}
+           "trees": seen}
     if res["ok"]:
         return res
-    grant = round_cap_grant(main, branch, head) if main is not None and branch and head else None
+    grant = round_cap_grant(main, name, at_sha) if main is not None and name and at_sha else None
     if grant:
         res.update(ok=True, grant=grant)
         return res
-    at = (head or "")[:8] or "<tip sha>"
+    at = (at_sha or "")[:8] or "<tip sha>"
     head_line = (f"review round {rounds} of this work exceeds the cap of {REVIEW_ROUND_CAP} "
-                 f"(RULING Q104; {len(trees)} distinct trees already reviewed, counted by "
-                 f"lineage and patch-id, not by branch name): nothing sent; run no further "
-                 f"round; ")
-    res["problem"] = head_line + design_question(branch, at, len(trees))
+                 f"(RULING Q104; {len(seen)} {counted}): nothing sent; run no further round; ")
+    res["problem"] = head_line + design_question(name, at, len(seen), noun)
     return res

@@ -40,6 +40,7 @@ findings whose disposition /standup surfaces until someone resolves them.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -1267,21 +1268,187 @@ ROUND_CAP_RC = 7
 SWARM_ENDED_RC = 8
 
 
-def refuse_past_round_cap(repo_root: Path) -> str:
+def refuse_past_round_cap(repo_root: Path, paths: list[str] | None = None,
+                          brief: dict | None = None) -> str:
     """A refusal, before anything is sent, when reviewing what is on disk now would be a
     review round past REVIEW_ROUND_CAP for this work (tools/review_rounds.py: counted by
     lineage and patch-id, so a new branch name does not reset it), and no owner grant names
-    this branch at HEAD. Brief 122026 S2: 12 of 31 code branches ran past the cap while only
+    this branch at HEAD; or when it would be the branch's first round with no passing sweep
+    (refuse_without_sweep). A `brief` (framed_brief) is counted by its path instead, and also as
+    branch work when `paths` are reviewed with it. Brief 122026 S2: 12 of 31 code branches ran past the cap while only
     landing refused (output/swarm-121326/audit/REPORT.md:35)."""
     try:
         main = _main_checkout(repo_root)
     except RuntimeError:
         main = None
     ledgers = [gate.ledger_path(repo_root)] + ([gate.ledger_path(main)] if main else [])
+    if brief:
+        res = review_rounds.brief_cap_check(ledgers, main or repo_root, brief["paths"],
+                                            brief["sha"])
+        if not res["ok"]:
+            return "codex_verify: BLOCKED, " + res["problem"]
+        if not paths:
+            return ""
+    tree = reviewed_tree(repo_root)
+    head = reviewed_head(repo_root)
     res = review_rounds.cap_check(ledgers, repo_root, main or repo_root,
-                                  reviewed_branch(repo_root), reviewed_head(repo_root),
-                                  reviewed_tree(repo_root))
-    return "" if res["ok"] else "codex_verify: BLOCKED, " + res["problem"]
+                                  reviewed_branch(repo_root), head, tree)
+    if not res["ok"]:
+        return "codex_verify: BLOCKED, " + res["problem"]
+    return "" if set(res["trees"]) - {tree} else refuse_without_sweep(repo_root, head, tree)
+
+
+# ---------------------------------------------------------------- the brief under review
+BRIEF_GLOBS = ("output/swarm-*/*.md", "output/overnight-*/*.md")
+
+
+def framed_brief(repo_root: Path, target: str) -> tuple[dict | None, str]:
+    """(the brief key for the row, refusal). (None, "") when `target` carries no brief frame.
+
+    launch_swarm's printed command inlines the brief's text and names no path, so the path is
+    found here: every brief file whose text, as launch_swarm matches it, is the framed text. A
+    framed text no file holds is refused: launch_swarm could not match the review either."""
+    import launch_swarm as ls     # the frame and the text match, one definition
+    texts = ls.framed_briefs({"target": target})
+    if not texts:
+        return None, ""
+    base = Path(vault_paths.main_checkout(repo_root))
+    paths = sorted(str(f.relative_to(base)) for g in BRIEF_GLOBS for f in base.glob(g)
+                   if ls.review_text(f.read_text(encoding="utf-8", errors="replace")) == texts[0])
+    if not paths:
+        return None, ("codex_verify: BLOCKED, nothing sent: the text between ===BRIEF START=== "
+                      f"and ===BRIEF END=== equals no file under {' or '.join(BRIEF_GLOBS)} in "
+                      f"{base}. Save the brief, then run the review command again.")
+    return {"paths": paths, "sha": hashlib.sha256(texts[0].encode("utf-8")).hexdigest()}, ""
+
+
+# ---------------------------------------------------------------- the sweep before round 1
+# feedback_run_the_repo_wide_checks_before_review_round_one: a repo-wide test that first fails
+# after round 1 costs a fix commit and a fresh round (4 fires). `--sweep` runs those tests and
+# writes a row; round 1 of a branch is refused without a passing row for its tree.
+# Its own file, never the review ledger: review_rounds counts any row there that has a tree.
+SWEEP_LEDGER = ".cross-model-ledger-sweep.jsonl"     # gitignored by .cross-model-ledger*
+SWEEP_RC = 9
+SWEEP_TIMEOUT = 3600
+SWEEP_COMMAND = "PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --sweep"
+# A test is repo-wide when it lists the repo's own files: through git, through _repo_tools, or
+# by globbing for code files anywhere but tmp_path. The names catch the parity and
+# single-source tests that open two fixed files instead.
+REPO_WIDE_RE = re.compile(
+    r"""ls-files|_repo_tools|(?<!tmp_path)\.r?glob\(\s*f?["'][^"'\n]*(?:\.py|SKILL\.md|\.js|\.sh|\.plist)["']""")
+REPO_WIDE_NAME_RE = re.compile(r"single_source|parity|coverage|documented|registry")
+
+
+def sweep_ledger(repo_root: Path) -> Path:
+    """One file for every worktree, in the main checkout."""
+    return Path(vault_paths.main_checkout(repo_root)) / "tools" / SWEEP_LEDGER
+
+
+def unlanded(repo_root: Path, head: str | None) -> bool:
+    """`head` holds a commit local main does not. False when git cannot say: with no main
+    branch there is no branch work to sweep."""
+    p = _git(repo_root, "rev-list", "--max-count=1", head, "^main") if head else None
+    return bool(p and p.returncode == 0 and p.stdout.strip())
+
+
+def sweep_tests(repo_root: Path) -> list[str]:
+    """The test files `--sweep` runs: repo-wide ones, ones the branch changed, and ones that
+    name a changed tools module (an import, or its file name)."""
+    p = _git(repo_root, "diff", "--name-only", "main...HEAD")
+    if p is None or p.returncode != 0:
+        raise SystemExit("codex_verify --sweep: cannot list the branch's changes against main")
+    changed = p.stdout.splitlines()
+    stems = sorted({re.escape(Path(c).stem) for c in changed
+                    if c.startswith("tools/") and c.endswith(".py")})
+    names = re.compile(rf"^\s*(?:from|import)\b.*\b(?:{'|'.join(stems)})\b"
+                       rf"|\b(?:{'|'.join(stems)})\.py\b", re.M) if stems else None
+    out = []
+    for f in sorted((repo_root / "tests").rglob("test_*.py")):
+        rel = f.relative_to(repo_root).as_posix()
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if (rel in changed or REPO_WIDE_NAME_RE.search(f.name) or REPO_WIDE_RE.search(text)
+                or (names and names.search(text))):
+            out.append(rel)
+    return out
+
+
+def _sweep_pytest(repo_root: Path, tests: list[str]) -> dict:
+    """pytest on `tests` from an argv list; counts from its JUnit report (suite_record's)."""
+    import suite_record as sr
+    with tempfile.TemporaryDirectory(prefix="sweep-") as d:
+        junit = Path(d) / "junit.xml"
+        try:
+            rc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                 f"--junitxml={junit}", *tests], cwd=str(repo_root),
+                                env=sr.child_env(), stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=SWEEP_TIMEOUT).returncode
+        except subprocess.TimeoutExpired:
+            rc = None
+        return {"rc": rc, "counts": sr.parse_junit(junit),
+                "failing": sr.junit_cases(junit)["failing"]}
+
+
+def _sweep_preview(repo_root: Path, branch: str) -> dict:
+    """land_branch.py --json on the branch. Its refusals are recorded, not judged: missing
+    reviews, suite and audit rows are expected before round 1."""
+    p = subprocess.run([sys.executable, str(repo_root / "tools" / "land_branch.py"), "--json",
+                        "--repo-root", str(repo_root), branch], cwd=str(repo_root),
+                       capture_output=True, text=True)
+    try:
+        out = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        return {"ran": False, "rc": p.returncode, "error": (p.stderr or p.stdout)[-500:]}
+    return {"ran": True, "rc": p.returncode, "result": out}
+
+
+def sweep_passed(row: dict) -> bool:
+    t, c = row.get("pytest") or {}, (row.get("pytest") or {}).get("counts") or {}
+    return bool(t.get("rc") == 0 and c.get("passed", 0) > 0 and not c.get("failed")
+                and not c.get("errors") and (row.get("preview") or {}).get("ran"))
+
+
+def run_sweep(repo_root: Path) -> int:
+    """Run the sweep on the committed tip and append its row. 0 when it passed, else 1."""
+    branch, tree = reviewed_branch(repo_root), reviewed_tree(repo_root)
+    st = _git(repo_root, "status", "--porcelain")
+    if branch is None or tree is None or st is None or st.returncode != 0 or st.stdout.strip():
+        print("codex_verify --sweep: BLOCKED, nothing run: it needs a named branch with every "
+              "change committed (git status --short prints nothing)", file=sys.stderr)
+        return SWEEP_RC
+    ledger = sweep_ledger(repo_root)
+    if (os.environ.get("PYTEST_CURRENT_TEST")
+            and ledger.parent.parent.resolve() in _real_ledger_roots()):
+        raise SystemExit("codex_verify: refusing to write the real sweep ledger inside a test "
+                         "run; pass a tmp repo_root.")
+    tests = sweep_tests(repo_root)
+    row = {"recorded": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+           "branch": branch, "head": reviewed_head(repo_root), "tests": tests,
+           "pytest": _sweep_pytest(repo_root, tests), "preview": _sweep_preview(repo_root, branch)}
+    # Read again: a tree that moved while the tests ran was not the tree swept.
+    row["tree"] = tree if reviewed_tree(repo_root) == tree else None
+    row["passed"] = sweep_passed(row) and row["tree"] is not None
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with gate.inbox_lock.file_lock(ledger), ledger.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+    print(json.dumps({**row, "tests": len(tests)}, indent=2))
+    return 0 if row["passed"] else 1
+
+
+def refuse_without_sweep(repo_root: Path, head: str | None, tree: str | None) -> str:
+    """A refusal when this would be round 1 of a branch and no passing sweep covers `tree`."""
+    if not unlanded(repo_root, head):
+        return ""
+    path = sweep_ledger(repo_root)
+    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(r, dict) and tree and r.get("tree") == tree and r.get("passed") is True:
+            return ""
+    return ("codex_verify: BLOCKED, nothing sent: round 1 of this branch needs a passing sweep "
+            f"of tree {(tree or 'unknown')[:8]} (repo-wide tests, the changed modules' tests, a "
+            f"land_branch preview). Commit, then run in this checkout:\n  {SWEEP_COMMAND}")
 
 
 NOT_A_CHECK = "not a check finding"
@@ -1332,7 +1499,8 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         report: Path, prior: str | None, print_only: bool,
         mode: str = "verify", claims: list[str] | None = None,
         known_errors: str = "", model: str = DEFAULT_MODEL_NAME,
-        images: list[Path] | None = None, page: Path | None = None) -> dict:
+        images: list[Path] | None = None, page: Path | None = None,
+        brief: dict | None = None) -> dict:
     spec = MODELS[model]
     # A design page is reviewed by a model that may read output/, where every page lives: a
     # PII-gated model never does (owner ruling 2026-12-16 20:48, 3123.F10).
@@ -1489,6 +1657,8 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         # review_rounds counts this round toward the work's lineage and patches.
         "head": head,
     }
+    if brief:
+        row["brief"] = brief        # THE BRIEF KEY: review_rounds.brief_rounds counts by it
     if page is not None:
         # THE PAGE KEY (3124.F1, 3125.F12): hashed before dispatch and again after the model
         # returns. A page whose JSON VALUE changed or that vanished mid-run was not the page
@@ -1725,7 +1895,11 @@ def default_report_path(root: Path, model: str, target: str, now=None, run_id=No
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--target", required=True, help="what Codex should verify")
+    ap.add_argument("--target", help="what Codex should verify (required, except with --sweep)")
+    ap.add_argument("--sweep", action="store_true",
+                    help="run the repo-wide tests, the changed modules' tests and a land_branch "
+                         "preview on the committed tip, and record them; round 1 of a branch is "
+                         "refused without a passing record. Sends nothing to a model")
     ap.add_argument("--paths", nargs="*", default=[],
                     help="repo paths this verification covers; the gate matches on these")
     ap.add_argument("--question", default="", help="specific questions to press on")
@@ -1761,6 +1935,10 @@ def main(argv=None) -> int:
                     help="REQUIRED when --paths touch guard infrastructure: the threat "
                          "model, what counts as a finding, and when the review stops")
     args = ap.parse_args(argv)
+    if args.sweep:
+        return run_sweep(Path(args.repo_root).resolve())
+    if args.target is None:
+        ap.error("the following arguments are required: --target")
 
     refusal = refuse_guard_review_without_bar(args.paths, args.bar)
     if refusal:
@@ -1773,6 +1951,7 @@ def main(argv=None) -> int:
         print(requirement, file=sys.stderr)
         print(open_p0_line(args.repo_root, args.paths), file=sys.stderr)
 
+    brief = None
     if not args.print_only:
         skipped = missing_reviewer(args.model)
         if skipped:
@@ -1798,7 +1977,8 @@ def main(argv=None) -> int:
         if refusal:
             print(refusal, file=sys.stderr)
             return SWARM_ENDED_RC
-        refusal = refuse_past_round_cap(Path(args.repo_root).resolve())
+        brief, refusal = framed_brief(root_, args.target)
+        refusal = refusal or refuse_past_round_cap(root_, args.paths, brief)
         if refusal:
             print(refusal, file=sys.stderr)
             return ROUND_CAP_RC
@@ -1816,7 +1996,7 @@ def main(argv=None) -> int:
               args.prior, args.print_only, mode=args.mode, claims=args.claims,
               known_errors=args.known_errors, model=args.model,
               images=[Path(i).resolve() for i in args.images],
-              page=Path(args.page).resolve() if args.page else None)
+              page=Path(args.page).resolve() if args.page else None, brief=brief)
     print(json.dumps(out, indent=2))
     return 0 if out.get("status") in ("ok", "printed") else 1
 

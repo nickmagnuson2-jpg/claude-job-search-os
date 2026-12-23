@@ -182,6 +182,84 @@ def case_d_patch_on_main_copied_from_old_base(root):
     return rows, "redo"
 
 
+def lined(root, branch="feat-x"):
+    """Three reviewed commits that each add their own file, so no single one is the squash."""
+    sh(root, "checkout", "-q", "-b", branch)
+    rows = []
+    for i in range(3):
+        commit(root, f"n{i}.txt", f"v{i}\n")
+        rows.append(row(root, branch))
+    return rows
+
+
+def squash(root, source, branch="sq"):
+    sh(root, "checkout", "-q", "-b", branch, "main")
+    sh(root, "merge", "-q", "--squash", source)
+    sh(root, "commit", "-q", "-m", "squash")
+
+
+def case_squash(root):
+    rows = lined(root)
+    sh(root, "checkout", "-q", "main")
+    commit(root, "m2.txt", "main moved\n")
+    squash(root, "feat-x")
+    return rows, "sq"
+
+
+def case_squash_then_more(root):
+    rows, branch = case_squash(root)
+    commit(root, "g.txt", "next\n")
+    return rows, branch
+
+
+def case_squash_of_an_unreviewed_tip(root):
+    """The squashed tip is a commit after the last review: the rows' heads are its ancestors."""
+    rows = lined(root)
+    commit(root, "fix.txt", "fix after round 3\n")
+    squash(root, "feat-x")
+    return rows, "sq"
+
+
+def case_squash_branch_deleted(root):
+    """No ref reaches the reviewed commits any more; the rows' own heads still do."""
+    rows = lined(root)
+    sh(root, "checkout", "-q", "main")
+    commit(root, "m2.txt", "main moved\n")      # so the squash is not a tree already reviewed
+    squash(root, "feat-x")
+    sh(root, "branch", "-q", "-D", "feat-x")
+    return rows, "sq"
+
+
+def case_squash_after_merging_main(root):
+    rows = lined(root)
+    sh(root, "checkout", "-q", "main")
+    commit(root, "m2.txt", "main moved\n")
+    sh(root, "checkout", "-q", "feat-x")
+    sh(root, "merge", "-q", "--no-edit", "main")
+    squash(root, "feat-x")
+    return rows, "sq"
+
+
+def case_squash_landed(root):
+    """The squash is on main; a branch cut from there is new work."""
+    rows = lined(root)
+    sh(root, "checkout", "-q", "main")
+    sh(root, "merge", "-q", "--squash", "feat-x")
+    sh(root, "commit", "-q", "-m", "squash")
+    sh(root, "checkout", "-q", "-b", "later")
+    commit(root, "h.txt", "new work\n")
+    return rows, "later"
+
+
+def case_squash_of_other_work(root):
+    rows = lined(root)
+    sh(root, "checkout", "-q", "-b", "other", "main")
+    commit(root, "o1.txt", "1\n")
+    commit(root, "o2.txt", "2\n")
+    squash(root, "other")
+    return rows, "sq"
+
+
 def case_other_work(root):
     rows = capped(root)
     sh(root, "checkout", "-q", "-b", "other", "main")
@@ -203,6 +281,13 @@ TABLE = [
     ("d patches on main, copied from an old base", case_d_patch_on_main_copied_from_old_base,
      False),
     ("unrelated work", case_other_work, False),
+    ("squash onto a new branch", case_squash, True),
+    ("squash, then more commits", case_squash_then_more, True),
+    ("squash of a tip after the last review", case_squash_of_an_unreviewed_tip, True),
+    ("squash, reviewed branch deleted", case_squash_branch_deleted, True),
+    ("squash after merging main", case_squash_after_merging_main, True),
+    ("squash landed, new branch", case_squash_landed, False),
+    ("squash of unrelated work", case_squash_of_other_work, False),
 ]
 
 
@@ -298,6 +383,67 @@ def test_a_tree_no_commit_carries_counts_by_branch_name(tmp_path, repo):
     assert check(tmp_path, repo, rows, "elsewhere")["ok"] is True
 
 
+# ------------------------------------------------------------------- a brief is its own work
+A, B = "output/swarm-010126/brief.md", "output/swarm-010226/brief.md"
+
+
+def brief_row(paths, sha, **extra) -> dict:
+    return {"model": "codex", "tree": "%040x" % 7, "branch": "main", "paths": [],
+            "brief": {"paths": list(paths), "sha": sha}, **extra}
+
+
+BRIEF_TABLE = [
+    # (name, rows, asked paths, asked text, rounds, ok)
+    ("4th text of one path", [brief_row([A], s) for s in "abc"], [A], "d", 4, False),
+    ("3rd text", [brief_row([A], s) for s in "ab"], [A], "c", 3, True),
+    ("a reviewed text again", [brief_row([A], s) for s in "abc"], [A], "c", 3, True),
+    ("two models on one text", [brief_row([A], s) for s in "aabb"], [A], "c", 3, True),
+    ("another path starts at 0", [brief_row([A], s) for s in "abc"], [B], "d", 1, True),
+    ("one shared path is enough", [brief_row([A, B], s) for s in "abc"], [B], "d", 4, False),
+    ("waived rows", [brief_row([A], s, waived=True) for s in "abc"], [A], "d", 1, True),
+    ("rows with no brief", [dict(brief_row([A], s), brief=None) for s in "abc"], [A], "d", 1,
+     True),
+    ("malformed briefs", [dict(brief_row([A], "a"), brief=b) for b in
+                          ("x", {"paths": [A]}, {"sha": "b"}, {"paths": A, "sha": "c"})],
+     [A], "d", 1, True),
+]
+
+
+@pytest.mark.parametrize("name,rows,paths,sha,rounds,ok", BRIEF_TABLE,
+                         ids=[t[0] for t in BRIEF_TABLE])
+def test_brief_rounds_are_counted_by_path(tmp_path, name, rows, paths, sha, rounds, ok):
+    res = rr.brief_cap_check(ledger(tmp_path, rows), None, paths, sha)
+    assert (res["rounds"], res["ok"]) == (rounds, ok)
+    if not ok:
+        assert f"Brief {paths[0]} at {sha} had 3 review rounds" in res["problem"]
+        assert rr.ASK_COMMAND in res["problem"]
+
+
+def test_a_grant_admits_a_4th_brief_round(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(rr, "round_cap_grant", lambda *a: seen.append(a) or "Q901")
+    res = rr.brief_cap_check(ledger(tmp_path, [brief_row([A], s) for s in "abc"]), tmp_path,
+                             [A], "d")
+    assert res["ok"] is True and res["grant"] == "Q901" and seen == [(tmp_path, A, "d")]
+
+
+def test_the_brief_question_binds_a_grant_to_its_path_and_text():
+    sha = "ab12cd34" * 8
+    vals = rr.design_values(A, sha[:8], 3, "Brief")
+    q = {"class": rr.GRANT_CLASS, "question": vals["question"]}
+    assert rr.question_binds(q, A, sha)
+    assert not rr.question_binds(q, B, sha) and not rr.question_binds(q, A, "ff" * 32)
+
+
+@pytest.mark.parametrize("paths,rounds", [([], 1), (["f.txt"], 4)], ids=["brief only", "with paths"])
+def test_a_brief_round_is_not_a_round_of_the_branch(tmp_path, repo, paths, rounds):
+    """Swarm 121326 reviewed its brief from another branch's checkout; those rows would cap
+    that branch. A row that also reviewed the branch's paths still counts for it."""
+    rows = [dict(r, brief={"paths": [A], "sha": "a"}, paths=paths) for r in capped(repo)]
+    commit(repo, "f.txt", "v3\n")
+    assert check(tmp_path, repo, rows, "feat-x")["rounds"] == rounds
+
+
 # ------------------------------------------------------------------- the printed question
 def printed_command(problem: str) -> str:
     return next(ln.strip() for ln in problem.splitlines() if "decision_write.py add" in ln)
@@ -360,7 +506,7 @@ def _defines(path: Path, names: set[str]) -> set[str]:
     return found
 
 
-ONE_HOME = {"REVIEW_ROUND_CAP", "review_rounds", "round_cap_grant", "question_binds",
+ONE_HOME = {"REVIEW_ROUND_CAP", "review_rounds", "brief_rounds", "brief_key", "counts_toward", "round_cap_grant", "question_binds",
             "GRANT_CLASS"}
 
 
