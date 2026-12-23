@@ -19,10 +19,10 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime
 
 import pytest
 
+from frozen_clock import today_at_local_noon  # noqa: F401  (autouse: sets TODAY)
 from conftest import write_fixture, TOOLS_DIR, REPO_ROOT
 from sent_support import FakeGmail, FakeTty, gmail_message
 
@@ -35,7 +35,7 @@ import sent_check  # noqa: E402
 
 # A draft-time entry is dated the day its draft opens (G77 a); a send is proven by a Gmail
 # Sent match on the roster Email stored in the entry's marker (G73, G74).
-TODAY = datetime.now().strftime("%Y-%m-%d")
+TODAY = None      # set for each test by today_at_local_noon
 ROSTER = "jane@example.com"
 _ids = itertools.count(1)
 

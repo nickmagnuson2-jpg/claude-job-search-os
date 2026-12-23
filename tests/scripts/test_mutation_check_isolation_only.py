@@ -18,7 +18,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_mutation_check import _killing_tiny_repo, _run  # noqa: E402
+from test_mutation_check import _isolation_timeout, _killing_tiny_repo, _run  # noqa: E402
 
 
 def _sha(p: Path) -> str:
@@ -39,7 +39,7 @@ def _alone_fails_repo(tmp_path):
 @pytest.mark.parametrize("make,extra,rc,status,fails", [
     (_killing_tiny_repo, [], 0, "isolation_only", []),
     (_alone_fails_repo, [], 2, "isolation_failed", ["test_sample_tool.py"]),
-    (lambda t: _killing_tiny_repo(t, hang_alone=True), ["--timeout", "4"], 2,
+    (lambda t: _killing_tiny_repo(t, "timed_out"), _isolation_timeout("timed_out"), 2,
      "isolation_unmeasured", []),
 ], ids=["clean", "fails_alone", "timed_out_alone"])
 def test_isolation_only_status_follows_the_isolation_pass(tmp_path, make, extra, rc, status,

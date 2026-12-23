@@ -7,11 +7,11 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from frozen_clock import today_at_local_noon  # noqa: F401  (autouse: sets TODAY)
 from sent_support import (FakeGmail, REPO_ROOT, ROSTER_EMAIL, TOOLS_DIR, draft_text,
                           gmail_message, has_outbound, make_repo, networking_text, nw,
                           open_capture, run_tool)
@@ -22,7 +22,7 @@ import networking_write as nwmod  # noqa: E402
 import open_draft as od  # noqa: E402
 import sent_artifact_check  # noqa: E402
 
-TODAY = datetime.now().strftime("%Y-%m-%d")
+TODAY = None      # set for each test by today_at_local_noon
 
 
 @pytest.fixture(autouse=True)

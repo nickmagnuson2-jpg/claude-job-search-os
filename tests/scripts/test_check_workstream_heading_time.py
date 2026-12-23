@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from frozen_clock import local_noon  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools" / "check_workstream_heading_time.py"
 WS = "data/workstreams/hooks.md"
@@ -289,8 +291,16 @@ def test_run_returns_mains_verdict(mod, monkeypatch):
 
 from datetime import date as _date, timedelta as _td
 
-TODAY = _date.today().isoformat()
-YESTERDAY = (_date.today() - _td(days=1)).isoformat()
+TODAY = YESTERDAY = None      # set for each test below
+
+
+@pytest.fixture(autouse=True)
+def two_days(monkeypatch):
+    with local_noon() as today:
+        monkeypatch.setitem(globals(), "TODAY", today)
+        day = _date.fromisoformat(today) - _td(days=1)
+        monkeypatch.setitem(globals(), "YESTERDAY", day.isoformat())
+        yield
 
 
 def _ws_file(tmp_path, newest):

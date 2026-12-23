@@ -17,10 +17,10 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime
 
 import pytest
 
+from frozen_clock import today_at_local_noon  # noqa: F401  (autouse: sets TODAY)
 from conftest import write_fixture, TOOLS_DIR, REPO_ROOT
 from sent_support import FakeGmail, FakeTty, gmail_message
 
@@ -31,7 +31,7 @@ import reply_classify as rc  # noqa: E402
 import sent_artifact_check  # noqa: E402
 
 # A draft-time entry is made on the day the draft opens (G77 a), so these tests date it today.
-TODAY = datetime.now().strftime("%Y-%m-%d")
+TODAY = None      # set for each test by today_at_local_noon
 ROSTER = "jane@example.com"
 
 NETWORKING = """\
@@ -120,8 +120,8 @@ def log_reply(tmp_path, summary="Jane replied", date="2026-06-19", *extra):
               "--summary", summary, "--direction", "in", "--no-todo", *extra)
 
 
-def log_draft(tmp_path, cid, direction="none", summary=SUMMARY, date=TODAY):
-    return nw(tmp_path, "log", "Jane Doe", "--date", date, "--type", "email",
+def log_draft(tmp_path, cid, direction="none", summary=SUMMARY, date=None):
+    return nw(tmp_path, "log", "Jane Doe", "--date", date or TODAY, "--type", "email",
               "--summary", summary, "--content", BODY, "--direction", direction,
               "--capture", cid, "--no-todo", "--artifact", "none")
 
@@ -360,11 +360,11 @@ def test_the_cli_confirm_reports_the_failure(tmp_path, capsys):
 
 # --- mark-sent, the one writer of the change -----------------------------------------
 
-def mark(tmp_path, *extra, summary=SUMMARY, date=TODAY, kind="email", name="Jane Doe",
+def mark(tmp_path, *extra, summary=SUMMARY, date=None, kind="email", name="Jane Doe",
          tty=None, dry_run=False):
     """mark-sent in process: a Gmail match on the stored address, or `tty` for an entry with
     none. (A CLI call would reach Gmail through connect, which no test may do.)"""
-    entry = {"date": date, "type": kind, "summary": summary}
+    entry = {"date": date or TODAY, "type": kind, "summary": summary}
     r = nwmod.record_sent(name, entry, repo_root=tmp_path, service=sent_service(), tty=tty,
                           undo="--undo" in extra, dry_run=dry_run)
     return r, (0 if r["status"] == "ok" else 1)
@@ -622,17 +622,18 @@ def test_mark_sent_with_nothing_to_change_leaves_the_file_untouched(tmp_path):
 
 # --- round-5 mutation review (2026-11-04) -----------------------------------------
 
-LINK = {"name": "Jane Doe", "date": TODAY, "type": "email", "summary": "first",
-        "repo_root": "/nowhere"}
+def first_link():
+    return {"name": "Jane Doe", "date": TODAY, "type": "email", "summary": "first",
+            "repo_root": "/nowhere"}
 
 
 def test_a_link_from_before_the_claim_existed_still_refuses(tmp_path):
     """f47cb99f linked captures with no claim directory. The meta key alone must refuse."""
     cid = cap()
-    dc.link_networking(cid, LINK)
+    dc.link_networking(cid, first_link())
     (dc.store_dir() / cid / dc.CLAIM_NAME).rmdir()
     with pytest.raises(dc.CaptureError, match="already linked to a networking entry"):
-        dc.link_networking(cid, dict(LINK, summary="second"))
+        dc.link_networking(cid, dict(first_link(), summary="second"))
 
 
 def test_a_link_whose_meta_cannot_be_written_leaves_no_claim(tmp_path, monkeypatch):
@@ -644,10 +645,10 @@ def test_a_link_whose_meta_cannot_be_written_leaves_no_claim(tmp_path, monkeypat
 
     monkeypatch.setattr(dc, "_write_meta", boom)
     with pytest.raises(OSError):
-        dc.link_networking(cid, LINK)
+        dc.link_networking(cid, first_link())
     monkeypatch.setattr(dc, "_write_meta", real)
     assert not (dc.store_dir() / cid / dc.CLAIM_NAME).exists()
-    dc.link_networking(cid, LINK)
+    dc.link_networking(cid, first_link())
     assert dc.read_meta(cid)["networking"]["summary"] == "first"
 
 

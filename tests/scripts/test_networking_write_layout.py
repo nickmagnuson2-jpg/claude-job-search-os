@@ -10,16 +10,16 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
 
 import pytest
 
 from conftest import REPO_ROOT, TOOLS_DIR, write_fixture
+from frozen_clock import today_at_local_noon  # noqa: F401  (autouse: sets TODAY)
 
 sys.path.insert(0, str(TOOLS_DIR))
 import networking_write as nw  # noqa: E402
 
-TODAY = date.today().isoformat()
+TODAY = None      # set for each test by today_at_local_noon
 HEADER = "| Name | Company | Role | Relationship | Added | Last Interaction | Email |"
 SEP = "| --- | --- | --- | --- | --- | --- | --- |"
 
