@@ -1352,25 +1352,48 @@ def unlanded(repo_root: Path, head: str | None) -> bool:
     return bool(p and p.returncode == 0 and p.stdout.strip())
 
 
+def _names_module(stems: set[str], or_file: bool = False) -> re.Pattern | None:
+    """Matches a text that imports one of the modules `stems` (or, with `or_file`, names its
+    file), as whole names. None for no stems."""
+    if not stems:
+        return None
+    any_of = "|".join(re.escape(s) for s in sorted(stems))
+    return re.compile(rf"^\s*(?:from|import)\b.*\b(?:{any_of})\b"
+                      + (rf"|\b(?:{any_of})\.py\b" if or_file else ""), re.M)
+
+
+def _reached_by_changed_tests(changed: list[str], texts: dict[str, str]) -> set[str]:
+    """The files of `texts` (every .py under tests/, by repo path) that a changed one can break:
+    those that import it, directly or through others, and every test file under the folder of a
+    conftest.py that is changed or reached."""
+    reached: set[str] = set()
+    todo = {c for c in changed if c.startswith("tests/") and c.endswith(".py")}
+    while todo:
+        reached |= todo
+        names = _names_module({Path(f).stem for f in todo} - {"conftest"})
+        folders = tuple(f"{Path(f).parent.as_posix()}/" for f in todo if Path(f).name == "conftest.py")
+        todo = {f for f, text in texts.items() if f not in reached
+                and ((f.startswith(folders) and Path(f).match("test_*.py"))
+                     or (names and names.search(text)))}
+    return reached
+
+
 def sweep_tests(repo_root: Path) -> list[str]:
-    """The test files `--sweep` runs: repo-wide ones, ones the branch changed, and ones that
-    name a changed tools module (an import, or its file name)."""
+    """The test files `--sweep` runs: repo-wide ones, ones the branch changed, ones that name a
+    changed tools module (an import, or its file name), and ones a changed file under tests/
+    reaches (_reached_by_changed_tests)."""
     p = _git(repo_root, "diff", "--name-only", "main...HEAD")
     if p is None or p.returncode != 0:
         raise SystemExit("codex_verify --sweep: cannot list the branch's changes against main")
     changed = p.stdout.splitlines()
-    stems = sorted({re.escape(Path(c).stem) for c in changed
-                    if c.startswith("tools/") and c.endswith(".py")})
-    names = re.compile(rf"^\s*(?:from|import)\b.*\b(?:{'|'.join(stems)})\b"
-                       rf"|\b(?:{'|'.join(stems)})\.py\b", re.M) if stems else None
-    out = []
-    for f in sorted((repo_root / "tests").rglob("test_*.py")):
-        rel = f.relative_to(repo_root).as_posix()
-        text = f.read_text(encoding="utf-8", errors="replace")
-        if (rel in changed or REPO_WIDE_NAME_RE.search(f.name) or REPO_WIDE_RE.search(text)
-                or (names and names.search(text))):
-            out.append(rel)
-    return out
+    names = _names_module({Path(c).stem for c in changed
+                           if c.startswith("tools/") and c.endswith(".py")}, or_file=True)
+    texts = {f.relative_to(repo_root).as_posix(): f.read_text(encoding="utf-8", errors="replace")
+             for f in sorted((repo_root / "tests").rglob("*.py"))}
+    reached = _reached_by_changed_tests(changed, texts)
+    return [rel for rel, text in texts.items() if Path(rel).match("test_*.py")
+            and (rel in reached or REPO_WIDE_NAME_RE.search(Path(rel).name)
+                 or REPO_WIDE_RE.search(text) or (names and names.search(text)))]
 
 
 def sweep_shards(repo_root: Path, tests: list[str], jobs: int = SWEEP_JOBS) -> list[list[str]]:

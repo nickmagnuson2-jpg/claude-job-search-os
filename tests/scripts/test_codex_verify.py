@@ -3322,6 +3322,56 @@ def test_a_test_run_never_writes_the_real_sweep_ledger(sweeping, monkeypatch):
     assert not cv.sweep_ledger(root).exists()
 
 
+IMPORTED = {     # tests/ files on main; each row below changes one of them on the branch
+    "scripts/test_base.py": "def env(): pass",
+    "scripts/test_from.py": "from test_base import env",
+    "scripts/test_plain.py": "import test_base",
+    "scripts/test_two_steps.py": "from test_from import env",
+    "scripts/test_basement.py": "def other(): pass",
+    "scripts/test_longer_name.py": "from test_basement import other",
+    "scripts/test_only_says_it.py": "# see test_base",
+    "scripts/clock.py": "def freeze(): pass",
+    "scripts/test_frozen.py": "from clock import freeze",
+    "scripts/wrap.py": "import clock",
+    "scripts/test_by_helper.py": "from wrap import clock",
+    "scripts/conftest.py": "import pytest",
+    "other/test_elsewhere.py": "def test_a(): pass",
+    "other/conftest.py": "from shared import x",
+    "scripts/shared.py": "x = 1",
+}
+
+
+@pytest.mark.parametrize("changed,selected", [
+    ("scripts/test_base.py", {"test_base.py", "test_from.py", "test_plain.py", "test_two_steps.py"}),
+    ("scripts/test_basement.py", {"test_basement.py", "test_longer_name.py"}),
+    ("scripts/clock.py", {"test_frozen.py", "test_by_helper.py"}),
+    ("scripts/shared.py", {"test_elsewhere.py"}),            # through other/conftest.py
+    ("other/conftest.py", {"test_elsewhere.py"}),
+    ("scripts/conftest.py", {Path(f).name for f in IMPORTED if f.startswith("scripts/test_")}),
+], ids=lambda v: v if isinstance(v, str) else "")
+@pytest.mark.parametrize("how", ["edited", "deleted"])
+def test_a_changed_test_module_selects_the_files_that_import_it(tmp_path, changed, selected, how):
+    """Two files that import from edited test files broke, and only the full suite saw it."""
+    git = _branch_repo(tmp_path)
+    git("checkout", "-q", "main")
+    for name, text in IMPORTED.items():
+        f = tmp_path / "tests" / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text + "\n")
+    git("add", ".")
+    git("commit", "-qm", "tests on main")
+    git("checkout", "-q", "-b", "edit")
+    f = tmp_path / "tests" / changed
+    if how == "deleted":
+        f.unlink()
+        selected = selected - {f.name}
+    else:
+        f.write_text(f.read_text() + "# edited\n")
+    git("add", ".")
+    git("commit", "-qm", "the change")
+    assert {Path(t).name for t in cv.sweep_tests(tmp_path)} == selected
+
+
 def test_a_sweep_that_cannot_compare_with_main_stops(sweeping):
     root, git = sweeping
     git("branch", "-q", "-D", "main")
