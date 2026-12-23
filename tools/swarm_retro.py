@@ -30,8 +30,16 @@ Subcommands:
       path exists? A path is a token whose first part is a top-level entry of --repo (default:
       the main checkout). Each package must be a non-empty regular file inside --repo; its sha256
       is recorded so `check` can tell when it changed.
+  plan-claims --swarm ID [--root ROOT]
+      The stubs of the plan review: one row per Outcome, Target and Done when of each section, per
+      ranked backlog row, per owner-ruling clause and approved proposal of the "Owner rulings this
+      run builds" block, and per LEARNINGS-MAP.tsv row sent to a section, written to
+      analysis/plan-review.jsonl beside the brief. A rerun keeps the rows already filled in.
+      Reviewers fill the rows per framework/templates/swarm-plan-review.md.
   check --swarm ID [--root ROOT] [--memory-dir DIR]
-      Validates output/swarm-MMDDYY[x]/RETRO.md (or any folder of that swarm). See check_text.
+      Validates output/swarm-MMDDYY[x]/RETRO.md (or any folder of that swarm). See check_text and,
+      for swarms dated PLAN_REVIEW_FROM or later, plan_review. `cited` in its output pairs each
+      follow_up with the first words of the item it names.
   gate --stem MMDDYY[x] [--via NAME] [--record] [--root ROOT]
       The launch decision for a swarm named swarm-<stem>. Refuses when the stem is not a valid
       date of today or yesterday (a stale or reused name), when any OTHER swarm since
@@ -74,6 +82,11 @@ STATED SCOPE (what this does not cover, red team 2026-12-04):
   - Truth of the analysis. `check` verifies that the evidence is a recount of real transcripts,
     that every rule, file and lesson it cites exists and agrees, and that counts carry a
     denominator; it cannot verify that the findings are right or complete.
+  - The plan review. `check` proves that each claim of the brief has a verdict, evidence and a
+    reviewer session other than the one on the Author line; it cannot prove that the verdict is
+    right or that the Author line is true. NOT TESTABLE NOW needs a result, not a follow_up. A
+    proposal counts as approved when its clause of the rulings block says "approved"; a ruling
+    the brief does not list has no row.
   - Lesson dispositions. A correction reaches the memory tier when the owner disposes its lesson row
     (swarm_lessons_write.py dispose; bump goes through memory_write.py bump-from-lessons). The
     retro does not create rule files, and the disposition detail is not checked here.
@@ -115,6 +128,21 @@ ROOT_CAUSES = ("brief-gap", "rule-unenforced", "gate-bypassed", "tool-defect",
 TIERS = ("gate", "schema", "record", "import", "none")
 FAILURE_COLUMNS = ("ID", "What happened", "Count", "Root cause", "Rule broken",
                    "Correction", "Tier", "Where it lives", "Ledger")
+# The plan review: the one definition of its row fields and verdicts.
+PLAN_REVIEW_FROM = "2026-12-23"   # the first swarm date that owes one; swarm-122226 launched before it
+PLAN_FILE = Path("analysis") / "plan-review.jsonl"
+PLAN_MAP = "LEARNINGS-MAP.tsv"
+PLAN_FIELDS = ("id", "source", "claim", "evidence", "result", "verdict", "follow_up", "reviewer",
+               "main_sha")
+PLAN_VERDICTS = ("MET", "PARTLY", "NOT MET", "NOT TESTABLE NOW")
+PLAN_OPEN = ("PARTLY", "NOT MET")   # verdicts that need a follow_up
+PLAN_SECTION_FIELDS = (("outcome", "Outcome"), ("target", "Target"), ("done_when", "Done when"))
+_RULINGS_RE = re.compile(r"^\*\*Owner rulings this run builds[^\n]*?:\*\*[ \t]*(.*)$", re.M)
+_NESTED_RE = re.compile(r'"[^"\n]*"|`[^`\n]*`|\([^()\n]*\)')
+_PROPOSAL_RE = re.compile(r"\bP(\d+)(?:\s*(?:to|-)\s*P(\d+))?\b")
+_NEXT_REF_RE = re.compile(r"(data/workstreams/[\w.\-]+\.md) next: (\S.{14,})")
+_LESSON_REF_RE = re.compile(r"lessons-(\d{4}[a-z]?)/lessons\.jsonl:(\d+)")
+_RULING_REF_RE = re.compile(r"RULING (Q\d+)(?: \S+)?")
 HOLDS = ("Yes", "No", "Partly", "Not tested")
 _HOLDS_RE = re.compile(r"^(?:Yes|No|Partly|Not tested)(?:$|[ ,.;:(])")
 KILL_CODES = {"130", "137", "143", "144"}
@@ -828,10 +856,11 @@ def launched_within_window(key: tuple, root: Path, now: datetime) -> bool:
     return first is not None and now.astimezone() < first + timedelta(hours=SWARM_MAX_HOURS)
 
 
-def retro_path(root: Path, key: tuple, folders: list = ()) -> Path | None:
+def retro_path(root: Path, key: tuple, folders: list = (), name: str = RETRO_FILE) -> Path | None:
+    """The swarm's RETRO.md, or its file `name`, in the first of its folders that holds one."""
     stem = stem_of(key)
-    cands = [Path(root) / "output" / f"{k}-{stem}" / RETRO_FILE for k in ("swarm", "overnight")]
-    cands += [Path(f) / RETRO_FILE for f in folders]
+    cands = [Path(root) / "output" / f"{k}-{stem}" / name for k in ("swarm", "overnight")]
+    cands += [Path(f) / name for f in folders]
     for p in cands:
         if p.is_file():
             return p
@@ -857,7 +886,8 @@ def _table_rows(section: str) -> list:
     return [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in t[2:]] if len(t) >= 2 else []
 
 
-def _artifact(text: str, field: str, kind: str, sid: str, root: Path) -> tuple[list, dict | None]:
+def _hashed_file(text: str, field: str, root: Path) -> tuple[list, Path | None]:
+    """The file a '<field>: `<path>` sha256:<hex>' header line names, when its hash holds."""
     v = _field(text, field)
     if not v:
         return [f"no '{field}: `<path>` sha256:<hex>' line"], None
@@ -870,12 +900,20 @@ def _artifact(text: str, field: str, kind: str, sid: str, root: Path) -> tuple[l
         return [f"{field} file {m.group(1)} does not exist"], None
     if _sha256(p) != m.group(2):
         return [f"{field} file {m.group(1)} does not match its recorded sha256"], None
+    return [], p
+
+
+def _artifact(text: str, field: str, kind: str, sid: str, root: Path) -> tuple[list, dict | None]:
+    probs, p = _hashed_file(text, field, root)
+    if p is None:
+        return probs, None
+    name = re.match(r"`([^`]+)`", _field(text, field)).group(1)
     try:
         d = json.loads(p.read_text())
     except json.JSONDecodeError:
-        return [f"{field} file {m.group(1)} is not JSON written by swarm_retro.py"], None
+        return [f"{field} file {name} is not JSON written by swarm_retro.py"], None
     if d.get("tool") != "swarm_retro" or d.get("kind") != kind or d.get("swarm") != sid:
-        return [f"{field} file {m.group(1)} is not swarm_retro {kind} output for swarm {sid}"], None
+        return [f"{field} file {name} is not swarm_retro {kind} output for swarm {sid}"], None
     return [], d
 
 
@@ -996,6 +1034,259 @@ def carries_count(text: str, n: int) -> bool:
     return bool(re.search(rf"(?<![\d,])(?:{n:,}|{n})(?!\d|,\d)", text))
 
 
+# ---------------------------------------------------------------- the plan review
+def _ruling_clauses(text: str) -> list:
+    """The clauses of the brief's "Owner rulings this run builds" block, split at ';' and at a
+    sentence end, never inside quotes, backticks or parentheses. None when it has no such block."""
+    m = _RULINGS_RE.search(text)
+    if not m:
+        return None
+    lines = [m.group(1)] if m.group(1).strip() else []
+    rest = text[m.end():].split("\n")[1:]
+    if not lines and len(rest) > 1 and not rest[0].strip() and rest[1].startswith("- "):
+        rest = rest[1:]     # a blank line between the heading and its list
+    for line in rest:
+        if not line.strip():
+            break
+        lines.append(line)
+    out = []
+    for line in lines:
+        line = re.sub(r"^\s*- ", "", line)
+        plain = _blank_nested(line)
+        start = 0
+        for cut in [c.start() for c in re.finditer(r";|\.(?=\s)", plain)] + [len(line)]:
+            clause = line[start:cut].strip().rstrip(".")
+            if clause:
+                out.append(clause)
+            start = cut + 1
+    return out
+
+
+def _blank_nested(line: str) -> str:
+    """`line`, same length, with quoted, backticked and parenthesized text blanked."""
+    prev = None
+    while prev != line:
+        prev, line = line, _NESTED_RE.sub(lambda m: " " * len(m.group(0)), line)
+    return line
+
+
+def _approved(clause: str) -> list:
+    """The proposal ids a clause calls approved; 'P4 to P6' is three."""
+    plain = _blank_nested(clause)
+    if "approved" not in plain:
+        return []
+    ids = [n for a, b in _PROPOSAL_RE.findall(plain) for n in range(int(a), int(b or a) + 1)]
+    return [f"P{n}" for n in dict.fromkeys(ids)]
+
+
+def plan_stubs(brief: Path) -> list:
+    """One empty row per claim of the brief, in the brief's order. ValueError when the brief has a
+    part that cannot be read as claims."""
+    import launch_swarm
+    raw = brief.read_text()
+    lines = raw.split("\n")
+    b = launch_swarm.parse_brief(raw)
+    if not b.sections:
+        raise ValueError(f"{brief} has no section to review")
+    rows = []
+
+    def line_of(needle: str, start: int = 0) -> int:
+        return next((n for n, ln in enumerate(lines[start:], start + 1) if needle in ln), 0)
+
+    def add(rid: str, claim: str, source: str) -> None:
+        rows.append({**dict.fromkeys(PLAN_FIELDS, ""), "id": rid, "source": source, "claim": claim,
+                     "follow_up": []})
+
+    for s in b.sections:
+        at = line_of(f"### {s.id}:")
+        for slug, name in PLAN_SECTION_FIELDS:
+            claim = launch_swarm._field(s.body, name)
+            if not claim:
+                raise ValueError(f"section {s.id} has no {name} line")
+            add(f"{s.id}.{slug}", claim, f"{brief.name}:{line_of(f'- **{name}:**', at)}")
+    for n, cells in enumerate(_table_rows(launch_swarm._h2_block(b.text, "Ranked backlog")), 1):
+        claim = cells[1] if len(cells) > 1 else ""
+        add(f"B{n}", claim, f"{brief.name}:{line_of(claim, line_of('## Ranked backlog'))}")
+    clauses = _ruling_clauses(b.text)
+    if clauses == []:
+        raise ValueError("the 'Owner rulings this run builds' block holds no ruling")
+    approved = {}
+    for n, clause in enumerate(clauses or [], 1):
+        add(f"R{n}", clause, f"{brief.name}:{line_of(clause)}")
+        for pid in _approved(clause):
+            approved.setdefault(pid, clause)
+    for pid, clause in approved.items():
+        add(pid, f"{clause} [{pid}]", f"{brief.name}:{line_of(clause)}")
+    for n, cells in _map_rows(brief, raw):
+        add(f"M.{cells['id']}", cells["learning"], f"{PLAN_MAP}:{n}")
+    return rows
+
+
+def _map_rows(brief: Path, raw: str) -> list:
+    """(line, row) of each learnings-map row sent to a section."""
+    import csv
+    p = brief.parent / PLAN_MAP
+    if not p.is_file():
+        if f"{brief.parent.name}/{PLAN_MAP}" in raw:
+            raise ValueError(f"the brief names {PLAN_MAP}, and {p} does not exist")
+        return []
+    with open(p, encoding="utf-8", newline="") as f:
+        rows = list(enumerate(csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE), 2))
+    return [(n, r) for n, r in rows if (r["destination"] or "").startswith("BRIEF-SECTION:")]
+
+
+def _kind(rid: str) -> str:
+    return "map" if rid.startswith("M.") else {"S": "section", "L": "section", "B": "backlog",
+                                                "R": "ruling", "P": "proposal"}[rid[0]]
+
+
+def _swarm_brief(key: tuple, root: Path) -> Path | None:
+    return retro_path(root, key, swarm_folders(root).get(key, []), "brief.md")
+
+
+def plan_claims(swarm: str, root: Path) -> dict:
+    """Write the stubs beside the brief. A filled row whose claim is unchanged is kept; one whose
+    claim changed becomes a new stub that carries the old row under `previous`."""
+    key = _swarm_key(swarm, swarm_folders(root))
+    if key is None:
+        raise ValueError(f"no swarm {swarm} under output/")
+    brief = _swarm_brief(key, root)
+    if brief is None:
+        raise ValueError(f"swarm {swarm} has no brief.md")
+    stubs = plan_stubs(brief)
+    p = brief.parent / PLAN_FILE
+    old = {d.get("id"): d for _, _, d in _iter_jsonl(p)} if p.is_file() else {}
+    rows = []
+    for s in stubs:
+        o = old.pop(s["id"], None)
+        if o and o.get("claim") == s["claim"]:
+            s = o
+        elif o and o.get("verdict"):
+            s = {**s, "previous": o}
+        rows.append(s)
+    rows += [o for o in old.values() if o.get("verdict")]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    counts = dict.fromkeys(("section", "backlog", "ruling", "proposal", "map"), 0)
+    for s in stubs:
+        counts[_kind(s["id"])] += 1
+    return {"out": str(p), "rows": len(stubs), "counts": counts}
+
+
+def _next_actions(p: Path) -> list:
+    """The action text of every next item in a workstream file (workstream_state's own reader)."""
+    import workstream_state as ws
+    text = p.read_text()
+    items, _ = ws._read_next(ws._visible_lines(text), ws.read_header(text)["end"], _today())
+    return [i["action"] for i in items if isinstance(i, dict) and isinstance(i.get("action"), str)]
+
+
+def _cited(ref, root: Path) -> str | None:
+    """The text of the next item, lesson row or ruling a follow_up names, or None."""
+    if not isinstance(ref, str):
+        return None
+    m = _NEXT_REF_RE.fullmatch(ref)
+    if m:
+        p = Path(root) / m.group(1)
+        return next((a for a in _next_actions(p) if a.startswith(m.group(2))), None) if p.is_file() else None
+    m = _LESSON_REF_RE.fullmatch(ref)
+    if m:
+        return (_lesson(root, m.group(1), int(m.group(2))) or {}).get("lesson")
+    m = _RULING_REF_RE.fullmatch(ref)
+    if m:
+        from decision_write import RULING_RE
+        for p in sorted((Path(root) / "data" / "workstreams").glob("*.md")):
+            for line in p.read_text().splitlines():
+                r = RULING_RE.match(line)
+                if r and r.group(1) == m.group(1):
+                    return r.group(3)
+    return None
+
+
+def _sha_problem(sha: str, last: str, root: Path) -> str | None:
+    if not re.fullmatch(r"[0-9a-f]{8,40}", sha) or \
+            _git(root, "merge-base", "--is-ancestor", sha, "main").returncode != 0:
+        return f"main_sha {sha!r} is not a commit on main"
+    if last and _git(root, "merge-base", "--is-ancestor", last, sha).returncode != 0:
+        return f"main_sha {sha[:8]} is older than the swarm's last landing {last[:8]}"
+    return None
+
+
+def plan_review(text: str, sid: str, key: tuple, root: Path) -> tuple[list, list]:
+    """(problems, cited): every reason the plan review of swarm `sid` does not count, and each
+    follow_up with the first words of the item it names, for the reader to compare."""
+    if key[0] < PLAN_REVIEW_FROM and _field(text, "Plan review") is None:
+        return [], []
+    brief = _swarm_brief(key, root)
+    if brief is None:
+        if first_launch(root, key) is None:
+            return [], []       # a Workflow swarm: launch_swarm wrote no section launch, so no brief
+        return ["the swarm launched sections and has no brief.md to review"], []
+    author = (_field(text, "Author") or "").strip("`* ").lower()
+    probs = [] if _UUID_RE.match(author) else ["no 'Author: <session uuid>' line"]
+    found, p = _hashed_file(text, "Plan review", root)
+    probs += found
+    if p is None:
+        return probs, []
+    try:
+        stubs = plan_stubs(brief)
+    except ValueError as exc:
+        return probs + [str(exc)], []
+    rows = defaultdict(list)
+    parsed = [d for _, _, d in _iter_jsonl(p)]
+    for d in parsed:
+        rows[d.get("id")].append(d)
+    if len(parsed) != sum(bool(ln.strip()) for ln in p.read_text().splitlines()):
+        probs.append(f"{p.name} has a line that is not a JSON object")
+    w = re.match(r"(\S+)\s+to\s+(\S+)", _field(text, "Window") or "")
+    until = record_time(w.group(2)) if w else None
+    last = _git(root, "rev-list", "-1", "--first-parent", f"--before={until.isoformat()}",
+                "main").stdout.strip() if until else ""
+    if not last:
+        probs.append("the swarm's last landing could not be read from the Window line and main")
+    cited, shas = [], {}
+    for s in stubs:
+        rid, mine = s["id"], rows[s["id"]]
+        if len(mine) != 1:
+            probs.append(f"{rid}: {len(mine)} rows; one is needed" if mine else f"{rid}: no row")
+            continue
+        r = mine[0]
+        if r.get("claim") != s["claim"]:
+            probs.append(f"{rid}: the claim is not the brief's; rerun plan-claims")
+        if r.get("verdict") not in PLAN_VERDICTS:
+            probs.append(f"{rid}: verdict {r.get('verdict')!r} is not one of {', '.join(PLAN_VERDICTS)}")
+        for f in ("evidence", "result"):
+            if not str(r.get(f) or "").strip():
+                probs.append(f"{rid}: no {f}")
+        reviewer = str(r.get("reviewer") or "").lower()
+        if not _UUID_RE.match(reviewer):
+            probs.append(f"{rid}: reviewer {r.get('reviewer')!r} is not a session uuid")
+        elif reviewer == author:
+            probs.append(f"{rid}: the reviewer is the retro author's session")
+        sha = str(r.get("main_sha") or "")
+        if sha not in shas:
+            shas[sha] = _sha_problem(sha, last, root)
+        if shas[sha]:
+            probs.append(f"{rid}: {shas[sha]}")
+        refs = r.get("follow_up") or []
+        if not isinstance(refs, list):
+            probs.append(f"{rid}: follow_up must be a list")
+            continue
+        if r.get("verdict") in PLAN_OPEN and not refs:
+            probs.append(f"{rid}: {r['verdict']} needs a follow_up")
+        for ref in refs:
+            says = _cited(ref, root)
+            if says is None:
+                probs.append(f"{rid}: follow_up {ref!r} names no existing next item, lesson row or ruling")
+            else:
+                cited.append({"id": rid, "claim": s["claim"][:100], "follow_up": ref, "says": says[:100]})
+    return probs, cited
+
+
+def plan_review_problems(text: str, sid: str, key: tuple, root: Path) -> list:
+    return [f"plan review: {x}" for x in plan_review(text, sid, key, root)[0]]
+
+
 def check_text(text: str, sid: str, root: Path, memory_dir: Path, key: tuple | None = None,
                recount: bool = True) -> list:
     """Every reason this RETRO.md text does not count as a retro of swarm `sid`."""
@@ -1012,6 +1303,7 @@ def check_text(text: str, sid: str, root: Path, memory_dir: Path, key: tuple | N
     if cl is not None:
         problems += claims_problems(cl)
         problems += unnamed_claim_problems(cl, text)
+    problems += plan_review_problems(text, sid, key, root)
     last = last_launch(root, key)
     if last is not None:
         w = re.match(r"(\S+)\s+to\s+(\S+)", _field(text, "Window") or "")
@@ -1097,15 +1389,27 @@ def check_text(text: str, sid: str, root: Path, memory_dir: Path, key: tuple | N
     return problems
 
 
+def _swarm_key(swarm: str, folders: dict) -> tuple | None:
+    """The newest swarm key an id (1203) or stem (120326) names."""
+    return max((k for k in folders if swarm in (swarm_id(k), stem_of(k))), default=None)
+
+
+def cited_items(swarm: str, root: Path) -> list:
+    """What each follow_up of the swarm's plan review names, for `check` to print."""
+    folders = swarm_folders(root)
+    key = _swarm_key(swarm, folders)
+    p = retro_path(root, key, folders[key]) if key else None
+    return plan_review(p.read_text(), swarm_id(key), key, root)[1] if p else []
+
+
 def check(sid_or_key, root: Path, memory_dir: Path, today: date | None = None,
           recount: bool = True) -> list:
     folders = swarm_folders(root, today)
     key = sid_or_key
     if isinstance(key, str):
-        match = [k for k in folders if swarm_id(k) == key or stem_of(k) == key]
-        if not match:
-            return [f"no swarm {key} under output/ or in {LAUNCH_LEDGER}"]
-        key = max(match)
+        key = _swarm_key(key, folders)
+        if key is None:
+            return [f"no swarm {sid_or_key} under output/ or in {LAUNCH_LEDGER}"]
     p = retro_path(root, key, folders.get(key, []))
     sid = swarm_id(key)
     if p is None:
@@ -1205,6 +1509,9 @@ def main(argv=None) -> int:
     c.add_argument("--repo", type=Path, default=None)
     c.add_argument("--ref", default="main")
     c.add_argument("--out", type=Path, required=True)
+    pc = sub.add_parser("plan-claims")
+    pc.add_argument("--swarm", required=True)
+    pc.add_argument("--root", type=Path, default=None)
     k = sub.add_parser("check")
     k.add_argument("--swarm", required=True)
     k.add_argument("--root", type=Path, default=None)
@@ -1237,6 +1544,9 @@ def main(argv=None) -> int:
             res = claims(a.swarm, a.package, (a.repo or main_root).resolve(), a.ref, a.out)
             print(json.dumps({"status": "ok", "out": str(a.out), "summary": res["summary"]}))
             return 0
+        if a.cmd == "plan-claims":
+            print(json.dumps({"status": "ok", **plan_claims(a.swarm, (a.root or main_root).resolve())}))
+            return 0
     except ValueError as exc:
         print(json.dumps({"status": "error", "message": str(exc)}))
         return 2
@@ -1244,7 +1554,9 @@ def main(argv=None) -> int:
     mem = a.memory_dir or default_memory_dir()
     if a.cmd == "check":
         probs = check(a.swarm, root, mem)
-        print(json.dumps({"status": "ok" if not probs else "problems", "swarm": a.swarm, "problems": probs}))
+        cited = cited_items(a.swarm, root)
+        print(json.dumps({"status": "ok" if not probs else "problems", "swarm": a.swarm, "problems": probs,
+                          **({"cited": cited} if cited else {})}))
         return 1 if probs else 0
     if a.cmd == "gate":
         probs = gate_problems(a.stem, root, mem)
