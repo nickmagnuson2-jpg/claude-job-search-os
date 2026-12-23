@@ -648,7 +648,7 @@ def _one_section(monkeypatch):
     sec = launch_swarm.Section(id="S1", title="t", moves="speed", owns=None, log_file="log.md",
                                done_when=None, body="- **Branch:** b-1\n- **Rulings:** Q1\n",
                                workarounds="w")
-    monkeypatch.setattr(launch_swarm, "parse_brief", lambda t: type("B", (), {"sections": [sec]})())
+    monkeypatch.setattr(launch_swarm, "parse_brief", lambda t: type("B", (), {"sections": [sec], "headings": []})())
     monkeypatch.setattr(launch_swarm, "write_org_cron", lambda *a, **k: "cron")
     monkeypatch.setattr(launch_swarm, "open_window", lambda cmd: None)
     monkeypatch.setattr(launch_swarm.time, "sleep", lambda s: None)

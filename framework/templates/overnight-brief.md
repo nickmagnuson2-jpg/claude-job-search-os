@@ -64,6 +64,12 @@ Ranked by value to the search before any section is written: live processes firs
 |---|---|---|
 | <memory rule slug> | <what it says> | <how this plan respects it> |
 
+## Limits
+
+| Limit | Value |
+|---|---|
+| Child agents per section at once | 20 |
+
 ## Rules for every session
 
 1. **Check in with the org by SendMessage** at start (name + section), at each commit, when blocked, when done, and at least every 30 minutes. Silence for 30+ minutes is chased; 60 is flagged.
@@ -95,8 +101,9 @@ Ranked by value to the search before any section is written: live processes firs
 <!-- Outcome-first (the owner, 2026-11-27; launch_swarm.brief_check refuses a section without these):
 Baseline holds a backticked command, the value it printed, and the date it ran. Governing
 workstream names an existing data/workstreams/*.md. Requires names branches that must already
-be on main (each is checked with git merge-base --is-ancestor), or none; an in-run dependency
-(another section's branch READY) goes after a ';' and is not checked. A Done when that names
+be on main, or none; every clause is checked with git merge-base --is-ancestor, one after a ';'
+too, so a dependency only a later part needs (another section's branch READY) goes on the Do
+line. A Done when that names
 data/, memory/ or an install needs a Needs owner row. Optional: '- **Premise:** `<command>` =
 <value>' for a claim the section rests on, one per section; the check refuses any command
 that names the sealed sibling, an env file, or a path outside the repo, runs the rest in the
@@ -111,7 +118,7 @@ refused. -->
 - **Target:** <the value the Baseline command must print after>
 - **Needs owner:** <NEEDS-OWNER rows this section depends on, or none>
 - **Governing workstream:** `data/workstreams/<file>.md`
-- **Requires:** <branches that must already be on main, or none; in-run dependencies after a ';'>
+- **Requires:** <branches that must already be on main, or none>
 - **Requirements:** <the rules-table rows and RULING ids this section must keep; every item cites a RULING id (Q104), a rules-table row slug, or a path:line>
 - **Rulings:** <the RULING ids this section builds, as a comma list (Q121, Q122); launch_swarm stamps them on the launch event and the landing carries them as a `Rulings:` trailer; leave the line out when none>
 - **Branch:** <the branch this section builds on; launch_swarm refuses a section without one>

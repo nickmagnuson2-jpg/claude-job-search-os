@@ -71,6 +71,12 @@ Ranked in the daily table's row order, which is the owner's order of picks.
 | title-ban | CLAUDE.local.md:7: never infer or upgrade the owner's titles | briefs use the titles in data/profile.md and data/projects/*.md |
 | two-sections-one-file | review bar: two sections never write one file | each section owns only its roles' company folders; the log is appended through workstream_write.py |
 
+## Limits
+
+| Limit | Value |
+|---|---|
+| Child agents per section at once | 3 |
+
 ## Rules for every session
 
 {{rules}}
@@ -166,6 +172,12 @@ Ranked in the daily table's row order.
 | spine-is-owner | .claude/skills/apply/SKILL.md, Step 5: the spine is the owner's | the draft is written from the spine in the role's state |
 | title-ban | CLAUDE.local.md:7: never infer or upgrade the owner's titles | CV and draft use data/profile.md titles |
 | two-sections-one-file | review bar: two sections never write one file | one role per section; the log through workstream_write.py |
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Child agents per section at once | 20 |
 
 ## Rules for every session
 
