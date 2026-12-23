@@ -44,7 +44,7 @@ def filled_template() -> str:
     # S1 events-s1-1206: the launch event's branch and RULING ids come from these two lines.
     t = re.sub(r"^- \*\*Rulings:\*\* .*$", "- **Rulings:** Q121, Q122", t, flags=re.M)
     t = re.sub(r"^- \*\*Branch:\*\* .*$", "- **Branch:** events-x", t, flags=re.M)
-    t = t.replace("<YYYY-MM-DDTHH:MM-08:00>", "2026-01-01T06:00-08:00")   # the window end (S2 round-cap-1220)
+    t = t.replace("<YYYY-MM-DDTHH:MM-08:00>", "2099-01-01T06:00-08:00")   # the window end; far off, so main() never sees it passed
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
 
@@ -593,7 +593,7 @@ def test_cli_refusal_says_it_is_refusing(run_dir, capsys, monkeypatch):
 def test_cli_reports_each_opened_window_and_paces_them(run_dir, monkeypatch, capsys):
     sleeps = []
     monkeypatch.setattr(ls, "open_window", lambda cmd: None)
-    monkeypatch.setattr(ls.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(ls, "pause", lambda s: sleeps.append(s))
     p = write_brief(run_dir, filled_template())
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(run_dir.parents[1])]) == 0
     assert "opened S1" in capsys.readouterr().out
@@ -726,6 +726,26 @@ def test_a_failed_cd_does_not_start_claude(tmp_path):
     line = ls.window_command(tmp_path / "missing", tmp_path / "p.txt", program=f"touch '{out}' #")
     subprocess.run(["zsh", "-c", line], capture_output=True, timeout=30)
     assert not out.exists()
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize("name", ["plain", "it's", "a b", "x$(touch HIT)", "x`touch HIT`", 'q"q', "s;touch HIT"])
+def test_the_window_line_keeps_any_path_one_word(tmp_path, shell, name):
+    """orchestration.md, 2026-12-22: a single quote in either path broke out of the string."""
+    repo = tmp_path / name
+    repo.mkdir()
+    prompt = repo / f"{name}.txt"
+    prompt.write_text("the prompt")
+    stub = tmp_path / "stub"
+    stub.write_text("#!/bin/sh\npwd\nfor a in \"$@\"; do echo \"[$a]\"; done\n")
+    stub.chmod(0o755)
+    line = ls.window_command(repo, prompt, program=str(stub), session="s-1", name=name)
+    r = subprocess.run([shell, "-c", line], capture_output=True, text=True, timeout=30, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.splitlines()
+    assert Path(out[0]).resolve() == repo.resolve()
+    assert out[1:] == ["[--session-id]", "[s-1]", "[-n]", f"[{name}]", "[the prompt]"]
+    assert not list(tmp_path.rglob("HIT"))
 
 
 # ---------------------------------------------------------------- the review check
@@ -2089,6 +2109,9 @@ def _fixes(text: str, *values: str) -> str:
     return re.sub(r"^(- \*\*Owns:\*\*.*)$", lambda m: m.group(1) + lines, text, count=1, flags=re.M)
 
 
+DETAIL = {"fixed": 'fix.md:1 says "the quoted fix"', "drop": "a recurrence of an existing rule"}
+
+
 def _two_rows(root: Path) -> None:
     _lesson_row(root, "1202", "2026-12-02T23:00:00+00:00")
     _lesson_row(root, "1202", "2026-12-02T23:30:00+00:00")
@@ -2151,15 +2174,40 @@ def test_a_target_in_prose_or_a_comment_names_nothing(tmp_path):
 def test_a_target_matching_no_undisposed_row_is_a_problem(tmp_path, value):
     _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", disposed=True)
     p = write_brief(_swarm_dir(tmp_path, "swarm-120326"), _fixes(filled_template(), value))
-    hits = [x for x in ls.brief_check(p, org="proj-org") if "matches no undisposed lesson row" in x]
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "matches no lesson row that is" in x]
     assert len(hits) == 1 and hits[0].startswith("S1: ") and value in hits[0]
 
 
-def test_a_target_naming_an_already_disposed_row_is_a_problem(tmp_path):
-    _lesson_row(tmp_path, "1202", "2026-12-02T23:00:00+00:00", disposed=True)
+@pytest.mark.parametrize("sealed", [True, False], ids=["in the row", "by a dispose event"])
+@pytest.mark.parametrize("kind,accepted", [("fixed", True), ("drop", False)])
+def test_a_target_naming_a_disposed_row_passes_only_when_disposed_as_fixed(tmp_path, capsys, monkeypatch,
+                                                                           kind, accepted, sealed):
+    """Landing a section disposes its row as fixed, and a later reopen of the same brief must still
+    launch (orchestration.md, 2026-12-22). A row disposed any other way was not fixed by it."""
+    import learning_ledger as ll
+    import swarm_lessons_write as sw
+    monkeypatch.setattr(ls, "open_window", lambda cmd: None)
+    at = "2026-12-02T23:00:00+00:00"
+    _lesson_row(tmp_path, "1202", at)
+    (tmp_path / "fix.md").write_text("the quoted fix\n")   # what the close contract asks of fixed
+    f = tmp_path / "output" / "lessons-1202" / "lessons.jsonl"
+    if sealed:
+        import json
+        row = json.loads(f.read_text())
+        row["disposition"] = ll.make_disposition(kind, DETAIL[kind], "proj-a1-abc123", at)
+        f.write_text(json.dumps(row) + "\n")
+    else:
+        got = sw.dispose(tmp_path, "1202", 1, "proj-a1-abc123", kind, DETAIL[kind])
+        assert sw.undisposed(tmp_path) == [], got
     p = write_brief(_swarm_dir(tmp_path, "swarm-120326"),
                     _fixes(filled_template(), "lessons-1202/lessons.jsonl:1"))
-    assert [x for x in ls.brief_check(p, org="proj-org") if "matches no undisposed lesson row" in x]
+    hits = [x for x in ls.brief_check(p, org="proj-org") if "lessons-1202/lessons.jsonl:1" in x]
+    assert (hits == []) is accepted
+    if accepted:   # nothing is left to dispose, so the launch prints no dispose command for it
+        assert ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(tmp_path)]) == 0
+        assert "is exempt for this brief only" not in capsys.readouterr().out
+    else:
+        assert "disposed as fixed" in hits[0]
 
 
 def test_a_target_in_one_brief_does_not_exempt_another_brief(tmp_path):

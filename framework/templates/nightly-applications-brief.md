@@ -37,6 +37,7 @@ Generated-from: framework/templates/nightly-applications-brief.md; inputs {{fold
 Job-search output: applications: for each of the {{n_apply}} role(s) marked apply on {{date}}, a live check, a refreshed dossier, the warm path or none, the people with their email lookups, and one Outreach Brief that passes `nightly_run.py check-brief`, ready for the owner's spine in the morning; 0 sends, 0 applications, 0 pipeline writes by any section.
 Review bar: a finding must show a section that cannot reach its Done when; a claim false against the named file or line; a change that reverses a standing owner ruling (the rulings block below); a write to a file rule 3 forbids; two sections writing one file; or a misstated number. One Codex + Fable (or Grok) round runs before launch (owner ruling 2026-12-09 14:37); only a P0 blocks the launch.
 Clean base: no section changes code, so no section has a branch or a worktree; every section reads the main checkout and writes only its Owns paths and its roles' state through nightly_run.py.
+Ends at: {{ends_at}}
 Provider fallback: if Exa or Clay runs out, a role finishes from the existing dossier and contacts files in its company folder, marks each step it could not run "not run: PROVIDER unavailable" in its brief, and the section reports it to the org.
 
 **Governing test (the owner, 2026-11-18):** "Will this help me get a job?" Every section moves applications: a role the owner picked becomes an Outreach Brief ready for his spine.
@@ -133,6 +134,7 @@ Generated-from: framework/templates/nightly-applications-brief.md; inputs {{fold
 Job-search output: applications: for each apply role, a CV from /generate-cv and an email draft opening with the applied line; for each outreach role, an outreach draft from the owner's spine; the owner applies and sends himself; 0 sends, 0 applications, 0 pipeline writes by any section.
 Review bar: a finding must show a section that cannot reach its Done when; a claim false against the named file or line; a change that reverses a standing owner ruling; a write to a file rule 3 forbids; two sections writing one file; or a misstated number. Only a P0 blocks the launch.
 Clean base: no section changes code, so no section has a branch or a worktree; every section reads the main checkout and writes only its Owns paths and its role's state through nightly_run.py.
+Ends at: {{ends_at}}
 Provider fallback: if a provider runs out, the session stops at its last recorded step (`nightly_run.py next` names it) and reports to the org; a relaunch resumes there.
 
 **Governing test (the owner, 2026-11-18):** "Will this help me get a job?" Every section moves applications: a submitted application and a first message to the person who decides.

@@ -94,8 +94,6 @@ OTHER_QUOTING = {
         "can hold; the path is shlex.quote'd",
     ("launch_swarm", "frame_review_command"):
         "as review_command, for the frame's path",
-    ("launch_swarm", "window_command"):
-        "opened in a Terminal by the launcher, not printed for a session to copy; holds $(...) and `;`",
     ("nightly_run", "_command"):
         "every word is checked by checked_run_path or _role_key, then the whole list is shlex.join'd",
 }

@@ -397,6 +397,13 @@ def baseline(root: Path, folders: list) -> tuple[str, str]:
     return cmd, (r.stdout.strip() or "0")
 
 
+def ends_at(date: str) -> str:
+    """The run's window end, written on both briefs' 'Ends at' line: 18:00 local time on the day
+    after the night's date, so the morning sections the owner opens that day still launch."""
+    day = dt.date.fromisoformat(date) + dt.timedelta(days=1)
+    return dt.datetime.combine(day, dt.time(18, 0)).astimezone().isoformat(timespec="minutes")
+
+
 def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_text: str,
           rules_text: str, stamp: str) -> dict:
     """{relative path: text} for every file of the run folder."""
@@ -409,7 +416,7 @@ def build(root: Path, p: dict, folder: Path, org: str, standby: str, rulings_tex
     run_id = nightly_run.checked_run_path(folder.name)
     by_role = {x["role"]: x for x in p["roles"]}
     mmddyy = dt.date.fromisoformat(p["date"]).strftime("%m%d%y")
-    common = {"date": p["date"], "folder": rel, "org": org, "standby": standby,
+    common = {"date": p["date"], "ends_at": ends_at(p["date"]), "folder": rel, "org": org, "standby": standby,
               "rulings": rulings_text, "rules": rules_text, "generated_at": stamp,
               "run_id": run_id, "n_apply": sum(len(s["roles"]) for s in p["night"]),
               "n_morning": len(p["morning"]),

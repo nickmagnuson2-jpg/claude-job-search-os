@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,8 @@ import swarm_retro as sr  # noqa: E402
 def _quiet(monkeypatch):
     monkeypatch.setattr(ls, "retro_problems", lambda brief, root: [])
     monkeypatch.setattr(ls, "open_window", lambda cmd: None)
-    monkeypatch.setattr(ls.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ls, "pause", lambda s: None)
+    monkeypatch.setattr(ls, "now", lambda: swarm_events.parse_end("2026-12-22T15:59-08:00"))
 
 
 def _folder(tmp_path, name):
@@ -292,12 +294,11 @@ def _with_head_line(text: str, line: str) -> str:
 
 
 @pytest.mark.parametrize("line", [f"Ends at: {END}", f"Ends at:  {END}  ", f"Ends at: `{END}`"])
-def test_the_briefs_end_is_written_on_every_launch_row(tmp_path, capsys, line):
+def test_the_briefs_end_is_written_on_every_launch_row(tmp_path, line):
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, _with_head_line(_two_sections(T.filled_template()), line))
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
     assert [r["ends_at"] for r in swarm_events.read(tmp_path, "launch")] == [END, END]
-    assert "has no 'Ends at: " not in capsys.readouterr().err
     # The reader the review and mutation tools use sees it, for each section's branch.
     after = swarm_events.parse_end("2026-12-22T16:00:01-08:00")
     for b in ("events-x", "events-y"):
@@ -316,12 +317,47 @@ def test_the_templates_own_end_line_is_the_line_the_parser_reads(tmp_path):
     assert end is None and len(probs) == 1 and "is not an ISO 8601 time" in probs[0]
 
 
-def test_a_brief_with_no_end_launches_with_a_warning_and_no_field(tmp_path, capsys):
+def _refused(tmp_path, d, p, *flags) -> None:
+    """main() stops before it writes or opens anything."""
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path), *flags]) == 2
+    assert not (tmp_path / swarm_events.EVENTS).exists()
+    assert not (d / "prompts").exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]], ids=["launch", "dry run"])
+def test_a_brief_with_a_missing_ends_at_is_refused(tmp_path, capsys, flags):
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, _no_end(T.filled_template()))
-    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
-    assert "ends_at" not in swarm_events.read(tmp_path, "launch")[0]
-    assert "WARNING: the brief has no 'Ends at: " in capsys.readouterr().err
+    _refused(tmp_path, d, p, *flags)
+    assert f"no '{ls.ENDS_AT_FORM}' line" in capsys.readouterr().err
+    assert len([x for x in ls.brief_check(p, "proj-org", ledger_root=tmp_path) if "Ends at" in x]) == 1
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]], ids=["launch", "dry run"])
+@pytest.mark.parametrize("clock,refused", [
+    ("2026-12-22T15:59:59-08:00", False),
+    (END, True),                              # at the end, as swarm_events.ended reads it
+    ("2026-12-22T16:00:01-08:00", True),
+    ("2026-12-22T23:59:59+00:00", False),     # the same instants in another offset
+    ("2026-12-23T00:00:01+00:00", True),
+])
+def test_a_launch_after_the_ends_at_is_refused(tmp_path, capsys, monkeypatch, clock, refused, flags):
+    monkeypatch.setattr(ls, "now", lambda: swarm_events.parse_end(clock))
+    d = _folder(tmp_path, "overnight-010126")
+    p = T.write_brief(d, _with_head_line(T.filled_template(), f"Ends at: {END}"))
+    if not refused:
+        assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path), *flags]) == 0
+        return
+    _refused(tmp_path, d, p, *flags)
+    err = capsys.readouterr().err
+    assert END in err and "the swarm's window has ended" in err
+    # The text is not at fault: a brief can still be checked and edited after its end.
+    assert ls.brief_check(p, "proj-org", ledger_root=tmp_path) == []
+
+
+def test_the_launch_clock_is_the_real_one_with_an_offset(monkeypatch):
+    monkeypatch.undo()
+    assert abs((ls.now() - datetime.now(timezone.utc)).total_seconds()) < 60
 
 
 @pytest.mark.parametrize("line,why", [
@@ -389,8 +425,8 @@ def test_an_end_line_below_the_first_heading_is_refused(tmp_path, capsys):
 
 @pytest.mark.parametrize("wrap", ["<!-- Ends at: {} -->", "```\nEnds at: {}\n```"],
                          ids=["comment", "fence"])
-def test_an_end_line_in_a_comment_or_fence_is_not_the_end(tmp_path, wrap):
+def test_an_end_line_in_a_comment_or_fence_is_not_the_end(tmp_path, capsys, wrap):
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, _with_head_line(T.filled_template(), wrap.format(END)))
-    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
-    assert "ends_at" not in swarm_events.read(tmp_path, "launch")[0]
+    _refused(tmp_path, d, p)
+    assert f"no '{ls.ENDS_AT_FORM}' line" in capsys.readouterr().err
