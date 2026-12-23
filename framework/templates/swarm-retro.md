@@ -50,8 +50,31 @@ Swarm: <MMDD>[x]
 Window: <since> to <until>
 Evidence: `<path to counts.json>` sha256:<hex>
 Claims: `<path to claims.json>` sha256:<hex>
+Author: SESSION_UUID_OF_THE_RETRO_AUTHOR
+Plan review: `PATH_TO_PLAN_REVIEW_JSONL` sha256:HEX
 Sources: <transcripts and workflow dirs read>
 ```
+
+## Step 2: the plan review, by sessions other than the author's
+
+The retro finds failures; the plan review tests what the brief promised. Swarms dated 2026-12-23 or
+later owe one, and an earlier swarm's retro whose `Plan review:` line is filled in is checked the
+same way; leave that line as it is in the retro of an earlier swarm that owes none. A swarm launched
+only from a frame (`launch_swarm.py --frame`) has no brief and owes none. Write the stubs, then give the two prompts of `framework/templates/swarm-plan-review.md` to two
+sessions that did not write this retro:
+
+```
+PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py plan-claims --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)"
+```
+
+It writes one row per Outcome, Target and Done when of each section, per ruling id on a section's
+Rulings line, per backlog row, per owner ruling and approved proposal of the brief's "Owner rulings this run builds" block, and per
+LEARNINGS-MAP.tsv row sent to a section. `check` refuses while a claim of the brief has no row, no
+verdict, no evidence or no result; while a PARTLY or NOT MET row cites no existing next item, lesson
+row or ruling; while a row's reviewer is the session on the `Author:` line, or its main sha is older
+than the last landing inside the Window. It prints the first words of each cited item: read them
+against the claim, because an item that exists can still be about something else. Hash the file for
+the `Plan review:` line after the last row is filled in.
 
 ## Timeline
 
