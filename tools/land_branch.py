@@ -792,8 +792,10 @@ DOCS_TEST = "tests/scripts/test_tools_documented.py"
 def docs_test_check(main: Path | None, root: Path, merge: str | None) -> dict:
     """Run the MAIN checkout's copy of DOCS_TEST on the merged tree `merge`, in a throwaway
     worktree. On 2026-12-21 one missing docs line was found only by a full suite. Nothing
-    of the branch executes: no conftest, no ini file, and neither its root nor its tests folder
-    is on sys.path. Skipped when main has no such test, or no merge was built (refused already)."""
+    of the branch executes: no conftest, no ini file, no package __init__, and none of its
+    folders is on sys.path. The copy runs from a new folder two levels below the tree's root,
+    where the test expects to be. Skipped when main has no such test, or no merge was built
+    (refused already)."""
     test = main / DOCS_TEST if main else None
     if test is None or not test.is_file() or not merge:
         return {"ok": True, "skipped": True}
@@ -805,14 +807,13 @@ def docs_test_check(main: Path | None, root: Path, merge: str | None) -> dict:
         if rc != 0:
             return {"ok": False, "problem": f"{DOCS_TEST} could not run on the merged tree: "
                                             f"{err.strip()[:200]}"}
-        dest = wt / DOCS_TEST
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.unlink(missing_ok=True)          # the branch may have made it a symlink
+        own = Path(tempfile.mkdtemp(prefix="docs-test.", dir=wt))
+        (own / "run").mkdir()
+        dest = own / "run" / test.name
         shutil.copyfile(test, dest)
         try:
             p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                                "--noconftest", "-c", os.devnull, "--rootdir", str(tmp),
-                                "--import-mode=importlib", str(dest)],
+                                "-c", os.devnull, "--confcutdir", str(own), str(dest)],
                                cwd=tmp, env={**sr.child_env(), "PYTHONDONTWRITEBYTECODE": "1"},
                                capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                timeout=PREFLIGHT_TIMEOUT)

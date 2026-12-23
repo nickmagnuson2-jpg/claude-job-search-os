@@ -2,6 +2,7 @@
 audit record and the PII scan are stubs whose exit codes the test sets through env vars."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import os
@@ -2448,6 +2449,7 @@ def test_preflight_timeout_is_a_failure(pf_main):
     pf = lb.preflight(pf_main, runs=(("tests/scripts/test_workstream_backlog.py",),),
                       timeout=2)
     assert not pf["ok"] and pf["problem"].endswith("timeout after 2 s")
+    assert pf["retried"] == [] and len(pf["runs"]) == 1       # not run a second time
 
 
 def test_preflight_ignores_caller_pytest_addopts(pf_main, monkeypatch):
@@ -2497,7 +2499,16 @@ def test_preflight_refusal_says_when_a_test_writes_live_data(pf_main):
     assert "writes live data" not in lb.preflight_refusal(lb.preflight(pf_main))
 
 
-REAL_TABLES = ("job-todos.md", "job-pipeline.md", "outreach-log.md", "networking.md")
+def _real_tables():
+    """The table names tests/conftest.py guards. Loaded by path: tests/scripts has a conftest too."""
+    path = Path(__file__).resolve().parents[1] / "conftest.py"
+    spec = importlib.util.spec_from_file_location("root_conftest", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.REAL_TABLES
+
+
+REAL_TABLES = _real_tables()
 
 
 @pytest.fixture

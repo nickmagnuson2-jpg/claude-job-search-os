@@ -237,6 +237,16 @@ def test_a_dirty_file_main_itself_changed_on_github_counts(mp):
     assert lb.ff_blockers(root, newer, [tip]) == (["shared.json"], None)
 
 
+def test_a_dirty_file_main_changed_after_the_branch_was_cut_is_allowed(mp):
+    """The main checkout already has main's later commit, so the landing leaves that file alone."""
+    root = mp["root"]
+    _, tip = branch(mp, "one", {"one.py": "x = 1\n"})
+    (root / "shared.json").write_text('{\n  "a": 5\n}\n')
+    sh(root, "commit", "-qam", "main moved")
+    _dirty_modified(root)
+    assert lb.ff_blockers(root, sh(root, "rev-parse", "HEAD"), [tip]) == ([], None)
+
+
 def test_main_not_checked_out_there_has_no_blockers(mp):
     _, tip = branch(mp, "one", {"shared.json": '{\n  "a": 2\n}\n'})
     _dirty_modified(mp["root"])
@@ -328,7 +338,8 @@ HOSTILE = "import pathlib\npathlib.Path({!r}).write_text('ran')\n"
 
 @pytest.mark.parametrize("rel", ["tests/conftest.py", "conftest.py", "tests/scripts/conftest.py",
                                  DOCS_TEST, "json.py", "tests/scripts/json.py",
-                                 "tests/scripts/pytest.py"])
+                                 "tests/scripts/pytest.py", "tests/__init__.py",
+                                 "tests/scripts/__init__.py", "__init__.py"])
 def test_no_branch_code_runs(docs, tmp_path, rel):
     """The branch cannot judge itself: its conftest, its docs test and its shadow modules are
     not executed, and its undocumented tool is still found."""
@@ -337,6 +348,19 @@ def test_no_branch_code_runs(docs, tmp_path, rel):
     r = by_name(lb.check(docs["root"], ["bad"], gh=gh_local_main(docs)))["bad"]
     assert not ran.exists()
     assert any("brand_new.py: named in neither" in x for x in r["refusals"])
+
+
+def test_a_branch_that_makes_the_docs_test_a_symlink_changes_nothing_outside(docs, tmp_path):
+    """The copy of main's test is not written through the link."""
+    victim = tmp_path / "victim.txt"
+    victim.write_text("mine\n")
+    wt, _ = branch(docs, "bad", {"tools/brand_new.py": "x = 1\n"})
+    (Path(wt) / DOCS_TEST).unlink()
+    (Path(wt) / DOCS_TEST).symlink_to(victim)
+    sh(wt, "commit", "-qam", "link")
+    r = by_name(lb.check(docs["root"], ["bad"], gh=gh_local_main(docs)))["bad"]
+    assert any("brand_new.py: named in neither" in x for x in r["refusals"])
+    assert victim.read_text() == "mine\n"
 
 
 def test_a_branch_ini_file_cannot_deselect_the_test(docs):
