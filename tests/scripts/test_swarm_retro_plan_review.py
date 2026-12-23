@@ -220,6 +220,18 @@ def test_a_rerun_keeps_filled_rows_and_marks_a_changed_claim(repo):
     assert by["S1.target"]["previous"]["verdict"] == "MET"
 
 
+def test_a_rerun_keeps_a_filled_row_whose_claim_left_the_brief(repo):
+    """Round 1 F9: the reviewer's work stays in the file; an empty row for a dropped claim does not."""
+    _fill(repo)
+    rows = _rows(repo)
+    assert rows[-1]["id"] == "M.A3" and rows[-2]["id"] == "M.A1"
+    rows[-2]["verdict"] = ""
+    _save(repo, rows)
+    (repo / "output" / f"swarm-{STEM}" / "LEARNINGS-MAP.tsv").unlink()
+    assert sr.plan_claims(SID, repo)["counts"]["map"] == 0
+    assert _rows(repo)[-1] == rows[-1] and [r["id"] for r in _rows(repo)] == IDS[:-2] + ["M.A3"]
+
+
 def test_a_map_the_brief_names_must_exist(repo):
     folder = repo / "output" / f"swarm-{STEM}"
     (folder / "LEARNINGS-MAP.tsv").unlink()
@@ -385,6 +397,15 @@ def test_a_swarm_with_no_brief_owes_none_unless_a_brief_section_was_launched(rep
     probs = sr.plan_review_problems(f"Swarm: {SID}\nWindow: {WINDOW}\n", SID, KEY, repo)
     assert any("brief.md" in p for p in probs) is owes, probs
     assert owes or probs == []
+
+
+def test_another_swarms_brief_launch_does_not_make_this_one_owe(repo):
+    (repo / "output" / f"swarm-{STEM}" / "brief.md").unlink()
+    for stem, plan in ((STEM, FRAME), ("122426", "brief.md")):
+        swarm_events.append(repo, "launch", stem=stem, section="S1", session=REVIEWER, prompt_sha="0" * 64,
+                            source="launch", branch="none", prompt_path="p.txt",
+                            brief_path=f"output/swarm-{stem}/{plan}", rulings=[], opened=True)
+    assert sr.plan_review_problems(f"Swarm: {SID}\nWindow: {WINDOW}\n", SID, KEY, repo) == []
 
 
 def test_a_frame_launch_does_not_excuse_a_swarm_that_has_a_brief(repo):
