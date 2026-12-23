@@ -9,10 +9,16 @@ So run_tool() starts the tool under a small driver that replaces datetime.date a
 datetime.datetime with subclasses whose today()/now() return NOW, BEFORE the tool imports
 anything, and the test computes its expected date from the same NOW by the tool's own rule.
 The tool and the test then read one clock, whatever the wall clock does during the run.
+
+local_noon() is for tests that run_tool() cannot serve: tools called in process, on a pty or
+through bash, and tools that compare the clock with a file's mtime. The clock stays real and
+only the local zone changes, so the local day cannot end while the test runs.
 """
+import contextlib
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 
 # A fixed instant well away from either day boundary (midnight, 04:00).
@@ -53,3 +59,26 @@ def run_tool(tool_path, args, now=FROZEN_NOW, cwd=None):
         [sys.executable, "-c", _DRIVER, now.isoformat(), str(tool_path), *[str(a) for a in args]],
         capture_output=True, text=True, encoding="utf-8",
         env={**os.environ, "PYTHONIOENCODING": "utf-8"}, cwd=None if cwd is None else str(cwd))
+
+
+def noon_tz(at):
+    """The TZ value under which the instant `at` (epoch seconds) falls in the hour after noon.
+    POSIX signs are inverted: NOON-5 is five hours AHEAD of UTC."""
+    return f"NOON{time.gmtime(at).tm_hour - 12:+d}"
+
+
+@contextlib.contextmanager
+def local_noon():
+    """Set TZ so that it is now between 12:00 and 13:00 local, in this process and in every
+    subprocess that inherits the environment. Yields today's date there, YYYY-MM-DD."""
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = noon_tz(time.time())
+    time.tzset()
+    try:
+        yield datetime.now().strftime("%Y-%m-%d")
+    finally:
+        if old is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = old
+        time.tzset()

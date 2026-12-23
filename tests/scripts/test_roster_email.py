@@ -10,6 +10,7 @@ from datetime import datetime
 
 import pytest
 
+from frozen_clock import local_noon
 from sent_support import (FakeGmail, FakeTty, ROSTER_EMAIL, draft_text, gmail_message,
                           has_outbound, log_capture, logged_entry, make_repo, networking_text,
                           nw, open_capture, run_with_pty, TOOLS_DIR)
@@ -19,7 +20,16 @@ import networking_write as nwmod  # noqa: E402
 import open_draft as od  # noqa: E402
 import sent_artifact_check  # noqa: E402
 
-TODAY = datetime.now().strftime("%Y-%m-%d")
+TODAY = None      # set for each test by today_at_local_noon
+
+
+@pytest.fixture(autouse=True)
+def today_at_local_noon(monkeypatch):
+    """TODAY is set per test, not at import: a suite that crosses midnight would otherwise
+    compare the import day with the tool's day."""
+    with local_noon() as today:
+        monkeypatch.setitem(globals(), "TODAY", today)
+        yield
 
 
 @pytest.fixture(autouse=True)

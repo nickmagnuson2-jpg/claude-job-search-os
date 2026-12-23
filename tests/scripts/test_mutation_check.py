@@ -1340,17 +1340,17 @@ def test_a_test_file_that_hangs_when_run_alone_is_bounded_and_named(tmp_path):
     tool = _tiny_repo(tmp_path)
     (tmp_path / "tests" / "scripts" / "test_sample_tool.py").write_text(
         "import os, time\nimport sample_tool\n\n\ndef test_f():\n"
-        "    if not os.environ.get('MUTATION_CHECK_ACTIVE'):\n        time.sleep(40)\n"
+        "    if not os.environ.get('MUTATION_CHECK_ACTIVE'):\n        time.sleep(600)\n"
         "    assert sample_tool.f(2) is True\n", encoding="utf-8")
     (tmp_path / "tests" / "conftest.py").write_bytes(
         (REPO_ROOT / "tests" / "conftest.py").read_bytes())
     (tmp_path / "tools" / "conftest_guard.py").write_bytes(
         (REPO_ROOT / "tools" / "conftest_guard.py").read_bytes())
     started = time.time()
-    r = _run([str(tool), "--isolation", "--json", "--timeout", "4"], cwd=tmp_path)
+    r = _run([str(tool), "--isolation", "--json", "--timeout", "20"], cwd=tmp_path)
     took = time.time() - started
     result = json.loads(r.stdout)
-    assert took < 30, f"the isolation pass was not bounded ({took:.0f}s)"
+    assert took < 300, f"the isolation pass was not bounded ({took:.0f}s)"
     assert [Path(p).name for p in result.get("isolation_timed_out", [])] == ["test_sample_tool.py"]
     assert result["isolation_failures"] == [], "a timeout is not evidence the file fails alone"
     assert result["status"] == "isolation_unmeasured"
@@ -2971,12 +2971,18 @@ def test_isolation_hard_fail_table(result, fails):
     assert mc.isolation_hard_fail(result) is fails
 
 
-def _killing_tiny_repo(tmp_path, hang_alone=False):
+# (limit, hang) in seconds for the runs below. Every pytest child must finish inside the limit
+# on a loaded machine: at 4 s the baseline timed out while other suites ran (2026-12-22). Only
+# the mode that tests the hang waits its limit out, so only that one is kept short.
+ISOLATION_LIMITS = {"clean": (120, 0), "refused": (120, 0), "timed_out": (20, 600)}
+
+
+def _killing_tiny_repo(tmp_path, hang_alone=0):
     """_tiny_repo whose test kills every mutant, with the real conftest, so the only thing
     that can make the run exit 2 is the isolation pass."""
     tool = _tiny_repo(tmp_path)
     body = ("import os, time\nimport sample_tool\n\n\ndef test_f():\n"
-            + ("    if not os.environ.get('MUTATION_CHECK_ACTIVE'):\n        time.sleep(40)\n"
+            + (f"    if not os.environ.get('MUTATION_CHECK_ACTIVE'):\n        time.sleep({hang_alone})\n"
                if hang_alone else "")
             + "    assert sample_tool.f(2) is True\n    assert sample_tool.f(1) is False\n"
             "    assert sample_tool.f(0) is False\n")
@@ -2994,7 +3000,8 @@ def _killing_tiny_repo(tmp_path, hang_alone=False):
     ("refused", 2, "isolation_unmeasured"),    # conftest refused to run the file alone
 ])
 def test_an_unmeasured_isolation_pass_fails_the_run(tmp_path, mode, rc, status):
-    tool = _killing_tiny_repo(tmp_path, hang_alone=(mode == "timed_out"))
+    limit, hang = ISOLATION_LIMITS[mode]
+    tool = _killing_tiny_repo(tmp_path, hang_alone=hang)
     store = tmp_path / "_bakstore"
     if mode == "refused":
         # A sibling's stranded backup in the shared store: conftest refuses (exit 3) for
@@ -3013,7 +3020,7 @@ def test_an_unmeasured_isolation_pass_fails_the_run(tmp_path, mode, rc, status):
                 os.environ["MUTATION_BACKUP_DIR"] = old
         bak.parent.mkdir(parents=True, exist_ok=True)
         bak.write_text("X = 1\n", encoding="utf-8")
-    r = _run([str(tool), "--isolation", "--json", "--timeout", "4"], cwd=tmp_path,
+    r = _run([str(tool), "--isolation", "--json", "--timeout", str(limit)], cwd=tmp_path,
              env_extra={"MUTATION_BACKUP_DIR": str(store)})
     d = json.loads(r.stdout)
     assert d["survived"] == 0 and not d.get("timed_out"), d

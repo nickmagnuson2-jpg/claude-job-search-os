@@ -11,10 +11,10 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import datetime
 
 import pytest
 
+from frozen_clock import local_noon
 from sent_support import (settle, FakeGmail, FakeTty, ROSTER_EMAIL, gmail_message, has_outbound,
                           log_capture, logged_entry, make_repo, networking_text, nw,
                           open_capture, run_tool, run_with_pty, TOOLS_DIR)
@@ -24,8 +24,17 @@ import draft_capture as dc  # noqa: E402
 import networking_write as nwmod  # noqa: E402
 import sent_artifact_check  # noqa: E402
 
-TODAY = datetime.now().strftime("%Y-%m-%d")
+TODAY = None      # set for each test by today_at_local_noon
 REAL_OPEN_TTY = nwmod._open_tty     # the autouse fixture below replaces it for every test
+
+
+@pytest.fixture(autouse=True)
+def today_at_local_noon(monkeypatch):
+    """TODAY is set per test, not at import: a suite that crosses midnight would otherwise
+    compare the import day with the tool's day."""
+    with local_noon() as today:
+        monkeypatch.setitem(globals(), "TODAY", today)
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -51,8 +60,8 @@ def blank_to_entry(repo, monkeypatch, summary="Blank note"):
     return cid, {"date": TODAY, "type": "email", "summary": summary, "capture": cid}
 
 
-def owner_line(name="Sam Roe", date=TODAY):
-    return f"SENT {name} {date}"
+def owner_line(name="Sam Roe"):
+    return f"SENT {name} {TODAY}"
 
 
 # ---- T10 -----------------------------------------------------------------------------------

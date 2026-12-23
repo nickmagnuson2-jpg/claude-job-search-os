@@ -9,9 +9,11 @@ import os
 import re
 import sys
 import time
+from datetime import datetime, timezone
 
 import pytest
 
+from frozen_clock import local_noon
 from sent_support import (settle, FakeGmail, FakeTty, ROSTER_EMAIL, gmail_message, has_outbound,
                           log_capture, logged_entry, make_repo, networking_text, nw,
                           open_capture, TOOLS_DIR)
@@ -22,7 +24,14 @@ import sent_artifact_check  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def no_live_gmail(monkeypatch):
+def at_local_noon():
+    """No local midnight between a test's open, its log and its entry date."""
+    with local_noon():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_live_gmail(at_local_noon, monkeypatch):    # requested first, so the zone is restored last
     """The suite guard of T23: connect raises, so a test that supplies no service gets
     gmail_unreadable on every machine, token or not."""
     def boom(*a, **k):
@@ -156,16 +165,21 @@ def test_no_service_and_a_raising_connect_is_gmail_unreadable(repo, monkeypatch)
 def test_marker_time_is_an_aware_utc_instant_under_a_shifted_tz(repo, monkeypatch):
     """3266.F2: the stored time is the tool clock as an aware instant. Under TZ=Etc/GMT+12 a
     message sent an hour BEFORE the log must not match."""
+    # The tool's local day is the shifted zone's, so the date is taken there. Both zones are
+    # behind UTC; GMT+8 replaces GMT+12 in the two hours around GMT+12's midnight.
+    behind = 8 if datetime.now(timezone.utc).hour in (11, 12) else 12
+    monkeypatch.setenv("TZ", f"Etc/GMT+{behind}")
+    time.tzset()
+    today = datetime.now().strftime("%Y-%m-%d")
     cid = open_capture(repo, monkeypatch)
-    out, rc = nw(repo, "log", "Jane Doe", "--date", time.strftime("%Y-%m-%d"), "--type", "email",
+    out, rc = nw(repo, "log", "Jane Doe", "--date", today, "--type", "email",
                  "--summary", "Intro note", "--content", "Hi Jane,\n\nNick", "--direction",
-                 "none", "--capture", cid, "--artifact", "none", "--no-todo",
-                 extra_env={"TZ": "Etc/GMT+12"})
+                 "none", "--capture", cid, "--artifact", "none", "--no-todo")
     assert rc == 0, out
     marker = re.search(r"<!-- capture \S+ to \S+ (?:subject-sha256 \S+ )?at (\S+) -->",
                        networking_text(repo))
     assert marker and re.search(r"(Z|[+-]00:00)$", marker.group(1)), marker and marker.group(1)
-    entry = {"date": time.strftime("%Y-%m-%d"), "type": "email", "summary": "Intro note",
+    entry = {"date": today, "type": "email", "summary": "Intro note",
              "capture": cid}
     earlier = FakeGmail([gmail_message("early", ROSTER_EMAIL, at=time.time() - 3600)])
     assert nwmod.record_sent("Jane Doe", entry, repo_root=repo, service=earlier)["reason"] \
@@ -184,7 +198,6 @@ def test_a_stored_time_with_no_zone_is_refused_no_match(repo, monkeypatch):
 # ------------------------------------------------ match_sent / message_matches survivors
 
 import subprocess  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
 
 import sent_check as sc  # noqa: E402
 
