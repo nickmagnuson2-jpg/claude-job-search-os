@@ -2,6 +2,7 @@
 
 Currently one: refuse to run while a mutation run owns a source file.
 """
+import errno
 import os
 import sys
 from pathlib import Path
@@ -208,6 +209,32 @@ def _changed_tables(before: dict, after: dict) -> list:
     return sorted(n for n in set(before) | set(after) if before.get(n) != after.get(n))
 
 
+def _table_writes_are_denied() -> bool:
+    """True when a sandbox refuses this process every write to a real table.
+
+    land_branch.py's preflight runs the live-data tests that way, so a table that changed
+    there was changed by another session. Asked of the kernel, not read from a variable, so
+    nothing can be set to turn the check off. Outside a sandbox the open succeeds on the
+    owner's real file: O_WRONLY only (no O_TRUNC, no O_CREAT), closed at once, nothing
+    written. A sandbox refuses with EPERM; a read-only file gives EACCES and does not count,
+    because it can still be replaced.
+    """
+    denied = False
+    for name in REAL_TABLES:
+        try:
+            fd = os.open(REPO_ROOT / "data" / name, os.O_WRONLY)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            if e.errno != errno.EPERM:
+                return False
+            denied = True
+        else:
+            os.close(fd)
+            return False
+    return denied
+
+
 @pytest.fixture(autouse=True)
 def _no_test_writes_the_real_tables(request):
     """Fail the test that changes one of the owner's real data tables.
@@ -224,7 +251,7 @@ def _no_test_writes_the_real_tables(request):
     before = _fingerprints()
     yield
     changed = _changed_tables(before, _fingerprints())
-    if changed:
+    if changed and not _table_writes_are_denied():
         pytest.fail(f"{request.node.nodeid} changed the real data/{', data/'.join(changed)}. "
                     "Point the tool at tmp_path (--repo-root, or the tool's path override) "
                     "instead of the repo. If another process wrote the file at the same "
