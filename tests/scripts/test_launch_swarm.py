@@ -470,7 +470,7 @@ def test_cli_refuses_a_failing_brief_and_opens_nothing(run_dir, capsys, monkeypa
     opened = []
     monkeypatch.setattr(ls, "open_window", lambda cmd: opened.append(cmd))
     p = write_brief(run_dir, filled_template())
-    rc = ls.main([str(p), "--org", "proj-wrong"])
+    rc = ls.main([str(p), "--org", "proj-wrong", "--repo", str(run_dir.parents[1])])
     assert rc == 2
     assert opened == []
     assert "Organizer" in capsys.readouterr().err
@@ -587,7 +587,7 @@ def test_open_window_asks_terminal_to_run_the_command(monkeypatch):
 def test_cli_refusal_says_it_is_refusing(run_dir, capsys, monkeypatch):
     monkeypatch.setattr(ls, "open_window", lambda cmd: None)
     p = write_brief(run_dir, filled_template())
-    ls.main([str(p), "--org", "proj-wrong"])
+    ls.main([str(p), "--org", "proj-wrong", "--repo", str(run_dir.parents[1])])
     assert "refusing to launch" in capsys.readouterr().err
 
 
