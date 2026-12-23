@@ -2732,15 +2732,15 @@ def main() -> int:
                           "message": "the overnight sweep measures the corpus; "
                                      "--changed-lines-only needs an explicit --base there"}))
         return 1
-    refusal = review_order_refusal(args, REPO_ROOT)
-    if refusal:
-        print(json.dumps({"status": "error", **refusal}))
-        return 1
     # Honored from anywhere, a linked worktree included (FT:26, 2026-11-16). It used to be
     # skipped there, so the run mutated the caller's worktree in place and froze it (one
     # froze ~8 h). The child never sees the flag (worktree_argv drops it in any
     # abbreviation), and the child env marker stops a second dispatch regardless.
     if args.in_worktree and not _is_worktree_child():
+        refusal = review_order_refusal(args, REPO_ROOT)
+        if refusal:
+            print(json.dumps({"status": "error", **refusal}))
+            return 1
         return run_in_worktree(sys.argv[1:], args)
 
     target = _under_root(args.target)
@@ -2769,7 +2769,9 @@ def main() -> int:
                                      "tests/scripts/test_mutation_check.py instead."}))
         return 1
 
-    refusal = live_wired_refusal(target, args)
+    # The order refusal comes last: a target this tool never mutates is refused by its own
+    # code whatever the branch's review state (on 2cfe7722 it hid self_mutation_refused).
+    refusal = live_wired_refusal(target, args) or review_order_refusal(args, REPO_ROOT)
     if refusal:
         print(json.dumps({"status": "error", **refusal}))
         return 1

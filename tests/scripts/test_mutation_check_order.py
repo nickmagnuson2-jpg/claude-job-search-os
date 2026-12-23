@@ -229,6 +229,17 @@ def test_the_order_is_checked_before_the_worktree_dispatch(repo, monkeypatch, ca
     assert json.loads(capsys.readouterr().out)["code"] == "review_round_required"
 
 
+@pytest.mark.parametrize("target,code", [
+    ("tools/subject.py", "self_mutation_refused"), ("../outside.py", "target_outside_repo")])
+def test_a_target_never_mutated_keeps_its_own_refusal(repo, monkeypatch, capsys, target, code):
+    (repo.parent / "outside.py").write_text("x = 1\n")
+    monkeypatch.setattr(mc, "REPO_ROOT", repo)
+    monkeypatch.setattr(mc, "SELF", (repo / "tools" / "subject.py").resolve())
+    monkeypatch.setattr(sys, "argv", ["mutation_check.py", target])
+    assert mc.main() == 1
+    assert json.loads(capsys.readouterr().out)["code"] == code
+
+
 def test_the_worktree_child_is_not_asked_again(repo, monkeypatch):
     monkeypatch.setenv(mc.IN_WORKTREE_CHILD_ENV, str(repo))
     assert _refusal(repo, monkeypatch) is None
