@@ -49,7 +49,7 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(ls, "retro_problems", lambda brief, root: [])
     monkeypatch.setattr(ls, "lesson_problems", lambda brief, root: [])
     monkeypatch.setattr(ls, "unowned_security_problems", lambda text, root: [])
-    monkeypatch.setattr(ls.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ls, "pause", lambda s: None)
     set_results(monkeypatch, DEFAULT_RESULTS, DEFAULT_FRAME)
     return tmp_path
 
@@ -564,7 +564,7 @@ def test_a_run_folder_without_a_prompts_folder_gets_one(repo, opened):
 
 def test_a_launch_prints_each_opened_section_and_waits_between_windows(repo, opened, capsys, monkeypatch):
     sleeps = []
-    monkeypatch.setattr(ls.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(ls, "pause", lambda s: sleeps.append(s))
     reviewed(repo)
     assert run(repo, dry=False, owner_yes="Q900") == 0
     out = capsys.readouterr().out

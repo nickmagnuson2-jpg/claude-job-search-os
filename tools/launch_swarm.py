@@ -19,6 +19,8 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
     heading, not none and not a placeholder (owner ruling, 2026-11-29);
   * the headings Ranked backlog, Rules for every session, Sections and Close-out: run
     metrics, with the backlog before the sections;
+  * one `Ends at:` line above the first heading (end_problems); main also refuses to launch once
+    that time has passed (launch_end_problems);
   * rules numbered 1 to 19 under Rules for every session;
   * at least one `### <ID>: <title> | moves: <...>` section, each with Owns, Log file
     (a backticked path) and Done when lines; no two sections owning the same backticked path;
@@ -95,7 +97,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -328,6 +330,30 @@ def brief_end(text: str) -> tuple:
     except swarm_events.EventError as exc:
         return None, [str(exc)]
     return end, []
+
+
+def end_problems(text: str) -> list:
+    """Every fault of the brief's end line, a missing one included: without it no launch row
+    carries ends_at, and codex_verify and mutation_check never refuse a run after the window."""
+    end, probs = brief_end(text)
+    if end is None and not probs:
+        probs = [f"no '{ENDS_AT_FORM}' line above the first heading: the swarm needs an end"]
+    return probs
+
+
+def now() -> datetime:
+    """The launch clock, a function of its own so a test can set it."""
+    return datetime.now(timezone.utc)
+
+
+def launch_end_problems(end: str | None) -> list:
+    """[] while the swarm's window is open; a missing end is brief_check's refusal. Asked at launch
+    and not in brief_check, which also runs on briefs that are only being edited or generated
+    (brief_write, nightly_brief)."""
+    if end is None or now() < swarm_events.parse_end(end):
+        return []
+    return [f"the swarm's window has ended ({ENDS_AT_FIELD}: {end}), so no section starts; file the "
+            f"unfinished work as a dated next item, or move the end in the brief and review it again"]
 
 
 def _rule_lines(text: str) -> dict:
@@ -806,6 +832,20 @@ def exempt_lessons(brief: Path, root: Path) -> list:
     return [(t, ids) for t, ids in targets.items() if t in refs]
 
 
+def fixed_lessons(root: Path, targets) -> set:
+    """The rows among `targets` (row refs) that are disposed as fixed. Read through the lessons
+    writer's own reader, so a row's own field and a later dispose event both count."""
+    import learning_ledger as ll
+    import swarm_lessons_write as sw
+    out = set()
+    for t in targets:
+        folder, _, line = t.partition("/lessons.jsonl:")
+        done = sw.dispositions(sw.read_rows(sw.path_for(Path(root), folder[len("lessons-"):])))
+        if done.get(int(line), {}).get("kind") == ll.DISPOSITION_FIXED:
+            out.add(t)
+    return out
+
+
 def lesson_problems(brief: Path, root: Path) -> list:
     """One problem naming every undisposed lesson of an earlier swarm, or []. A row a section
     names on a Fixes lesson line does not count for this brief (see FIXES_LESSON_FIELD)."""
@@ -816,10 +856,13 @@ def lesson_problems(brief: Path, root: Path) -> list:
     targets, problems = lesson_targets(Path(brief).read_text())
     undone = sw.undisposed(root)
     refs = {lesson_row_ref(r) for r in undone}
+    # A row disposed as fixed is one its section has landed, as the launcher tells the org to do;
+    # refusing it blocked every later reopen of the same brief (2026-12-22).
+    known = refs | fixed_lessons(root, set(targets) - refs)
     for t, ids in targets.items():
-        if t not in refs:
-            problems.append(f"{', '.join(ids)}: '- **{FIXES_LESSON_FIELD}:** {t}' matches no "
-                            f"undisposed lesson row; check the folder and line number")
+        if t not in known:
+            problems.append(f"{', '.join(ids)}: '- **{FIXES_LESSON_FIELD}:** {t}' matches no lesson "
+                            f"row that is undisposed or disposed as fixed; check the folder and line number")
     # Dated by the FOLDER, as the row is named (lesson_row_ref) and as invalid rows are dated
     # below: a row's swarm field is not bound to its folder (Codex round 2 F1, Fable 1220 F1).
     rows = [r for r in undone
@@ -1087,7 +1130,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
 
     head = b.text.split("\n## ", 1)[0]   # the run-level lines sit above the first heading
     problems += design_checklist.run_problems(head)
-    problems += brief_end(raw)[1]
+    problems += end_problems(raw)
 
     checked = "\n".join(
         [ln for ln in b.text.splitlines() if re.match(rf"^(# |Organizer:|Standby org:|Handover:|{needs_labels_re()}:|{re.escape(JOB_OUTPUT_FIELD)}:)", ln)]
@@ -1202,9 +1245,18 @@ def window_command(repo: Path, prompt_path: Path, program: str = "claude", sessi
     """The shell line one section window runs: clean env, then claude with the prompt. `session`
     fixes the session id (--session-id), so the launch event names the transcript the window
     will write; `name` is its display name (-n)."""
-    flags = (f" --session-id {shlex.quote(session)}" if session else "") + (
-        f" -n {shlex.quote(name)}" if name else "")
-    return f"{CLEAN_ENV} cd '{repo}' && {program}{flags} \"$(cat '{prompt_path}')\""
+    from outside_text import Raw, render_command
+    flags = (f" {render_command([Raw('--session-id'), session])}" if session else "") + (
+        f" {render_command([Raw('-n'), name])}" if name else "")
+    # $( ) starts its own quoting, so the prompt path is quoted as in any other command.
+    return (f"{CLEAN_ENV} {render_command([Raw('cd'), repo, Raw('&&')])} {program}{flags} "
+            f"\"$({render_command(['cat', prompt_path])})\"")
+
+
+def pause(seconds: float) -> None:
+    """The wait between two windows, a function of its own so a test never patches time.sleep for
+    the whole process."""
+    time.sleep(seconds)
 
 
 def open_window(cmd: str) -> None:
@@ -1416,7 +1468,7 @@ def frame_main(a) -> int:
                             prompt_sha=swarm_events.prompt_sha(text_p), source="launch", branch="none",
                             prompt_path=_rel(p, main_root), brief_path=_rel(plan, main_root),
                             rulings=[a.owner_yes], opened=opened)
-        time.sleep(2)
+        pause(2)
     return 0
 
 
@@ -1440,17 +1492,13 @@ def main(argv=None) -> int:
     ledger_root = a.repo.resolve()
     for w in review_warnings(a.brief.read_text(), ledger_root):
         print(f"WARNING: {w}", file=sys.stderr)
-    problems = brief_check(a.brief, a.org, ledger_root=ledger_root)
+    ends_at, _ = brief_end(a.brief.read_text())
+    problems = brief_check(a.brief, a.org, ledger_root=ledger_root) or launch_end_problems(ends_at)
     if problems:
         print("launch_swarm: refusing to launch; fix the brief first:", file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         return 2
-    ends_at, _ = brief_end(a.brief.read_text())
-    if ends_at is None:
-        print(f"WARNING: the brief has no '{ENDS_AT_FORM}' line above its first heading; "
-              "codex_verify and mutation_check will not refuse a run after the window",
-              file=sys.stderr)
     b = parse_brief(a.brief.read_text())
     by_id = {s.id: s for s in b.sections}
     wanted = a.sections or list(by_id)
@@ -1522,7 +1570,7 @@ def main(argv=None) -> int:
                             prompt_path=_rel(p, main_root), brief_path=_rel(brief_copy, main_root),
                             rulings=rulings, opened=opened,
                             **({"ends_at": ends_at} if ends_at else {}))
-        time.sleep(2)
+        pause(2)
     return 0
 
 
