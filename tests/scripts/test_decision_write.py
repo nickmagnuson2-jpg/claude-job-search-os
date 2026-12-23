@@ -2376,3 +2376,29 @@ def test_another_questions_recorded_item_is_not_reused(main, capsys, monkeypatch
         run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
     assert run(main, "resolve", "Q2", "--same-reason", *write_args(), capsys=capsys)[0] == 0
     assert ws_text(main).count('"action": "Q2 ruled') == 1
+
+
+def test_a_rerun_writes_the_next_item_that_no_file_took_the_first_time(main, capsys, monkeypatch):
+    """An unwritten item is not recorded as written, so the rerun still writes it."""
+    import workstream_write as ww
+    with_header(main, "alpha-work")
+    add(main, capsys)
+
+    def refuse(*a, **k):
+        raise ww.WriteError("lock_timeout", "held")
+    with monkeypatch.context() as m:
+        m.setattr(ww, "add_next", refuse)
+        m.setattr(ww, "add_section", refuse)
+        code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+        assert code == 1 and data["code"] == "ruling_not_written", data
+    code, data, _, _ = run(main, "resolve", "Q1", "--same-reason", *write_args(), capsys=capsys)
+    assert code == 0 and data["next_item"]["status"] == "written", data
+    assert ws_text(main).count('"action": "Q1 ruled') == 1
+
+
+def test_the_newest_brief_is_chosen_by_the_instant_not_by_the_text_of_its_end(main, capsys):
+    brief(main, "swarm-010199", "job-search-later", "2099-01-01T21:00-08:00")
+    brief(main, "swarm-010299", "job-search-earlier", "2099-01-01T23:00-05:00")   # 1 hour before
+    assert run(main, "takeover", "--org", "job-search-later", capsys=capsys)[0] == 0
+    code, data, _, _ = run(main, "takeover", "--org", "job-search-earlier", capsys=capsys)
+    assert code == 1 and data["code"] == "brief_disagrees"
