@@ -3204,6 +3204,29 @@ def test_a_sweep_that_checked_nothing_or_failed_does_not_pass(sweeping, sends, p
     assert _dispatch(root, "t") == cv.ROUND_CAP_RC
 
 
+def test_a_preview_that_did_not_run_records_why(sweeping):
+    root, git = sweeping
+    (root / "tools" / "land_branch.py").write_text("raise SystemExit('no json')\n")
+    git("commit", "-qam", "break the preview")
+    assert _sweep(root) == 1
+    row = json.loads(cv.sweep_ledger(root).read_text())
+    assert row["preview"] == {"ran": False, "rc": 1, "error": "no json\n"}
+
+
+def test_a_review_that_may_go_gets_the_empty_string(tmp_path):
+    """Both refusal functions return text; a caller that prints or joins it must not get None."""
+    git = _branch_repo(tmp_path)
+    head, tree = cv.reviewed_head(tmp_path), cv.reviewed_tree(tmp_path)
+    assert "needs a passing sweep" in cv.refuse_without_sweep(tmp_path, head, tree)
+    brief = {"paths": ["output/swarm-010126/brief.md"], "sha": "a" * 64}
+    assert cv.refuse_past_round_cap(tmp_path, [], brief) == ""        # a brief needs no sweep
+    _write_rows(cv.sweep_ledger(tmp_path), [_sweep_row(tmp_path)])
+    assert cv.refuse_without_sweep(tmp_path, head, tree) == ""
+    git("checkout", "-q", "main")
+    cv.sweep_ledger(tmp_path).unlink()
+    assert cv.refuse_without_sweep(tmp_path, cv.reviewed_head(tmp_path), tree) == ""
+
+
 def test_a_tree_that_moves_during_the_sweep_is_not_passed(sweeping):
     root, git = sweeping
     (root / "tools" / "land_branch.py").write_text(
