@@ -11,7 +11,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -22,12 +21,13 @@ import check_eic_review as gate  # noqa: E402
 import draft_capture as dc  # noqa: E402
 import eic_review as er  # noqa: E402
 from eic_reply_stub import confirm_with_owner_proof, her_reply  # noqa: E402
+from frozen_clock import today_at_local_noon  # noqa: E402,F401  (autouse: sets TODAY)
 
 EIC = "editor@example.com"
 TAG = "EDITOR NOTE"
 REPLY = "0123456789abcdef"
 PUBLISHED = "output/linkedin-profile/voice-sources/103026-linkedin-post-published.md"
-TODAY = time.strftime("%Y-%m-%d")
+TODAY = None      # set for each test by today_at_local_noon
 
 
 def draft(to: str) -> str:
@@ -35,7 +35,7 @@ def draft(to: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def env(tmp_path, monkeypatch):
+def env(tmp_path, monkeypatch, today_at_local_noon):
     """Throwaway config, review store, capture store and lessons log for every test."""
     cfg = tmp_path / "eic.txt"
     cfg.write_text(f"# the EIC\n{EIC}\ntag: {TAG}\n", encoding="utf-8")

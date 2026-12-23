@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from frozen_clock import local_noon
+from frozen_clock import today_at_local_noon  # noqa: F401  (autouse: no midnight inside a test)
 from sent_support import (settle, FakeGmail, FakeTty, ROSTER_EMAIL, gmail_message, has_outbound,
                           log_capture, logged_entry, make_repo, networking_text, nw,
                           open_capture, TOOLS_DIR)
@@ -24,14 +24,7 @@ import sent_artifact_check  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def at_local_noon():
-    """No local midnight between a test's open, its log and its entry date."""
-    with local_noon():
-        yield
-
-
-@pytest.fixture(autouse=True)
-def no_live_gmail(at_local_noon, monkeypatch):    # requested first, so the zone is restored last
+def no_live_gmail(monkeypatch):
     """The suite guard of T23: connect raises, so a test that supplies no service gets
     gmail_unreadable on every machine, token or not."""
     def boom(*a, **k):
@@ -168,7 +161,7 @@ def test_marker_time_is_an_aware_utc_instant_under_a_shifted_tz(repo, monkeypatc
     # The tool's local day is the shifted zone's, so the date is taken there. Both zones are
     # behind UTC; GMT+8 replaces GMT+12 in the two hours around GMT+12's midnight.
     behind = 8 if datetime.now(timezone.utc).hour in (11, 12) else 12
-    monkeypatch.setenv("TZ", f"Etc/GMT+{behind}")
+    os.environ["TZ"] = f"Etc/GMT+{behind}"      # today_at_local_noon puts the zone back
     time.tzset()
     today = datetime.now().strftime("%Y-%m-%d")
     cid = open_capture(repo, monkeypatch)

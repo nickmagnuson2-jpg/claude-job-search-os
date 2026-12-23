@@ -21,6 +21,8 @@ import sys
 import time
 from datetime import datetime
 
+import pytest
+
 # A fixed instant well away from either day boundary (midnight, 04:00).
 FROZEN_NOW = datetime(2026, 1, 15, 12, 0, 0)
 
@@ -82,3 +84,13 @@ def local_noon():
         else:
             os.environ["TZ"] = old
         time.tzset()
+
+
+@pytest.fixture(autouse=True)
+def today_at_local_noon(request, monkeypatch):
+    """Import this into a test file: every test there runs at local noon with the module's TODAY
+    set to that day. TODAY taken at import is the wrong day once a suite has crossed midnight.
+    A fixture that reads TODAY must name this one as an argument, so that it runs after it."""
+    with local_noon() as today:
+        monkeypatch.setattr(request.module, "TODAY", today, raising=False)
+        yield today
