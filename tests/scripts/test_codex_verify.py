@@ -3294,12 +3294,20 @@ def test_which_tests_a_sweep_runs(sweeping):
     assert got == {n for n, _, swept in SWEPT if swept} | {"test_changed.py"}
 
 
-def test_the_sweep_finds_the_tests_that_were_found_late():
-    """test_tools_announce_reach.py failed only in the full suite after two rounds
-    (output/lessons-1220, the rule's 4th fire)."""
-    d = REPO_ROOT / "tests" / "scripts"
-    for name in ("test_tools_announce_reach.py", "test_tools_documented.py"):
-        assert cv.REPO_WIDE_RE.search((d / name).read_text(encoding="utf-8")), name
+@pytest.mark.parametrize("name", ["test_tools_announce_reach.py", "test_tools_documented.py"])
+def test_the_sweep_finds_the_tests_that_were_found_late(sweeping, name):
+    """test_tools_announce_reach.py failed only in the full suite after two rounds. The real file
+    goes in under a neutral name, on main, so only its text can select it."""
+    root, git = sweeping
+    git("checkout", "-q", "main")
+    d = root / "tests" / "scripts"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "test_neutral.py").write_text((REPO_ROOT / "tests/scripts" / name).read_text("utf-8"))
+    git("add", ".")
+    git("commit", "-qm", "a test on main")
+    git("checkout", "-q", "feat-x")
+    git("merge", "-q", "--no-edit", "main")
+    assert "tests/scripts/test_neutral.py" in cv.sweep_tests(root)
 
 
 def test_target_is_still_required_without_sweep(capsys):

@@ -14,7 +14,8 @@ count). A review row counts toward the work at `head` when ANY holds:
   - one of its unlanded commits has the patch-id of the COMBINED diff (merge-base with main to
     X) of an unlanded commit X that is the reviewed commit or descends from it: `git merge
     --squash` onto a new branch turns the whole reviewed line into one patch (swarm 122226 S4).
-    LIMIT: a squash whose content was edited, or conflicted, before its commit is another patch;
+    LIMITS: a squash whose content was edited, or conflicted, before its commit is another patch;
+    so is one of an unreviewed tip whose objects git has already pruned;
   - it carries this branch's name and its reviewed commit is not on main (an amended or
     rebased earlier version of the same branch).
 A reviewed commit that is an ancestor of main, and a patch already on main, count for nothing:
@@ -92,7 +93,6 @@ class Lineage:
         self._unlanded_ids: dict[str, set[str]] = {}
         self._combined: dict[str, set[str]] = {}
         self._children: dict[str, list[str]] | None = None
-        self.reviewed: list[str] = []      # every row's head: a deleted branch has no ref
 
     def commits_of_tree(self, tree: str) -> list[str]:
         if self._trees is None:
@@ -129,11 +129,16 @@ class Lineage:
                    for c in self._with_descendants(commit) - self.work)
 
     def _with_descendants(self, commit: str) -> set[str]:
-        """`commit` and every unlanded commit built on it, from one read of the graph."""
+        """`commit` and every unlanded commit built on it, from one read of the graph. Every commit
+        object is read, not the refs: the squashed tip may have no review row, and its branch and
+        worktree (so its reflog) may be gone."""
         if self._children is None:
             self._children = {}
-            for line in _lines(_git(self.root, "rev-list", "--parents", "--ignore-missing",
-                                    "--all", *self.reviewed, f"^{self.main_ref}")):
+            objects = _lines(_git(self.root, "cat-file", "--batch-all-objects", "--unordered",
+                                  "--batch-check=%(objecttype) %(objectname)"))
+            commits = [o.split()[1] for o in objects if o.startswith("commit ")]
+            for line in _lines(_git(self.root, "rev-list", "--parents", "--stdin",
+                                    stdin="\n".join([*commits, f"^{self.main_ref}"]) + "\n")):
                 child, *parents = line.split()
                 for p in parents:
                     self._children.setdefault(p, []).append(child)
@@ -194,8 +199,6 @@ def review_rounds(ledgers: list[Path], root: Path, branch: str | None, head: str
     given. Rows with tree null, or waived, are not counted."""
     lin = Lineage(root, head, main_ref)
     rows = [r for r in _rows(ledgers) if r.get("tree") and not r.get("waived")]
-    lin.reviewed = sorted({r["head"] for r in rows
-                           if isinstance(r.get("head"), str) and _SHA_RE.match(r["head"])})
     return sorted({r["tree"] for r in rows if counts_toward(r, lin, branch)})
 
 

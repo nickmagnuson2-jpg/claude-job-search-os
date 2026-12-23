@@ -230,6 +230,15 @@ def case_squash_branch_deleted(root):
     return rows, "sq"
 
 
+def case_squash_of_an_unreviewed_tip_branch_deleted(root):
+    """The squashed tip has no review row, no ref and no reflog entry (a removed worktree takes
+    its reflog along): only the object is left."""
+    rows, branch = case_squash_of_an_unreviewed_tip(root)
+    sh(root, "branch", "-q", "-D", "feat-x")
+    sh(root, "reflog", "expire", "--expire=now", "--all")
+    return rows, branch
+
+
 def case_squash_after_merging_main(root):
     rows = lined(root)
     sh(root, "checkout", "-q", "main")
@@ -285,6 +294,8 @@ TABLE = [
     ("squash, then more commits", case_squash_then_more, True),
     ("squash of a tip after the last review", case_squash_of_an_unreviewed_tip, True),
     ("squash, reviewed branch deleted", case_squash_branch_deleted, True),
+    ("squash of a tip after the last review, branch deleted",
+     case_squash_of_an_unreviewed_tip_branch_deleted, True),
     ("squash after merging main", case_squash_after_merging_main, True),
     ("squash landed, new branch", case_squash_landed, False),
     ("squash of unrelated work", case_squash_of_other_work, False),
