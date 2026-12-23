@@ -4,9 +4,10 @@ the clock by this script, never typed.
 
     add-section FILE --title TITLE (--body-file PATH | --body TEXT | --body-file -)
     add-next    FILE --action TEXT --done-when TEXT
+    done        FILE --item ID (--commit SHA | --ruling Q<n>)   |   done FILE --list
     set-field   FILE --field NAME --value TEXT
 
-Writes, at the end of FILE:
+add-section writes, at the end of FILE:
 
     ## YYYY-MM-DD HH:MM by `date` | TITLE
     <body>
@@ -34,6 +35,14 @@ refused rather than appended to. The item is inserted as text just before the li
 checked to equal the old items plus the new one, with every original byte still in place. The
 read-modify-write runs under inbox_lock.atomic_update, which retries when a lock-unaware writer
 (a `cat >>`) changes the file mid-transform.
+
+DONE (P11, owner 2026-12-20) closes a next item, and only with proof: a commit that is on local
+main, or an owner ruling with a `resolved` event in the decision queue. It appends a closing
+entry, {"date", "closes", "by"}, to the same next block, the way add-next appends an item; the
+item it closes is never rewritten, moved or removed. `closes` is item_id() of the item, which
+`done FILE --list` and add-next print. The form is defined here once (CLOSE_KEYS, walk_next)
+and workstream_state's reader calls it. The proof shows that the commit or ruling exists, not
+that it did the work.
 
 WRITE_STATE_BLOCK (single-writer-1205, no CLI: workstream_state.render calls it) replaces the
 generated STATE-BLOCK. It is a whole-file read and replace under the same file_lock, as render
@@ -66,9 +75,11 @@ error -> {"status": "error", "code", "message"} exit 1 (usage errors exit 2 via 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from datetime import datetime
@@ -98,6 +109,53 @@ class WriteError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+# --- the closing entry: its one definition (workstream_state's reader calls these) ----------
+CLOSE_KEYS = {"date", "closes", "by"}
+CLOSED_BY = re.compile(r"commit [0-9a-f]{40}|RULING Q[1-9]\d*")
+COMMIT_ARG = re.compile(r"[0-9a-fA-F]{7,40}")
+RULING_ARG = re.compile(r"Q[1-9]\d*")
+ITEM_ID_LEN = 12
+
+
+def item_id(item: dict) -> str:
+    """The name a closing entry uses for an item: a hash of its content, so it does not change
+    when items are added. ASCII JSON, so a lone surrogate in the text cannot fail to encode."""
+    text = json.dumps(item, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("ascii")).hexdigest()[:ITEM_ID_LEN]
+
+
+def is_close(item) -> bool:
+    return isinstance(item, dict) and "closes" in item
+
+
+def walk_next(items: list) -> tuple[list, dict]:
+    """(open items, {index: reason} for bad closing entries), read in block order: an entry
+    closes the items before it with its id, so the same item added again later is open."""
+    still_open, seen, bad = [], set(), {}
+    for n, item in enumerate(items):
+        if not is_close(item):
+            if isinstance(item, dict):
+                still_open.append(item)
+                seen.add(item_id(item))
+            continue
+        target, by = item["closes"], item.get("by")
+        if set(item) != CLOSE_KEYS:
+            bad[n] = "a closing entry holds exactly date, closes and by"
+        elif not isinstance(by, str) or not CLOSED_BY.fullmatch(by):
+            bad[n] = f"by {by!r} is not 'commit <full sha>' or 'RULING Q<n>'"
+        elif not isinstance(target, str) or target not in seen:
+            bad[n] = f"closes {target!r} names no item before it"
+        elif all(item_id(i) != target for i in still_open):
+            bad[n] = f"closes {target!r}, which is already closed"
+        else:
+            still_open = [i for i in still_open if item_id(i) != target]
+    return still_open, bad
+
+
+def open_items(items: list) -> list:
+    return walk_next(items)[0]
 
 
 def _now() -> datetime:
@@ -153,14 +211,15 @@ def render(title: str, body: str, now: datetime, blank_line: bool = False) -> tu
 
 def newest_next_date(text: str, today) -> str | None:
     """The newest item date in a VALID json next block, else None (no table, no block, or a
-    block workstream_state refuses: those files are not this check's to judge)."""
+    block workstream_state refuses: those files are not this check's to judge). A closed item
+    still counts and a closing entry never does, so `done` changes no file's answer."""
     header = _ws.read_header(text)
     if not header["table"]:
         return None
     items, reasons = _ws._read_next(_ws._visible_lines(text), header["end"], today)
     if reasons:
         return None
-    return max(i["date"] for i in items)
+    return max(i["date"] for i in items if not is_close(i))
 
 
 def stale_next_message(target, newest: str, today: str) -> str:
@@ -249,8 +308,8 @@ def _check_text(field: str, value: str) -> str:
     return value
 
 
-def _insert_item(text: str, item: dict, today) -> str:
-    """`text` with `item` appended to its next block, or WriteError. Pure: no I/O."""
+def _next_items(text: str, today) -> tuple[list, list]:
+    """(visible lines, entries of the next block), or WriteError when it has no valid block."""
     header = _ws.read_header(text)
     if not header["table"]:
         raise WriteError("no_header_table", "no '| Field | Value |' header table, so there "
@@ -260,6 +319,12 @@ def _insert_item(text: str, item: dict, today) -> str:
     if reasons:
         raise WriteError("next_block_invalid", "the next block is already invalid, fix it "
                          "first: " + "; ".join(reasons))
+    return lines, items
+
+
+def _insert_item(text: str, item: dict, today) -> str:
+    """`text` with `item` appended to its next block, or WriteError. Pure: no I/O."""
+    lines, items = _next_items(text, today)
     start = next(i for i, ln in enumerate(lines) if ln.strip() == _ws.NEXT_FENCE)
     close = next(k for k in range(start + 1, len(lines)) if lines[k].strip() == "```")
     raw = text.splitlines(keepends=True)
@@ -299,7 +364,87 @@ def add_next(path: Path, action: str, done_when: str) -> dict:
     except ConcurrentModification as e:
         raise WriteError("concurrent_modification", str(e)) from None
     return {"status": "ok", "file": str(target), "item": seen["item"],
+            "id": item_id(seen["item"]), "attempts": res["attempts"]}
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+
+
+def _commit_proof(root: Path, commit: str) -> str:
+    """'commit <full sha>' for a commit on local main, or WriteError. Only a sha is taken: a
+    branch name or HEAD moves, so it would not say later which commit closed the item."""
+    if not COMMIT_ARG.fullmatch(commit):
+        raise WriteError("bad_commit", f"--commit {commit!r} is not a sha of 7 to 40 hex digits")
+    found = _git(root, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+    sha = found.stdout.strip()
+    # startswith: git also resolves a branch NAMED like a short sha, and a tag object's own sha.
+    if found.returncode != 0 or not sha.startswith(commit.lower()):
+        raise WriteError("no_such_commit", f"--commit {commit} names no single commit in {root}")
+    if _git(root, "merge-base", "--is-ancestor", sha,
+            f"refs/heads/{_ws.MAIN_BRANCH}").returncode != 0:
+        raise WriteError("commit_not_on_main", f"{sha} is not on local {_ws.MAIN_BRANCH}; close "
+                         "the item after the branch lands")
+    return f"commit {sha}"
+
+
+def _ruling_proof(root: Path, ruling: str) -> str:
+    """'RULING Q<n>' for a question the decision queue records as resolved, or WriteError."""
+    if not RULING_ARG.fullmatch(ruling):
+        raise WriteError("bad_ruling", f"--ruling {ruling!r} is not Q<n>")
+    import decision_write as dw                            # lazy: it imports this module too
+    try:
+        events = dw.load_events(dw.paths(root)["questions"])
+    except dw.Refusal as e:
+        raise WriteError(e.code, e.message) from None
+    if not any(e.get("type") == "resolved" and e.get("id") == ruling for e in events):
+        raise WriteError("ruling_not_resolved", f"{ruling} has no resolved event in the decision "
+                         "queue; record the ruling with tools/decision_write.py first")
+    return f"RULING {ruling}"
+
+
+def done(path: Path, item: str, *, commit: str | None = None, ruling: str | None = None) -> dict:
+    """Close the open next item whose id is `item`, by appending a closing entry."""
+    target = check_target(path)
+    if commit is None and ruling is None:
+        raise WriteError("no_proof", "a next item closes only with --commit (a sha on main) or "
+                         "--ruling (a resolved Q id)")
+    if commit is not None and ruling is not None:
+        raise WriteError("two_proofs", "give --commit or --ruling, not both")
+    root = target.parents[2]
+    by = _commit_proof(root, commit) if commit is not None else _ruling_proof(root, ruling)
+    seen = {}
+
+    def transform(text: str) -> str:
+        today = _now().date()
+        items = _next_items(text, today)[1]
+        hit = [i for i in open_items(items) if item_id(i) == item]
+        if not hit:
+            known = any(not is_close(i) and item_id(i) == item for i in items)
+            raise WriteError("already_closed" if known else "no_such_item",
+                             f"item {item} is already closed" if known else
+                             f"no next item in {target} has the id {item!r}; `done {target} "
+                             "--list` prints the ids")
+        seen["item"] = hit[0]
+        seen["entry"] = {"date": today.isoformat(), "closes": item, "by": by}
+        return _insert_item(text, seen["entry"], today)
+
+    try:
+        res = atomic_update(target, transform, timeout=LOCK_TIMEOUT_S)
+    except LockTimeout as e:
+        raise WriteError("lock_timeout", str(e)) from None
+    except ConcurrentModification as e:
+        raise WriteError("concurrent_modification", str(e)) from None
+    return {"status": "ok", "file": str(target), "item": seen["item"], "entry": seen["entry"],
             "attempts": res["attempts"]}
+
+
+def list_open(path: Path) -> dict:
+    """The open next items with their ids. Reads only."""
+    target = check_target(path)
+    items = _next_items(target.read_text(encoding="utf-8"), _now().date())[1]
+    return {"status": "ok", "file": str(target),
+            "open": [{"id": item_id(i), **i} for i in open_items(items)]}
 
 
 def _set_row(text: str, field: str, value: str) -> tuple[str, str]:
@@ -573,6 +718,13 @@ def main(argv: list[str] | None = None) -> int:
     nxt.add_argument("file")
     nxt.add_argument("--action", required=True)
     nxt.add_argument("--done-when", required=True)
+    dn = sub.add_parser("done")
+    dn.add_argument("file")
+    which = dn.add_mutually_exclusive_group(required=True)
+    which.add_argument("--item", help="the id --list prints")
+    which.add_argument("--list", action="store_true", help="print the open items; write nothing")
+    dn.add_argument("--commit", help="a sha on local main")
+    dn.add_argument("--ruling", help="a resolved decision, Q<n>")
     sf = sub.add_parser("set-field")
     sf.add_argument("file")
     sf.add_argument("--field", required=True)
@@ -602,6 +754,9 @@ def main(argv: list[str] | None = None) -> int:
             result = archive(Path(args.file), args.reason, args.folded_into)
         elif args.command == "set-field":
             result = set_field(Path(args.file), args.field, args.value)
+        elif args.command == "done":
+            result = list_open(Path(args.file)) if args.list else done(
+                Path(args.file), args.item, commit=args.commit, ruling=args.ruling)
         elif args.command == "add-next":
             result = add_next(Path(args.file), args.action, args.done_when)
         else:

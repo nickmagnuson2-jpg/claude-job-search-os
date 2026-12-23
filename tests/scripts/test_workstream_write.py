@@ -1090,3 +1090,233 @@ def test_archive_refuses_an_exempt_list_the_registry_would_reject(ww, reg, capsy
     assert rc == 1 and out["code"] == "exempt_file_invalid"
     assert f.is_file() and not (reg / "archive" / "old.md").exists()
     assert (reg / "backlog-exempt.json").read_text(encoding="utf-8") == raw
+
+
+# ============================================================================ done (P11)
+# Origin (audit P11, owner 2026-12-20): a next item could not be closed at all, so finished
+# work stayed on the list and a promise was closed in prose nobody checked. done appends a
+# closing entry to the same block, only with a commit on main or a resolved ruling; no item is
+# ever rewritten.
+
+FIRST = {"date": "2026-11-09", "action": "An old grandfathered item with no done_when at all"}
+SECOND = {"date": "2026-11-20", "action": "Second item, the newest before this test runs",
+          "done_when": "a dated section says it is done"}
+
+
+def _git(repo, *args):
+    r = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+@pytest.fixture
+def closable(wsn):
+    """The demo registry in a real repo: one commit on main, one only on a side branch, and a
+    decision queue with Q7 resolved and Q8 asked but open."""
+    repo = wsn.parents[2]
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "on main")
+    on_main = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "side")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "side only")
+    side = _git(repo, "rev-parse", "HEAD")
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    _git(repo, "tag", "-a", "v1", "-m", "tag", on_main)
+    tag = _git(repo, "rev-parse", "v1")
+    _git(repo, "branch", "abcdef1", on_main)      # a branch whose name looks like a short sha
+    sys.path.insert(0, str(TOOLS))
+    try:
+        dw = importlib.import_module("decision_write")
+    finally:
+        sys.path.remove(str(TOOLS))
+    queue = dw.paths(repo)["questions"]
+    queue.parent.mkdir(parents=True, exist_ok=True)
+    queue.write_text("".join(json.dumps(e) + "\n" for e in (
+        {"type": "asked", "id": "Q7"}, {"type": "resolved", "id": "Q7", "option": "a"},
+        {"type": "asked", "id": "Q8"}, {"type": "cited", "id": "Q8"})), encoding="utf-8")
+    return {"file": wsn, "main": on_main, "side": side, "tree": tree, "tag": tag,
+            "queue": queue}
+
+
+def _done(ww, capsys, path, item, *proof):
+    return _call(ww, capsys, "done", str(path), "--item", ww.item_id(item), *proof)
+
+
+def _entries(path):
+    text = path.read_text(encoding="utf-8")
+    return json.loads(text.split("```json next\n", 1)[1].split("```", 1)[0])
+
+
+@pytest.mark.parametrize("proof,code_", [
+    ([], "no_proof"),
+    (["--commit", "{main}", "--ruling", "Q7"], "two_proofs"),
+    (["--commit", ""], "bad_commit"),
+    (["--commit", "main"], "bad_commit"),
+    (["--commit", "HEAD"], "bad_commit"),
+    (["--commit", "abc123"], "bad_commit"),
+    (["--commit", "{main}0"], "bad_commit"),
+    (["--commit", "--all"], "usage"),
+    (["--commit", "0123456789abcdef0123456789abcdef01234567"], "no_such_commit"),
+    (["--commit", "{tree}"], "no_such_commit"),
+    (["--commit", "abcdef1"], "no_such_commit"),
+    (["--commit", "{tag}"], "no_such_commit"),
+    (["--commit", "{side}"], "commit_not_on_main"),
+    (["--ruling", ""], "bad_ruling"),
+    (["--ruling", "7"], "bad_ruling"),
+    (["--ruling", "Q0"], "bad_ruling"),
+    (["--ruling", "Q7 b"], "bad_ruling"),
+    (["--ruling", "Q7\n"], "bad_ruling"),
+    (["--ruling", "Q8"], "ruling_not_resolved"),
+    (["--ruling", "Q9"], "ruling_not_resolved"),
+])
+def test_done_refuses_without_commit_or_ruling(ww, closable, capsys, proof, code_):
+    f = closable["file"]
+    before = f.read_bytes()
+    proof = [p.format(**{k: closable[k] for k in ("main", "side", "tree", "tag")})
+             for p in proof]
+    if code_ == "usage":
+        with pytest.raises(SystemExit) as e:
+            ww.main(["done", str(f), "--item", ww.item_id(SECOND), *proof])
+        assert e.value.code == 2
+    else:
+        code, out = _done(ww, capsys, f, SECOND, *proof)
+        assert (code, out["code"]) == (1, code_), out
+    assert f.read_bytes() == before
+
+
+@pytest.mark.parametrize("length", [7, 12, 40])
+def test_done_with_a_commit_on_main_appends_one_closing_entry(ww, closable, capsys, length):
+    f = closable["file"]
+    original = f.read_text(encoding="utf-8")
+    code, out = _done(ww, capsys, f, SECOND, "--commit", closable["main"][:length].upper())
+    assert code == 0, out
+    entry = {"date": "2026-11-21", "closes": ww.item_id(SECOND),
+             "by": f"commit {closable['main']}"}
+    assert out["entry"] == entry and out["item"] == SECOND
+    assert out["file"] == str(f.resolve())
+    assert _entries(f) == [FIRST, SECOND, entry]
+    # Add-only: taking the new entry out gives back the old file, byte for byte.
+    inserted = ",\n" + "\n".join("  " + ln for ln in json.dumps(entry, indent=2).splitlines())
+    assert f.read_text(encoding="utf-8").replace(inserted, "", 1) == original
+
+
+def test_done_with_a_resolved_ruling(ww, closable, capsys):
+    code, out = _done(ww, capsys, closable["file"], FIRST, "--ruling", "Q7")
+    assert code == 0, out
+    assert out["entry"]["by"] == "RULING Q7"
+
+
+def test_done_needs_no_repo_for_a_ruling_and_no_queue_for_a_commit(ww, closable, capsys):
+    closable["queue"].unlink()
+    code, out = _done(ww, capsys, closable["file"], FIRST, "--commit", closable["main"])
+    assert code == 0, out
+    code, out = _done(ww, capsys, closable["file"], SECOND, "--ruling", "Q7")
+    assert (code, out["code"]) == (1, "ruling_not_resolved")
+
+
+def test_done_reports_a_corrupt_queue_by_its_own_code(ww, closable, capsys):
+    closable["queue"].write_text("not json\n", encoding="utf-8")
+    code, out = _done(ww, capsys, closable["file"], FIRST, "--ruling", "Q7")
+    assert (code, out["code"]) == (1, "corrupt_queue")
+
+
+def test_done_refuses_an_unknown_item_and_one_already_closed(ww, closable, capsys):
+    f = closable["file"]
+    code, out = _call(ww, capsys, "done", str(f), "--item", "0" * 12, "--ruling", "Q7")
+    assert (code, out["code"]) == (1, "no_such_item")
+    assert _done(ww, capsys, f, SECOND, "--ruling", "Q7")[0] == 0
+    before = f.read_bytes()
+    code, out = _done(ww, capsys, f, SECOND, "--ruling", "Q7")
+    assert (code, out["code"]) == (1, "already_closed")
+    assert f.read_bytes() == before
+
+
+def test_done_refuses_a_block_that_is_already_invalid(ww, closable, capsys):
+    f = closable["file"]
+    f.write_text(f.read_text(encoding="utf-8").replace('"2026-11-09"', '"11-09"'),
+                 encoding="utf-8")
+    code, out = _done(ww, capsys, f, SECOND, "--ruling", "Q7")
+    assert (code, out["code"]) == (1, "next_block_invalid")
+
+
+def test_done_list_prints_the_open_items_with_their_ids_and_writes_nothing(ww, closable, capsys):
+    f = closable["file"]
+    _done(ww, capsys, f, FIRST, "--ruling", "Q7")
+    before = f.read_bytes()
+    code, out = _call(ww, capsys, "done", str(f), "--list")
+    assert code == 0
+    assert out["open"] == [{"id": ww.item_id(SECOND), **SECOND}]
+    assert f.read_bytes() == before
+
+
+def test_done_needs_an_item_or_list_and_not_both(ww, closable, capsys):
+    for extra in ([], ["--list", "--item", "0" * 12]):
+        with pytest.raises(SystemExit) as e:
+            ww.main(["done", str(closable["file"]), *extra])
+        assert e.value.code == 2
+
+
+def test_done_targets_only_workstream_files(ww, tmp_path, capsys):
+    other = tmp_path / "x.md"
+    other.write_text(WS_TEXT, encoding="utf-8")
+    for extra in (["--list"], ["--item", "0" * 12, "--ruling", "Q7"]):
+        code, out = _call(ww, capsys, "done", str(other), *extra)
+        assert (code, out["code"]) == (1, "not_a_workstream")
+
+
+def test_done_reports_a_held_lock(ww, closable, capsys, monkeypatch):
+    monkeypatch.setattr(ww, "LOCK_TIMEOUT_S", 0.2)
+    with ww.file_lock(closable["file"].resolve(), timeout=5):
+        import threading
+        got = []
+        t = threading.Thread(target=lambda: got.append(
+            ww.main(["done", str(closable["file"]), "--item", ww.item_id(FIRST),
+                     "--ruling", "Q7"])))
+        t.start()
+        t.join()
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert got == [1] and out["code"] == "lock_timeout"
+
+
+def test_done_reports_a_file_that_keeps_changing(ww, closable, capsys, monkeypatch):
+    def always(*a, **k):
+        raise ww.ConcurrentModification("kept changing")
+    monkeypatch.setattr(ww, "atomic_update", always)
+    code, out = _done(ww, capsys, closable["file"], FIRST, "--ruling", "Q7")
+    assert (code, out["code"]) == (1, "concurrent_modification")
+
+
+def test_the_item_id_is_the_content_not_the_key_order_or_position(ww):
+    a = {"date": "2026-11-20", "action": "x", "done_when": "\ud800 é"}
+    assert ww.item_id(a) == ww.item_id(dict(reversed(a.items())))
+    assert len(ww.item_id(a)) == 12
+    assert len({ww.item_id({**a, k: "z"}) for k in a} | {ww.item_id(a)}) == 4
+
+
+def test_an_item_added_again_after_its_close_is_open(ww):
+    close = {"date": "2026-11-21", "closes": ww.item_id(SECOND), "by": "RULING Q7"}
+    assert ww.open_items([FIRST, SECOND, close, SECOND]) == [FIRST, SECOND]
+    assert ww.open_items([FIRST, SECOND, close, SECOND, close]) == [FIRST]
+
+
+def test_stale_next_reads_the_newest_item_never_a_closing_entry(ww, closable, capsys):
+    # Closing today does not stand in for a next item dated today, and closing the newest item
+    # does not take its date away.
+    f = closable["file"]
+    assert _done(ww, capsys, f, SECOND, "--ruling", "Q7")[0] == 0
+    assert ww.newest_next_date(f.read_text(encoding="utf-8"), FIXED.date()) == "2026-11-20"
+    code, out = _call(ww, capsys, "add-section", str(f), "--title", "t", "--body", "b")
+    assert (code, out["code"]) == (1, "stale_next")
+    _add(ww, capsys, f)
+    item = {"date": "2026-11-21", **NEW}
+    assert _done(ww, capsys, f, item, "--commit", closable["main"])[0] == 0
+    code, out = _call(ww, capsys, "add-section", str(f), "--title", "t", "--body", "b")
+    assert code == 0, out
+    assert _check(f)["reasons"] == []
+
+
+def test_add_next_prints_the_id_done_takes(ww, wsn, capsys):
+    _, out = _add(ww, capsys, wsn)
+    assert out["id"] == ww.item_id(out["item"])

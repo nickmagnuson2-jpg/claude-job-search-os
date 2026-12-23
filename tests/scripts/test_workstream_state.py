@@ -559,3 +559,56 @@ def test_suite_check_applies_the_same_grace(tmp_path, stamp, stale):
                             question_state=lambda q: None, branch_state=lambda b: None)
     hit = [x for x in r["reasons"] if "older than the newest dated section" in x]
     assert bool(hit) == stale, r["reasons"]
+
+
+# --- closing entries (P11, workstream_write done) ------------------------------------------
+
+import workstream_write as ww  # noqa: E402
+
+_A = {"date": "2026-11-18", "action": "the older item in this list", "done_when": "a test passes on main"}
+_B = {"date": "2026-11-20", "action": "the newer item in this list", "done_when": "a page shows the count"}
+
+
+def _closing(item=_A, **kw):
+    return {"date": "2026-11-21", "closes": ww.item_id(item), "by": "RULING Q7", **kw}
+
+
+def _check_items(tmp_path, items):
+    start, rest = _GRACE_WS.split("```json next\n", 1)
+    text = start + "```json next\n" + json.dumps(items) + "\n```" + rest.split("```", 1)[1]
+    return ws.check_workstream("demo", text, today=ws._dt.date(2026, 11, 21), root=tmp_path,
+                               question_state=lambda q: None, branch_state=lambda b: None)
+
+
+@pytest.mark.parametrize("items,want_next,oldest", [
+    ([_A, _B], [_A, _B], "2026-11-18"),
+    ([_A, _B, _closing(_A)], [_B], "2026-11-20"),
+    ([_A, _B, _closing(_B)], [_A], "2026-11-18"),
+    ([_A, _B, _closing(_A), _closing(_B, by="commit " + "a" * 40)], [], "2026-11-20"),
+])
+def test_the_registry_reads_open_items_and_keeps_the_newest_date(tmp_path, items, want_next, oldest):
+    r = _check_items(tmp_path, items)
+    assert r["reasons"] == []
+    assert (r["next"], r["oldest"], r["newest"]) == (want_next, oldest, "2026-11-20")
+
+
+@pytest.mark.parametrize("items,fragment", [
+    ([_closing(_A), _A], "next item 1: closes"),                   # before its item
+    ([_A, _closing(_B)], "next item 2: closes"),                   # no such item
+    ([_A, _closing(_A), _closing(_A)], "next item 3: closes"),     # closed twice
+    ([_A, _closing(closes=7)], "next item 2: closes"),
+    ([_A, _closing(closes=["x"])], "next item 2: closes"),
+    ([_A, _closing(by="done by hand")], "next item 2: by"),
+    ([_A, _closing(by="commit abc1234")], "next item 2: by"),
+    ([_A, _closing(by="RULING Q7\n")], "next item 2: by"),
+    ([_A, _closing(by=None)], "next item 2: by"),
+    ([_A, _closing(action="an action as well as a close")], "next item 2: a closing entry"),
+    ([_A, {k: v for k, v in _closing().items() if k != "by"}], "next item 2: a closing entry"),
+    ([_A, {k: v for k, v in _closing().items() if k != "date"}], "next item 2: a closing entry"),
+    ([_A, _closing(date="2026-11-22")], "next item 2: date 2026-11-22 is after today"),
+    ([_A, _closing(date="11-21")], "next item 2: date '11-21' is not YYYY-MM-DD"),
+])
+def test_a_malformed_closing_entry_makes_the_header_invalid(tmp_path, items, fragment):
+    r = _check_items(tmp_path, items)
+    assert [x for x in r["reasons"] if x.startswith(fragment)], r["reasons"]
+    assert r["next"] == []
