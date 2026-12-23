@@ -1165,8 +1165,23 @@ _PYTEST_CONFIG_FILES = frozenset({"pyproject.toml", "setup.cfg", "tox.ini"})
 _PYTEST_CONFIG_PREFIXES = ("pytest.", ".pytest.")
 
 
-# A mapped test that reads docstrings or source can see a text-only change to a helper.
-_READS_TEXT_RE = re.compile(r"__doc__|\bgetdoc\b|\bgetsource")
+# The ways a test can reach a helper's docstrings, comments or source, whichever helper it is:
+# a docstring or source attribute, a module's path, or a listing of files. A match costs time
+# (the lines that test executes join the scope), so the pattern is broad on purpose.
+# A glob for another extension ("*.tmp") cannot list a helper.
+_READS_TEXT_RE = re.compile(
+    r"__doc__|\bget_?doc|\bget_?source|\bgetcomments\b|\bgetfile\b|--help|(?:format|print)_help"
+    r"|\w\.__file__|[\"']__file__[\"']|__spec__|\bfind_spec\b|__loader__|__cached__"
+    r"|\bco_filename\b|\blinecache\b|\bpydoc\b"
+    r"|\br?glob\((?!\s*f?[\"'][^\"'\n]*\.(?!py\b)\w+[\"'])|\biterdir\(|\blistdir\(|\bscandir\(|\bos\.walk\(|\bls-files\b|\bls-tree\b"
+    r"|[\"']grep[\"']")
+
+
+def _may_read_text(test_text: str, stem: str) -> bool:
+    """Can this test see a docstring or comment of the helper `stem`: by one of the ways
+    above, or by naming its file ("x.py", or "x" as a string that a suffix is added to)?"""
+    return bool(_READS_TEXT_RE.search(test_text)
+                or re.search(rf"\b{re.escape(stem)}\.py\b|[\"']{re.escape(stem)}[\"']", test_text))
 
 
 def _code_only(text: str) -> str | None:
@@ -1204,7 +1219,11 @@ def changed_test_inputs(base: str, root: Path, test_files: list,
       text_only  [path] imported helpers that changed only in docstrings or comments
              (_code_only). They do not widen the run (2026-12-22: a docstring edit to
              launch_swarm.py widened a swarm_retro.py run to 27 test files, and its
-             baseline timed out), unless a mapped test reads docstrings or source.
+             baseline timed out). A mapped test file that may read that text
+             (_may_read_text) is listed under `tests` with every test in it, so the
+             target lines it executes are measured. Not covered: a line such a test
+             stopped executing because of the text edit, and text read by a tool the test
+             runs instead of by the test itself.
     """
     status = _git(["diff", "--name-status", "--no-renames", "--no-ext-diff", base, "--"], root)
     untracked = _git(["ls-files", "--others", "--exclude-standard"], root)
@@ -1229,12 +1248,15 @@ def changed_test_inputs(base: str, root: Path, test_files: list,
     mapped = {r for r in (rel(t) for t in test_files) if r}
     imported: set[str] = set()
     texts: list[str] = []
+    text_of: dict[str, str] = {}
     for t in test_files:
         try:
             text = Path(t).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
         texts.append(text)
+        if rel(t):
+            text_of[rel(t)] = text
         imported |= _imported_names(text)
     # tools/ modules the tests reach through other modules count too (round 2 A.F2).
     reached = {p.resolve().relative_to(root.resolve()).as_posix()
@@ -1309,7 +1331,7 @@ def changed_test_inputs(base: str, root: Path, test_files: list,
             whole.append((p, "pytest configuration changed" + gone_note))
         elif p.endswith(".py") and not name.startswith("test_") and (
                 Path(p).stem in imported or p in reached):
-            if st != "D" and not any(_READS_TEXT_RE.search(x) for x in texts):
+            if st != "D":
                 old = _code_only(at_base(p) or "")
                 if old is not None and old == _code_only(
                         (root / p).read_text(encoding="utf-8", errors="ignore")):
@@ -1346,6 +1368,11 @@ def changed_test_inputs(base: str, root: Path, test_files: list,
                               if lost else "unmapped test file: module-level code changed"))
         elif in_tests and st == "D":
             whole.append((p, "file deleted under tests/"))
+    for t, text in sorted(text_of.items()):
+        if any(_may_read_text(text, Path(p).stem) for p in text_only):
+            test_names[t] = None                 # every test in the file, changed or not
+            if t not in tests:
+                tests.append(t)
     return {"whole": whole, "tests": tests, "test_names": test_names,
             "text_only": text_only}
 
@@ -1423,8 +1450,8 @@ def resolve_scope(args, target: Path, root: Path, test_files: list | None = None
             skipped = ["changed test inputs could not be listed (git failed)"]
         else:
             skipped = [f"{p} ({why})" for p, why in t["whole"]] + \
-                      [f"{p} (changed mapped test: the target lines it executes were not "
-                       "added)" for p in t["tests"]]
+                      [f"{p} (changed mapped test, or one that may read a changed helper's "
+                       "text: the target lines it executes were not added)" for p in t["tests"]]
         return {"mode": "changed_lines_only", "base": base,
                 "reason": "--changed-lines-only: the target's changed lines only",
                 "changed": d["changed"], "deleted_at": d["deleted_at"],
@@ -1447,7 +1474,9 @@ def resolve_scope(args, target: Path, root: Path, test_files: list | None = None
         out.update(pending_tests=t["tests"], tests_changed=t["tests"],
                    pending_test_names=t["test_names"],
                    reason="diff against the base, plus the target lines the changed "
-                          "tests execute")
+                          "tests execute" + (" (and those of tests that may read the text of "
+                                             "a helper in helpers_text_only)"
+                                             if t["text_only"] else ""))
     return out
 
 
@@ -2732,17 +2761,6 @@ def main() -> int:
                           "message": "the overnight sweep measures the corpus; "
                                      "--changed-lines-only needs an explicit --base there"}))
         return 1
-    # Honored from anywhere, a linked worktree included (FT:26, 2026-11-16). It used to be
-    # skipped there, so the run mutated the caller's worktree in place and froze it (one
-    # froze ~8 h). The child never sees the flag (worktree_argv drops it in any
-    # abbreviation), and the child env marker stops a second dispatch regardless.
-    if args.in_worktree and not _is_worktree_child():
-        refusal = review_order_refusal(args, REPO_ROOT)
-        if refusal:
-            print(json.dumps({"status": "error", **refusal}))
-            return 1
-        return run_in_worktree(sys.argv[1:], args)
-
     target = _under_root(args.target)
     if not target.exists():
         print(json.dumps({"status": "error", "message": f"no such file: {target}"}))
@@ -2769,8 +2787,20 @@ def main() -> int:
                                      "tests/scripts/test_mutation_check.py instead."}))
         return 1
 
-    # The order refusal comes last: a target this tool never mutates is refused by its own
-    # code whatever the branch's review state (on 2cfe7722 it hid self_mutation_refused).
+    # The order refusal and the dispatch come after the refusals above: a target this tool
+    # never mutates is refused by its own code whatever the branch's review state, with
+    # --in-worktree too (3388.F2, 3389.F1).
+    # Honored from anywhere, a linked worktree included (FT:26, 2026-11-16). It used to be
+    # skipped there, so the run mutated the caller's worktree in place and froze it (one
+    # froze ~8 h). The child never sees the flag (worktree_argv drops it in any
+    # abbreviation), and the child env marker stops a second dispatch regardless.
+    if args.in_worktree and not _is_worktree_child():
+        refusal = review_order_refusal(args, REPO_ROOT)
+        if refusal:
+            print(json.dumps({"status": "error", **refusal}))
+            return 1
+        return run_in_worktree(sys.argv[1:], args)
+
     refusal = live_wired_refusal(target, args) or review_order_refusal(args, REPO_ROOT)
     if refusal:
         print(json.dumps({"status": "error", **refusal}))

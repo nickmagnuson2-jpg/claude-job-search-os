@@ -229,13 +229,19 @@ def test_the_order_is_checked_before_the_worktree_dispatch(repo, monkeypatch, ca
     assert json.loads(capsys.readouterr().out)["code"] == "review_round_required"
 
 
+@pytest.mark.parametrize("flags", [[], ["--in-worktree"]], ids=["in place", "in a worktree"])
+@pytest.mark.parametrize("reviewed", [False, True], ids=["unreviewed", "reviewed"])
 @pytest.mark.parametrize("target,code", [
     ("tools/subject.py", "self_mutation_refused"), ("../outside.py", "target_outside_repo")])
-def test_a_target_never_mutated_keeps_its_own_refusal(repo, monkeypatch, capsys, target, code):
+def test_a_target_never_mutated_keeps_its_own_refusal(repo, monkeypatch, capsys, target, code,
+                                                      reviewed, flags):
+    if reviewed:
+        _review(repo)
+    monkeypatch.setattr(mc, "run_in_worktree", lambda *a, **k: pytest.fail("dispatched"))
     (repo.parent / "outside.py").write_text("x = 1\n")
     monkeypatch.setattr(mc, "REPO_ROOT", repo)
     monkeypatch.setattr(mc, "SELF", (repo / "tools" / "subject.py").resolve())
-    monkeypatch.setattr(sys, "argv", ["mutation_check.py", target])
+    monkeypatch.setattr(sys, "argv", ["mutation_check.py", target, *flags])
     assert mc.main() == 1
     assert json.loads(capsys.readouterr().out)["code"] == code
 
@@ -278,12 +284,33 @@ HELPERS = [
     ("a string that is not a docstring", HELPER + '\n\nNAME = "a"\n', "", True),
     ("does not parse", HELPER + "\ndef (\n", "", True),
     ("deleted", None, "", True),
-    ("a test reads __doc__", HELPER.replace("Doc of f.", "New."),
-     "def test_doc(): assert helper_mod.f.__doc__\n", True),
-    ("a test reads getdoc", HELPER.replace("Doc of f.", "New."),
-     "def test_doc(): import inspect; assert inspect.getdoc(helper_mod.f)\n", True),
-    ("a test reads getsource", HELPER.replace("# a comment", "# b"),
-     "def test_src(): import inspect; assert inspect.getsource(helper_mod)\n", True),
+]
+
+
+# Ways a mapped test can reach a helper's docstrings, comments or source.
+READERS = [
+    ("__doc__", "assert helper_mod.f.__doc__"),
+    ("getdoc", "import inspect; assert inspect.getdoc(helper_mod.f)"),
+    ("getsource", "import inspect; assert inspect.getsource(helper_mod)"),
+    ("getsourcelines", "import inspect; assert inspect.getsourcelines(helper_mod.f)"),
+    ("getcomments", "import inspect; inspect.getcomments(helper_mod.f)"),
+    ("getfile", "import inspect; assert open(inspect.getfile(helper_mod)).read()"),
+    ("module __file__", "from pathlib import Path; assert Path(helper_mod.__file__).read_text()"),
+    ("getattr __file__", "assert open(getattr(helper_mod, '__file__')).read()"),
+    ("__spec__", "assert open(helper_mod.__spec__.origin).read()"),
+    ("find_spec", "import importlib.util as u; assert u.find_spec('helper_mod')"),
+    ("co_filename", "assert open(helper_mod.f.__code__.co_filename).read()"),
+    ("linecache", "import linecache as c; c.getlines(c.__name__)"),
+    ("the file by name", "from pathlib import Path; "
+     "assert (Path(r'{tools}') / 'helper_mod.py').read_text()"),
+    ("the stem and a suffix", "from pathlib import Path; "
+     "assert all((Path(r'{tools}') / (n + '.py')).read_text() for n in ['helper_mod'])"),
+    ("glob", "from pathlib import Path; "
+     "assert [p.read_text() for p in Path(r'{tools}').glob('*.py')]"),
+    ("iterdir", "from pathlib import Path; assert list(Path(r'{tools}').iterdir())"),
+    ("os.listdir", "import os; assert os.listdir(r'{tools}')"),
+    ("git ls-files", "cmd = ['git', 'ls-files']; assert cmd"),
+    ("--help", "cmd = ['--help']; assert cmd"),
 ]
 
 
@@ -303,6 +330,57 @@ def test_helper_change_table(repo, name, new, extra, widens):
     else:
         assert s["mode"] == "diff", s
         assert s["helpers_text_only"] == ["tools/helper_mod.py"], s
+        assert not s.get("pending_tests"), s
+
+
+@pytest.mark.parametrize("name,line", READERS, ids=[c[0] for c in READERS])
+def test_a_test_that_can_read_the_helper_text_adds_its_lines(repo, name, line):
+    helper = repo / "tools" / "helper_mod.py"
+    helper.write_text(HELPER)
+    t = repo / "tests" / "scripts" / "test_subject.py"
+    reader = repo / "tests" / "scripts" / "test_reader.py"
+    t.write_text(t.read_text() + "import helper_mod\n")
+    reader.write_text("import helper_mod\ndef test_text(): "
+                      + line.replace("{tools}", str(repo / "tools")) + "\n")
+    _commit(repo, "helper")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    helper.write_text(HELPER.replace("# a comment", "# another"))
+    args = SimpleNamespace(whole_file=False, base=None, changed_lines_only=False)
+    s = mc.resolve_scope(args, repo / "tools" / "subject.py", repo, [t, reader])
+    assert s["mode"] == "diff" and s["helpers_text_only"] == ["tools/helper_mod.py"], s
+    assert s["pending_tests"] == ["tests/scripts/test_reader.py"], s
+    assert s["pending_test_names"] == {"tests/scripts/test_reader.py": None}, s
+    args.changed_lines_only = True
+    s = mc.resolve_scope(args, repo / "tools" / "subject.py", repo, [t, reader])
+    assert any("test_reader.py" in w for w in s["widen_skipped"]), s
+
+
+@pytest.mark.parametrize("line,reads", [
+    ("d.glob('*.tmp')", False), ('d.rglob(f"{x}.v*.json")', False), ("ast.walk(tree)", False),
+    ("d.glob('*.py')", True), ("d.glob('*')", True), ("d.rglob(pat)", True),
+    ("Path(__file__).parent", False), ("helper_modx.py", False), ("import helper_mod", False),
+    ("os.walk(d)", True), ("('git', 'grep', 'x')", True)])
+def test_what_counts_as_reading_a_helper(line, reads):
+    assert mc._may_read_text(line, "helper_mod") is reads
+
+
+def test_the_lines_a_text_reader_executes_are_measured(repo):
+    """The committed target has no diff, so every mutant in scope comes from the reader."""
+    helper = repo / "tools" / "helper_mod.py"
+    helper.write_text(HELPER)
+    (repo / "tests" / "scripts" / "test_reader.py").write_text(
+        f"import sys; sys.path.insert(0, r'{repo / 'tools'}')\n"
+        "import helper_mod\nfrom subject import double\n"
+        "def test_text(): assert open(helper_mod.__file__).read() and double(101) == -1\n")
+    _commit(repo, "helper")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    helper.write_text(HELPER.replace("# a comment", "# another"))
+    _commit(repo, "comment")
+    _review(repo)
+    rc, out = _run(repo)
+    assert out["scope"]["mode"] == "diff", out
+    assert {2, 3} <= set(out["scope"]["test_lines"]) and 4 not in out["scope"]["test_lines"], out
+    assert out["scope"]["mutants_in_scope"] > 0
 
 
 def test_the_run_json_lists_a_text_only_helper(repo):
