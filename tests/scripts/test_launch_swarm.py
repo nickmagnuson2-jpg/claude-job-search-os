@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -489,7 +490,7 @@ def test_cli_dry_run_writes_prompts_and_opens_nothing(run_dir, monkeypatch, caps
 def test_cli_opens_one_window_per_named_section(run_dir, monkeypatch):
     opened = []
     monkeypatch.setattr(ls, "open_window", lambda cmd: opened.append(cmd))
-    monkeypatch.setattr(ls.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ls, "pause", lambda s: None)
     t = filled_template()
     block = t[t.index("### S1:"):t.index("## Org work")]
     t = t.replace(block, block + block.replace("### S1:", "### S2:").replace("filled", "other", 1))
@@ -600,6 +601,15 @@ def test_cli_reports_each_opened_window_and_paces_them(run_dir, monkeypatch, cap
     assert sleeps == [2]
 
 
+def test_the_pause_between_windows_sleeps_for_its_seconds(monkeypatch):
+    """The launch tests replace ls.pause, so this is the one check that it waits. Only the module's
+    own name `time` is replaced, never time.sleep for the whole process."""
+    slept = []
+    monkeypatch.setattr(ls, "time", SimpleNamespace(sleep=slept.append))
+    ls.pause(2)
+    assert slept == [2]
+
+
 # ---------------------------------------------------------------- Codex r2 F1 (P0): backlog rows are validated
 
 def _backlog_row(t, row):
@@ -687,7 +697,7 @@ def _run_window_line(run_dir, monkeypatch, shell):
         pytest.skip(f"{shell} not installed")
     opened = []
     monkeypatch.setattr(ls, "open_window", lambda cmd: opened.append(cmd))
-    monkeypatch.setattr(ls.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ls, "pause", lambda s: None)
     p = write_brief(run_dir, filled_template())
     repo = run_dir.parents[1]
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(repo)]) == 0

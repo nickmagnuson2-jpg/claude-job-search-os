@@ -395,7 +395,7 @@ def test_an_end_line_nobody_could_read_is_refused(tmp_path, capsys, line, why):
 
 @pytest.mark.parametrize("line", ["Ends attached to nothing.", "Endless attempts.",
                                   "Window: ends at 16:00 Tuesday."])
-def test_a_line_that_is_not_an_end_line_launches_as_before(line):
+def test_a_line_that_only_resembles_an_end_line_is_neither_an_end_nor_a_fault(line):
     assert ls.brief_end(f"# T\n\n{line}\n\n## Sections\n") == (None, [])
 
 

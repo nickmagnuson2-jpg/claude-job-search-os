@@ -228,9 +228,10 @@ def test_files_and_lines(stub, tmp_path):
     assert [x["role"] for x in inputs["roles"]] == ["acme", "beta"]
 
 
-def test_a_generated_brief_carries_its_end_and_passes_brief_check(stub, tmp_path):
+def test_a_generated_brief_carries_its_end_and_passes_all_but_the_run_gates(stub, tmp_path):
     """brief_check refuses a brief with no end (swarm 122226 S5), and both nightly briefs go through
-    it: at generation, in nightly_run's preflight and at launch."""
+    it. launch_problems is brief_check without the review, retro and lesson gates, which a brief
+    generated a moment ago cannot meet yet."""
     repo = make_repo(tmp_path, [row(1, "Acme"), row(2, "Beta")])
     r = gen(repo)
     want = nb.dt.datetime(2026, 12, 10, 18, 0).astimezone()
