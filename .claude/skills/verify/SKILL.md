@@ -273,6 +273,9 @@ it. This section holds only what the gate cannot know.
    skills-maintenance row SM-30 (2026-10-29: two files were committed with the user's approval,
    and only afterwards a grep found a brief listing both as another session's).
 
+0e. **Round 1 of a branch needs a sweep first.** Commit, then run `PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --sweep` in that checkout: the repo-wide tests, the changed
+   modules' tests and a landing preview. Dispatch refuses round 1 without a passing record for the tip's tree.
+
 1. **Run `/audit-pii` before the last verification round, not after.** The audit commits
    nothing, but a scrub it finds needs a commit, and a commit makes the earlier reviews
    stale: the gate counts a review only if it was recorded at or after the newest commit

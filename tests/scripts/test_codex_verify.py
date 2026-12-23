@@ -2989,3 +2989,458 @@ def test_gather_diff_fallbacks_are_the_empty_string(tmp_path, monkeypatch, paths
         monkeypatch.setattr(cv.subprocess, "run", run)
     got = cv.gather_diff(tmp_path, paths)
     assert got == "" and isinstance(got, str)
+
+
+# ---------------------------------------------------------------- brief rounds and the sweep
+# Swarm 122226 S4. The counts are review_rounds' (test_review_rounds.py); this is dispatch.
+BRIEF = "# Swarm run 010126\n\nSection text, version {}.\n"
+
+
+def _branch_repo(tmp_path):
+    """A repo on branch feat-x, one commit ahead of main, with a clean tree."""
+    git = _git_repo(tmp_path)
+    git("branch", "-M", "main")
+    git("checkout", "-q", "-b", "feat-x")
+    (tmp_path / ".gitignore").write_text("output/\ntools/.cross-model-ledger*\n")
+    git("add", ".gitignore")
+    git("commit", "-qm", "work")
+    return git
+
+
+@pytest.fixture
+def sends(monkeypatch):
+    """Everything before dispatch that is not under test passes; run() is recorded."""
+    sent = []
+    monkeypatch.setattr(cv, "run", lambda *a, **k: sent.append(k) or {"status": "ok"})
+    monkeypatch.setattr(cv, "missing_reviewer", lambda model: "")
+    monkeypatch.setattr(cv, "refuse_under_active_mutation", lambda root, paths: "")
+    monkeypatch.setattr(cv, "refuse_unknown_paths", lambda root, paths: "")
+    return sent
+
+
+def _brief_target(root, version, name="swarm-010126/brief.md"):
+    f = root / "output" / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(BRIEF.format(version))
+    return f"Plan review. ===BRIEF START==={f.read_text()}===BRIEF END==="
+
+
+def _dispatch(root, target, *more):
+    return cv.main(["--target", target, "--repo-root", str(root), "--model", "codex", *more])
+
+
+def _write_rows(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_a_4th_round_of_one_brief_path_is_refused_from_the_main_checkout(tmp_path, sends, capsys):
+    git = _branch_repo(tmp_path)
+    git("checkout", "-q", "main")
+    rows = []
+    for v in range(3):
+        for _model in ("codex", "grok"):              # two models on one text are one round
+            assert _dispatch(tmp_path, _brief_target(tmp_path, v)) == 0
+            rows.append({"tree": "%040x" % 1, "branch": "main", "paths": [],
+                         "brief": sends[-1]["brief"]})
+        _write_rows(gate.ledger_path(tmp_path), rows)
+    assert {tuple(r["brief"]["paths"]) for r in rows} == {("output/swarm-010126/brief.md",)}
+    assert len({r["brief"]["sha"] for r in rows}) == 3
+    before = len(sends)
+    assert _dispatch(tmp_path, _brief_target(tmp_path, 3)) == cv.ROUND_CAP_RC
+    assert len(sends) == before
+    err = capsys.readouterr().err
+    assert "Brief output/swarm-010126/brief.md at " in err and "nothing sent" in err
+    assert _dispatch(tmp_path, _brief_target(tmp_path, 9, "swarm-010226/brief.md")) == 0
+
+
+def test_an_overnight_runs_brief_is_found(tmp_path, sends):
+    _branch_repo(tmp_path)("checkout", "-q", "main")
+    assert _dispatch(tmp_path, _brief_target(tmp_path, 1, "overnight-010126/brief.md")) == 0
+    assert sends[-1]["brief"]["paths"] == ["output/overnight-010126/brief.md"]
+
+
+@pytest.mark.parametrize("target,rc", [
+    ("===BRIEF START===text no file holds===BRIEF END===", "refused"),
+    ("text no file holds, with no frame", 0),
+    ("===FRAME START===text no file holds===FRAME END===", 0),
+    ("only ===BRIEF START=== and no end marker", 0),
+], ids=["brief frame", "plain inline", "frame-mode markers", "one marker"])
+def test_only_a_framed_brief_must_match_a_file(tmp_path, sends, capsys, target, rc):
+    git = _branch_repo(tmp_path)
+    git("checkout", "-q", "main")
+    _brief_target(tmp_path, 1)
+    want = cv.ROUND_CAP_RC if rc == "refused" else 0
+    assert _dispatch(tmp_path, target) == want
+    assert len(sends) == (0 if want else 1)
+    if want:
+        assert "equals no file under" in capsys.readouterr().err
+    else:
+        assert sends[0]["brief"] is None
+
+
+def test_a_brief_reviewed_from_a_branch_needs_no_sweep(tmp_path, sends):
+    _branch_repo(tmp_path)
+    assert _dispatch(tmp_path, _brief_target(tmp_path, 1)) == 0
+    assert _dispatch(tmp_path, _brief_target(tmp_path, 1), "--paths", "a.py") == cv.ROUND_CAP_RC
+
+
+def test_the_row_records_the_brief(tmp_path, monkeypatch):
+    _git_repo(tmp_path)
+    report = tmp_path / "out" / "r.md"
+    monkeypatch.setattr(cv.subprocess, "run", _model_only_fake(report, subprocess.run))
+    key = {"paths": ["output/swarm-010126/brief.md"], "sha": "a" * 64}
+    cv.run(tmp_path, "t", [], "", report, None, False, brief=key)
+    assert gate.read_ledger(tmp_path)[-1]["brief"] == key
+    cv.run(tmp_path, "t", ["a.py"], "", report, None, False)
+    assert "brief" not in gate.read_ledger(tmp_path)[-1]
+
+
+def _sweep_row(root, **extra):
+    return {"tree": cv.reviewed_tree(root), "passed": True, **extra}
+
+
+@pytest.mark.parametrize("name,rows,ok", [
+    ("no record", lambda r: [], False),
+    ("a passing record", lambda r: [_sweep_row(r)], True),
+    ("a failed record", lambda r: [_sweep_row(r, passed=False)], False),
+    ("a pass that is not true", lambda r: [_sweep_row(r, passed="yes")], False),
+    ("a record of another tree", lambda r: [_sweep_row(r, tree="%040x" % 5)], False),
+    ("failed, then passed", lambda r: [_sweep_row(r, passed=False), _sweep_row(r)], True),
+    ("a list line, then a pass", lambda r: [[1], _sweep_row(r)], True),
+])
+def test_round_1_needs_a_passing_sweep_of_its_tree(tmp_path, sends, capsys, name, rows, ok):
+    _branch_repo(tmp_path)
+    _write_rows(cv.sweep_ledger(tmp_path), rows(tmp_path))
+    assert _dispatch(tmp_path, "t") == (0 if ok else cv.ROUND_CAP_RC)
+    assert len(sends) == int(ok)
+    assert (cv.SWEEP_COMMAND in capsys.readouterr().err) is (not ok)
+
+
+def test_a_malformed_sweep_line_is_skipped(tmp_path, sends):
+    _branch_repo(tmp_path)
+    p = cv.sweep_ledger(tmp_path)
+    p.parent.mkdir(parents=True)
+    p.write_text("{not json\n" + json.dumps(_sweep_row(tmp_path)) + "\n")
+    assert _dispatch(tmp_path, "t") == 0
+
+
+def test_round_2_needs_no_sweep_and_a_second_model_on_round_1_does(tmp_path, sends):
+    git = _branch_repo(tmp_path)
+    first = {"tree": cv.reviewed_tree(tmp_path), "branch": "feat-x",
+             "head": cv.reviewed_head(tmp_path), "paths": ["a.py"]}
+    _write_rows(gate.ledger_path(tmp_path), [first])
+    assert _dispatch(tmp_path, "t") == cv.ROUND_CAP_RC      # the same tree is still round 1
+    (tmp_path / "a.py").write_text("x = 2\n")
+    git("commit", "-qam", "fix after round 1")
+    assert _dispatch(tmp_path, "t") == 0
+
+
+def test_no_sweep_is_asked_for_on_main_or_for_print_only(tmp_path, sends):
+    git = _branch_repo(tmp_path)
+    assert _dispatch(tmp_path, "t", "--print-only") == 0
+    git("checkout", "-q", "main")
+    assert _dispatch(tmp_path, "t") == 0
+
+
+def test_the_round_count_never_reads_the_sweep_ledger(tmp_path, sends):
+    """Org ruling 2026-12-22: the sweep row lives in its own file so no reader of the review
+    ledger changes. Four swept trees are no rounds."""
+    _branch_repo(tmp_path)
+    rows = [_sweep_row(tmp_path, tree="%040x" % (i + 2), branch="feat-x") for i in range(4)]
+    _write_rows(cv.sweep_ledger(tmp_path), rows + [_sweep_row(tmp_path)])
+    assert _dispatch(tmp_path, "t") == 0
+    assert cv.sweep_ledger(tmp_path) != gate.ledger_path(tmp_path)
+    for tool in ("review_rounds.py", "land_branch.py"):
+        text = (REPO_ROOT / "tools" / tool).read_text(encoding="utf-8")
+        assert "SWEEP_LEDGER" not in text and cv.SWEEP_LEDGER not in text
+
+
+@pytest.fixture
+def sweeping(tmp_path, monkeypatch):
+    """--sweep on a small repo: pytest really runs, the landing preview is a stub script."""
+    git = _branch_repo(tmp_path)
+    tests, tools = tmp_path / "tests" / "scripts", tmp_path / "tools"
+    tests.mkdir(parents=True)
+    tools.mkdir()
+    (tools / "land_branch.py").write_text("print('{\"all_ready\": false}')\nraise SystemExit(1)\n")
+    (tools / "widget.py").write_text("X = 1\n")
+    (tests / "test_changed.py").write_text("def test_a():\n    pass\n")
+    git("add", ".")
+    git("commit", "-qm", "tools and a test")
+    return tmp_path, git
+
+
+def _sweep(root):
+    return cv.main(["--sweep", "--repo-root", str(root)])
+
+
+def test_a_passing_sweep_writes_the_row_dispatch_reads(sweeping, sends):
+    root, _git_ = sweeping
+    assert _dispatch(root, "t") == cv.ROUND_CAP_RC
+    assert _sweep(root) == 0
+    [row] = [json.loads(x) for x in cv.sweep_ledger(root).read_text().splitlines()]
+    assert row["passed"] is True and row["tree"] == cv.reviewed_tree(root)
+    assert (row["branch"], row["head"]) == ("feat-x", cv.reviewed_head(root))
+    assert row["tests"] == ["tests/scripts/test_changed.py"]
+    assert row["pytest"]["counts"]["passed"] == 1
+    assert row["preview"] == {"ran": True, "rc": 1, "result": {"all_ready": False}}
+    assert _dispatch(root, "t") == 0
+
+
+@pytest.mark.parametrize("path,text", [
+    ("tests/scripts/test_changed.py", "def test_a():\n    assert False\n"),
+    ("tests/scripts/test_changed.py", "X = 1\n"),
+    ("tests/scripts/test_changed.py", "import pytest\npytestmark = pytest.mark.skip\n"
+                                      "def test_a():\n    pass\n"),
+    ("tools/land_branch.py", "raise SystemExit('no json')\n"),
+], ids=["a failing test", "zero collected", "all skipped", "the preview did not run"])
+def test_a_sweep_that_checked_nothing_or_failed_does_not_pass(sweeping, sends, path, text):
+    root, git = sweeping
+    (root / path).write_text(text)
+    git("commit", "-qam", "break it")
+    assert _sweep(root) == 1
+    assert json.loads(cv.sweep_ledger(root).read_text())["passed"] is False
+    assert _dispatch(root, "t") == cv.ROUND_CAP_RC
+
+
+def test_a_preview_that_did_not_run_records_why(sweeping):
+    root, git = sweeping
+    (root / "tools" / "land_branch.py").write_text("raise SystemExit('no json')\n")
+    git("commit", "-qam", "break the preview")
+    assert _sweep(root) == 1
+    row = json.loads(cv.sweep_ledger(root).read_text())
+    assert row["preview"] == {"ran": False, "rc": 1, "error": "no json\n"}
+
+
+def test_a_review_that_may_go_gets_the_empty_string(tmp_path):
+    """Both refusal functions return text; a caller that prints or joins it must not get None."""
+    git = _branch_repo(tmp_path)
+    head, tree = cv.reviewed_head(tmp_path), cv.reviewed_tree(tmp_path)
+    assert "needs a passing sweep" in cv.refuse_without_sweep(tmp_path, head, tree)
+    brief = {"paths": ["output/swarm-010126/brief.md"], "sha": "a" * 64}
+    assert cv.refuse_past_round_cap(tmp_path, [], brief) == ""        # a brief needs no sweep
+    _write_rows(cv.sweep_ledger(tmp_path), [_sweep_row(tmp_path)])
+    assert cv.refuse_without_sweep(tmp_path, head, tree) == ""
+    git("checkout", "-q", "main")
+    cv.sweep_ledger(tmp_path).unlink()
+    assert cv.refuse_without_sweep(tmp_path, cv.reviewed_head(tmp_path), tree) == ""
+
+
+def test_a_tree_that_moves_during_the_sweep_is_not_passed(sweeping):
+    root, git = sweeping
+    (root / "tools" / "land_branch.py").write_text(
+        "import pathlib\npathlib.Path('a.py').write_text('moved')\nprint('{}')\n")
+    git("commit", "-qam", "a preview that edits")
+    assert _sweep(root) == 1
+    row = json.loads(cv.sweep_ledger(root).read_text())
+    assert row["tree"] is None and row["passed"] is False
+
+
+@pytest.mark.parametrize("spoil", ["dirty", "untracked", "detached"])
+def test_the_sweep_needs_a_committed_named_branch(sweeping, capsys, spoil):
+    root, git = sweeping
+    if spoil == "dirty":
+        (root / "a.py").write_text("x = 3\n")
+    if spoil == "untracked":
+        (root / "new.py").write_text("x = 3\n")
+    if spoil == "detached":
+        git("checkout", "-q", "--detach")
+    assert _sweep(root) == cv.SWEEP_RC
+    assert "nothing run" in capsys.readouterr().err
+    assert not cv.sweep_ledger(root).exists()
+
+
+SWEPT = [
+    # (file name, text, swept) in a repo whose branch changed tools/widget.py
+    ("test_lists_tracked.py", 'run(["git", "ls-files"])', True),
+    ("test_uses_helper.py", "from _repo_tools import repo_tool_files", True),
+    ("test_globs_tools.py", 'sorted(tools_dir.glob("*.py"))', True),
+    ("test_globs_skills.py", 'SKILLS.rglob("*/SKILL.md")', True),
+    ("test_globs_its_tmp.py", 'tmp_path.glob("*.py")', False),
+    ("test_globs_notes.py", 'inbox.glob("*.md")', False),
+    ("test_x_single_source.py", "open(A); open(B)", True),
+    ("test_imports_it.py", "import widget as w", True),
+    ("test_imports_from_it.py", "from tools.widget import X", True),
+    ("test_imports_it_from_tools.py", "from tools import widget", True),
+    ("test_runs_it.py", 'run(["python3", "tools/widget.py"])', True),
+    ("test_names_a_longer_module.py", "import widget_two", False),
+    ("test_says_the_word.py", "# a widget is a thing", False),
+]
+
+
+def test_the_sweep_runs_every_test_once_over_its_shards(sweeping):
+    root, _git_ = sweeping
+    d = root / "tests" / "scripts"
+    names = []
+    for i in range(7):
+        (d / f"test_s{i}.py").write_text("#" * (i * 50) + "\ndef test_a():\n    pass\n")
+        names.append(f"tests/scripts/test_s{i}.py")
+    shards = cv.sweep_shards(root, names, 3)
+    assert sorted(t for s in shards for t in s) == names
+    assert all(s == sorted(s) for s in shards)      # the suite's order, inside each process
+    sizes = [sum((root / t).stat().st_size for t in s) for s in shards]
+    assert len(shards) == 3 and max(sizes) - min(sizes) <= 300
+    assert len(cv.sweep_shards(root, names[:2], 3)) == 2
+    got = cv._sweep_pytest(root, names)
+    assert got["rc"] == 0 and got["counts"]["passed"] == 7 and got["failing"] == []
+
+
+@pytest.mark.parametrize("bad", ["test_s0.py", "test_s1.py", "test_s2.py"])
+def test_one_failing_shard_fails_the_sweep(sweeping, bad):
+    root, _git_ = sweeping
+    d = root / "tests" / "scripts"
+    names = [f"test_s{i}.py" for i in range(3)]
+    for n in names:
+        (d / n).write_text(f"def test_a():\n    assert {n != bad}\n")
+    got = cv._sweep_pytest(root, [f"tests/scripts/{n}" for n in names])
+    assert got["rc"] == 1 and got["counts"]["failed"] == 1 and got["counts"]["passed"] == 2
+    assert len(got["failing"]) == 1 and bad[:-3] in got["failing"][0]
+
+
+def test_a_sweep_past_its_time_limit_has_no_pass(sweeping, monkeypatch):
+    root, _git_ = sweeping
+    t = root / "tests" / "scripts" / "test_slow.py"
+    t.write_text("import time\ndef test_a():\n    time.sleep(60)\n")
+    monkeypatch.setattr(cv, "SWEEP_TIMEOUT", 1)
+    started, popen = [], cv.subprocess.Popen
+
+    def spy(*a, **k):
+        started.append(popen(*a, **k))
+        return started[-1]
+    monkeypatch.setattr(cv.subprocess, "Popen", spy)
+    got = cv._sweep_pytest(root, ["tests/scripts/test_slow.py"])
+    # returncode, not poll(): the sweep itself must have ended the process and reaped it.
+    ended = [p.returncode for p in started]
+    for p in started:
+        p.kill()
+        p.wait()
+    assert ended and None not in ended
+    assert got["rc"] is None and got["counts"] is None
+    assert cv.sweep_passed({"pytest": got, "preview": {"ran": True}}) is False
+
+
+@pytest.mark.parametrize("rc,counts,ran,passed", [
+    (0, {"passed": 2, "failed": 0, "errors": 0}, True, True),
+    (2, {"passed": 2, "failed": 0, "errors": 0}, True, False),
+    (None, {"passed": 2, "failed": 0, "errors": 0}, True, False),
+    (0, {"passed": 0, "failed": 0, "errors": 0}, True, False),
+    (0, {"passed": 2, "failed": 1, "errors": 0}, True, False),
+    (0, {"passed": 2, "failed": 0, "errors": 1}, True, False),
+    (0, None, True, False),
+    (0, {"passed": 2, "failed": 0, "errors": 0}, False, False),
+])
+def test_each_part_of_a_sweep_can_fail_it_alone(rc, counts, ran, passed):
+    row = {"pytest": {"rc": rc, "counts": counts}, "preview": {"ran": ran}}
+    assert cv.sweep_passed(row) is passed
+
+
+def test_a_test_run_never_writes_the_real_sweep_ledger(sweeping, monkeypatch):
+    root, _git_ = sweeping
+    monkeypatch.setattr(cv, "_real_ledger_roots", lambda: {root.resolve()})
+    monkeypatch.setattr(cv, "_sweep_pytest", lambda *a: {"rc": 0, "counts": {"passed": 1}})
+    monkeypatch.setattr(cv, "_sweep_preview", lambda *a: {"ran": True})
+    with pytest.raises(SystemExit, match="real sweep ledger"):
+        _sweep(root)
+    assert not cv.sweep_ledger(root).exists()
+
+
+IMPORTED = {     # tests/ files on main; each row below changes one of them on the branch
+    "scripts/test_base.py": "def env(): pass",
+    "scripts/test_from.py": "from test_base import env",
+    "scripts/test_plain.py": "import test_base",
+    "scripts/test_two_steps.py": "from test_from import env",
+    "scripts/test_basement.py": "def other(): pass",
+    "scripts/test_longer_name.py": "from test_basement import other",
+    "scripts/test_only_says_it.py": "# see test_base",
+    "scripts/clock.py": "def freeze(): pass",
+    "scripts/test_frozen.py": "from clock import freeze",
+    "scripts/wrap.py": "import clock",
+    "scripts/test_by_helper.py": "from wrap import clock",
+    "scripts/conftest.py": "import pytest",
+    "other/test_elsewhere.py": "def test_a(): pass",
+    "other/conftest.py": "from shared import x",
+    "scripts/shared.py": "x = 1",
+}
+
+
+@pytest.mark.parametrize("changed,selected", [
+    ("scripts/test_base.py", {"test_base.py", "test_from.py", "test_plain.py", "test_two_steps.py"}),
+    ("scripts/test_basement.py", {"test_basement.py", "test_longer_name.py"}),
+    ("scripts/clock.py", {"test_frozen.py", "test_by_helper.py"}),
+    ("scripts/shared.py", {"test_elsewhere.py"}),            # through other/conftest.py
+    ("other/conftest.py", {"test_elsewhere.py"}),
+    ("scripts/conftest.py", {Path(f).name for f in IMPORTED if f.startswith("scripts/test_")}),
+], ids=lambda v: v if isinstance(v, str) else "")
+@pytest.mark.parametrize("how", ["edited", "deleted"])
+def test_a_changed_test_module_selects_the_files_that_import_it(tmp_path, changed, selected, how):
+    """Two files that import from edited test files broke, and only the full suite saw it."""
+    git = _branch_repo(tmp_path)
+    git("checkout", "-q", "main")
+    for name, text in IMPORTED.items():
+        f = tmp_path / "tests" / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text + "\n")
+    git("add", ".")
+    git("commit", "-qm", "tests on main")
+    git("checkout", "-q", "-b", "edit")
+    f = tmp_path / "tests" / changed
+    if how == "deleted":
+        f.unlink()
+        selected = selected - {f.name}
+    else:
+        f.write_text(f.read_text() + "# edited\n")
+    git("add", ".")
+    git("commit", "-qm", "the change")
+    assert {Path(t).name for t in cv.sweep_tests(tmp_path)} == selected
+
+
+def test_a_sweep_that_cannot_compare_with_main_stops(sweeping):
+    root, git = sweeping
+    git("branch", "-q", "-D", "main")
+    with pytest.raises(SystemExit, match="cannot list the branch's changes"):
+        cv.sweep_tests(root)
+
+
+def test_a_sweep_prints_its_row_with_the_number_of_test_files(sweeping, capsys):
+    root, _git_ = sweeping
+    assert _sweep(root) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["passed"] is True and out["tests"] == 1
+
+
+def test_which_tests_a_sweep_runs(sweeping):
+    root, git = sweeping
+    git("checkout", "-q", "main")
+    d = root / "tests" / "scripts"
+    d.mkdir(parents=True, exist_ok=True)
+    for name, text, _ in SWEPT:                 # on main, so none counts as changed
+        (d / name).write_text(text + "\n")
+    git("add", ".")
+    git("commit", "-qm", "tests on main")
+    git("checkout", "-q", "feat-x")
+    git("merge", "-q", "--no-edit", "main")
+    got = {Path(t).name for t in cv.sweep_tests(root)}
+    assert got == {n for n, _, swept in SWEPT if swept} | {"test_changed.py"}
+
+
+@pytest.mark.parametrize("name", ["test_tools_announce_reach.py", "test_tools_documented.py"])
+def test_the_sweep_finds_the_tests_that_were_found_late(sweeping, name):
+    """test_tools_announce_reach.py failed only in the full suite after two rounds. The real file
+    goes in under a neutral name, on main, so only its text can select it."""
+    root, git = sweeping
+    git("checkout", "-q", "main")
+    d = root / "tests" / "scripts"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "test_neutral.py").write_text((REPO_ROOT / "tests/scripts" / name).read_text("utf-8"))
+    git("add", ".")
+    git("commit", "-qm", "a test on main")
+    git("checkout", "-q", "feat-x")
+    git("merge", "-q", "--no-edit", "main")
+    assert "tests/scripts/test_neutral.py" in cv.sweep_tests(root)
+
+
+def test_target_is_still_required_without_sweep(capsys):
+    with pytest.raises(SystemExit) as e:
+        cv.main(["--model", "codex"])
+    assert e.value.code == 2 and "--target" in capsys.readouterr().err

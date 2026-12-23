@@ -270,7 +270,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `check_status_query_verification.py` | UserPromptSubmit hook (absence-assertion reminder), built and **deliberately unwired** on precision (CLAUDE.md, Self-Improvement Loop Step 3). |
 | `chrome_runner.py` | Find headless Chrome, and run it against a deck. The mechanism, once. |
 | `coaching_metrics.py` | Longitudinal projection of interview performance, for the console. |
-| `codex_verify.py` | run a second model against work that matters, and land the result. |
+| `codex_verify.py` | run a second model against work that matters, and land the result. Round 1 of a branch needs `codex_verify.py --sweep` first: it runs the repo-wide tests, the changed modules' tests and a `land_branch.py` preview on the committed tip and records them. |
 | `commit_msg_pii_guard.py` | refuse a commit whose MESSAGE names a known real entity. |
 | `company_dim.py` | the company dimension: canonical names, aliases, and type. |
 | `company_key.py` | the one answer to "is this the same company?". |
