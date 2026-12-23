@@ -37,7 +37,7 @@ def filled_template() -> str:
     t = t.replace("| <S1> |", "| S1 |")  # Codex r2 F1: a backlog row names a real section
     # S5 (2026-11-28): the section fields an org fills with real values, not "filled".
     t = t.replace("<YYYY-MM-DD HH:MM>", "2026-01-01 00:00")
-    t = t.replace("<branches that must already be on main, or none; in-run dependencies after a ';'>", "none")
+    t = t.replace("<branches that must already be on main, or none>", "none")
     t = t.replace("<NEEDS-OWNER rows this section depends on, or none>", "none")
     t = t.replace("<product / factory / owner-only>", "factory")  # design checklist item 9
     # C1 ready-by-morning (2026-12-04): every Requirements item cites a source.
@@ -470,7 +470,7 @@ def test_cli_refuses_a_failing_brief_and_opens_nothing(run_dir, capsys, monkeypa
     opened = []
     monkeypatch.setattr(ls, "open_window", lambda cmd: opened.append(cmd))
     p = write_brief(run_dir, filled_template())
-    rc = ls.main([str(p), "--org", "proj-wrong"])
+    rc = ls.main([str(p), "--org", "proj-wrong", "--repo", str(run_dir.parents[1])])
     assert rc == 2
     assert opened == []
     assert "Organizer" in capsys.readouterr().err
@@ -587,7 +587,7 @@ def test_open_window_asks_terminal_to_run_the_command(monkeypatch):
 def test_cli_refusal_says_it_is_refusing(run_dir, capsys, monkeypatch):
     monkeypatch.setattr(ls, "open_window", lambda cmd: None)
     p = write_brief(run_dir, filled_template())
-    ls.main([str(p), "--org", "proj-wrong"])
+    ls.main([str(p), "--org", "proj-wrong", "--repo", str(run_dir.parents[1])])
     assert "refusing to launch" in capsys.readouterr().err
 
 
@@ -1143,12 +1143,6 @@ def test_requires_naming_a_branch_not_on_main_is_refused(run_dir, tmp_path):
     problems = ls.brief_check(p, org="proj-org")
     assert any("S1:" in x and "Requires" in x and "pending" in x for x in problems), problems
     assert not any("landed" in x for x in problems)
-
-
-def test_requires_with_branches_on_main_and_an_in_run_clause_passes(run_dir, tmp_path):
-    _git_repo(tmp_path)
-    p = _section_brief(run_dir, Requires="landed on main; S1's branch READY (pending)")
-    assert ls.brief_check(p, org="proj-org") == []
 
 
 def test_requires_naming_no_branch_and_not_none_is_refused(run_dir, tmp_path):
@@ -2657,3 +2651,300 @@ def test_a_fenced_sections_example_before_the_real_sections_is_not_the_sections_
     _case_1212(tmp_path)
     hits = _unowned(ls.brief_check(write_brief(_swarm_dir(tmp_path, "swarm-121326"), text), org="proj-org"))
     assert len(hits) == 1 and P0_TASK in hits[0], hits
+
+
+# ---------------------------------------------------------------- S5 part B (swarm 122226)
+# Brief faults that earlier swarms found hours after launch, refused by brief_check. Source items:
+# orchestration.md 2026-12-20 (BR-TIER, BR-DEP, BR-GUARD, staging path) and harness.md (agent cap).
+
+def _hits(p: Path, needle: str) -> list:
+    return [x for x in ls.brief_check(p, org="proj-org") if needle in x]
+
+
+# Change 2: every clause of a Requires line.
+
+@pytest.mark.parametrize("requires, bad", [
+    ("landed on main; S1's branch READY (pending)", "pending"),
+    ("none; pending", "pending"),
+    ("none; in-run: pending", "pending"),
+    ("landed; landed; pending", "pending"),
+    ("landed; the push lands first", "the push lands first"),
+])
+def test_refuses_unmet_requires_clause_after_semicolon(run_dir, tmp_path, requires, bad):
+    _git_repo(tmp_path)
+    hits = _hits(_section_brief(run_dir, Requires=requires), "S1: Requires names")
+    assert len(hits) == 1 and bad in hits[0], hits
+
+
+@pytest.mark.parametrize("requires", ["landed; landed", "none; landed", "landed; none.", "none;", "landed ; "])
+def test_requires_clauses_that_are_all_on_main_pass(run_dir, tmp_path, requires):
+    _git_repo(tmp_path)
+    assert ls.brief_check(_section_brief(run_dir, Requires=requires), org="proj-org") == []
+
+
+# Change 5: rule 5's staging path form, which check_build_log_present accepts.
+
+@pytest.mark.parametrize("field", ["Do", "Owns", "Done when"])
+@pytest.mark.parametrize("path", [
+    "output/swarm-010126/s5-staging/",                  # the swarm 122026 fault
+    "output/swarm-010126/s5-scratch/staging/x.md",
+    "output/overnight-010126/staging/",
+    "output/overnight-010126/S1-staging-hook/",
+    "output/overnight-0101/s1-staging/",
+    "output/overnight-010126/deep/s1-staging/",
+])
+def test_brief_check_refuses_a_staging_path_outside_rule_5s_form(run_dir, field, path):
+    hits = _hits(_section_brief(run_dir, **{field.replace(" ", "_"): f"stage under `{path}`, then stop"}),
+                 "staging path")
+    assert len(hits) == 1 and hits[0].startswith("S1:") and path.rstrip("/") in hits[0], hits
+
+
+@pytest.mark.parametrize("path", [
+    "output/overnight-010126/s1-staging/",
+    "output/overnight-010126/S1-staging/tools/x.md",
+    "output/overnight-010126b/s1-staging",
+    "output/swarm-010126/s1-scratch/",
+    "output/acme/staging-notes.md",                     # a file name, not a staging folder
+])
+def test_a_staging_path_in_rule_5s_form_passes(run_dir, path):
+    assert _hits(_section_brief(run_dir, Do=f"stage under {path}."), "staging path") == []
+
+
+def test_an_input_line_may_cite_an_old_staging_path(run_dir):
+    p = _section_brief(run_dir, Input="read output/swarm-122026/s5-staging/INSTALL.md")
+    assert _hits(p, "staging path") == []
+
+
+# Change 8: a reopen is compared with the rules its swarm launched with.
+
+EDITED = ("**Exa: at most $2 per session**", "**Exa: at most $3 per session**")
+
+
+def _reopen(tmp_path, first: str, now: str) -> Path:
+    """Swarm 010126, launched with `first`, reopened with `now`."""
+    _launched(tmp_path, "010126", first)
+    return write_brief(_swarm_dir(tmp_path, "swarm-010126"), now)
+
+
+def test_a_reopen_passes_after_a_template_rule_was_edited(tmp_path):
+    old = filled_template().replace(*EDITED)   # today's template no longer says this
+    assert ls.brief_check(_reopen(tmp_path, old, old), org="proj-org") == []
+
+
+def test_a_reopen_whose_rule_differs_from_its_first_launch_is_refused(tmp_path):
+    hits = _hits(_reopen(tmp_path, filled_template().replace(*EDITED), filled_template()), "rule 9 ")
+    assert len(hits) == 1 and "first launched with" in hits[0] and "template" not in hits[0]
+
+
+def test_a_reopen_with_a_missing_rule_is_still_refused(tmp_path):
+    p = _reopen(tmp_path, filled_template(), filled_template().replace("\n16. ", "\nsixteen. "))
+    assert _hits(p, "rule 16 is missing")
+
+
+def test_a_reopen_compares_with_the_first_launch_not_a_later_one(tmp_path):
+    first = filled_template().replace(*EDITED)
+    p = _reopen(tmp_path, first, first)
+    later = tmp_path / "output" / "swarm-010126" / "prompts" / "brief-later.md"
+    later.write_text(filled_template())
+    ev = tmp_path / "output" / "swarm-events.jsonl"
+    ev.write_text(ev.read_text() + ev.read_text().replace("brief-20260101T000000-abcdef12.md", later.name))
+    assert ls.brief_check(p, org="proj-org") == []
+
+
+def _drop_copy(root, ev):
+    next((root / "output" / "swarm-010126" / "prompts").glob("brief-*.md")).unlink()
+
+
+@pytest.mark.parametrize("change", [
+    _drop_copy,                                                                      # the copy is gone
+    lambda root, ev: ev.write_text(ev.read_text().replace('"010126"', '"010226"')),  # another swarm's row
+    lambda root, ev: ev.write_text(ev.read_text().replace('"source": "launch"', '"source": "backfill"')),
+    lambda root, ev: ev.write_text(re.sub(r"brief-2026\w+-abcdef12", "frame-plan-x", ev.read_text())),
+], ids=["copy gone", "another swarm", "backfill row", "frame plan"])
+def test_without_a_readable_first_launch_the_template_is_compared(tmp_path, change):
+    old = filled_template().replace(*EDITED)
+    p = _reopen(tmp_path, old, old)
+    plan = tmp_path / "output" / "swarm-010126" / "prompts" / "frame-plan-x.md"
+    plan.write_text(old)
+    change(tmp_path, tmp_path / "output" / "swarm-events.jsonl")
+    hits = _hits(p, "rule 9 ")
+    assert len(hits) == 1 and "template" in hits[0], hits
+
+
+def test_an_undated_folder_never_reads_another_swarms_launch(tmp_path):
+    old = filled_template().replace(*EDITED)
+    _launched(tmp_path, "010126", old)
+    assert _hits(write_brief(_swarm_dir(tmp_path, "notes"), old), "rule 9 ")
+
+
+# Changes 3 and 4: guard files in Owns.
+
+def _owning(run_dir, *owns) -> Path:
+    """A brief with one section per Owns value."""
+    t = filled_template()
+    block = t[t.index("### S1:"):t.index("## Org work")]
+    blocks = [re.sub(r"^- \*\*Owns:\*\*.*$", lambda _m, o=o: f"- **Owns:** {o}",
+                     block.replace("### S1:", f"### S{n}:"), flags=re.M) for n, o in enumerate(owns, 1)]
+    return write_brief(run_dir, t.replace(block, "".join(blocks)))
+
+
+@pytest.mark.parametrize("second", ["`tools/check_b.py`", "tools/check_b.py", "`.claude/settings.json`",
+                                    "`tools/check_*.py`", "`tools/shell_tokens.py`",
+                                    "`output/overnight-010126/s2-staging/tools/check_b.py`"])
+def test_brief_check_refuses_two_guard_lanes(run_dir, second):
+    hits = _hits(_owning(run_dir, "`tools/check_a.py`", second), "guard file")
+    assert len(hits) == 1 and "S1" in hits[0] and "S2" in hits[0], hits
+
+
+@pytest.mark.parametrize("owns", [
+    ("`tools/check_a.py`; `tools/check_b.py`", "`tools/b.py`"),       # one lane, two guards
+    ("`tools/check_a.py`", "`tests/scripts/test_check_b.py`"),        # a guard's test is no guard
+])
+def test_one_guard_lane_passes(run_dir, owns):
+    assert ls.brief_check(_owning(run_dir, *owns), org="proj-org") == []
+
+
+@pytest.mark.parametrize("other", ["`tools/launch_swarm.py`", "tools/launch_swarm.py",
+                                   "`./tools/launch_swarm.py`", "`tools/mutation-allow.json`"])
+def test_a_section_mixing_guard_and_other_tools_files_is_refused(run_dir, other):
+    hits = _hits(_owning(run_dir, f"`tools/check_a.py`; {other}"), "guard file")
+    assert len(hits) == 1 and hits[0].startswith("S1:") and other.strip("`./") in hits[0], hits
+
+
+def test_tests_staging_and_scratch_beside_a_guard_pass(run_dir):
+    owns = ("`tools/check_a.py`; `tests/scripts/test_check_a.py`; `output/overnight-010126/s1-staging/`; "
+            "`output/swarm-010126/s1-scratch/`")
+    assert ls.brief_check(_owning(run_dir, owns), org="proj-org") == []
+
+
+# Change 6: the child-agent cap is a number in the Limits table, and the org's tick carries it.
+
+CAP_ROW = re.compile(r"^\| Child agents per section at once \|.*\n", re.M)
+
+
+@pytest.mark.parametrize("row", ["", "| Child agents per section at once | a few |\n",
+                                 "| Child agents per section at once |  |\n",
+                                 "| Full suites at once | 2 |\n"])
+def test_brief_check_refuses_brief_without_agent_cap(run_dir, row):
+    t = filled_template()
+    assert CAP_ROW.search(t)
+    hits = _hits(write_brief(run_dir, CAP_ROW.sub(row, t)), "Child agents per section at once")
+    assert len(hits) == 1, hits
+
+
+def test_a_cap_row_outside_the_limits_table_does_not_count(run_dir):
+    t = filled_template()
+    row = CAP_ROW.search(t).group(0)
+    t = CAP_ROW.sub("", t).replace("## Org work\n", "## Org work\n\n" + row, 1)
+    assert _hits(write_brief(run_dir, t), "Child agents per section at once")
+
+
+def test_the_org_tick_carries_the_briefs_agent_cap(run_dir, monkeypatch):
+    monkeypatch.setattr(ls, "open_window", lambda cmd: None)
+    t = CAP_ROW.sub("| child agents per section at once | 7 (org ruling) | prose |\n", filled_template())
+    t = t.replace("\n## Limits\n", "\n## Limits for this run, with the tier of each\n", 1)
+    p = write_brief(run_dir, t)
+    assert ls.main([str(p), "--org", "proj-org", "--dry-run", "--repo", str(run_dir.parents[1])]) == 0
+    assert "at most 7 child agents per section at once" in _cron(run_dir)
+
+
+def test_a_tick_with_no_cap_names_none():
+    text = ls.org_cron_prompt("proj-org", "swarm-010126", "output/swarm-010126", "b.md", "2026-01-01 00:00")
+    assert "child agents" not in text
+
+
+# Change 7: a Branch line's base is the Clean base.
+
+def _based(run_dir, clean: str, branch: str) -> Path:
+    t = re.sub(r"^Clean base:.*$", f"Clean base: {clean}", filled_template(), flags=re.M)
+    t = re.sub(r"^- \*\*Branch:\*\*.*$", f"- **Branch:** {branch}", t, flags=re.M)
+    return write_brief(run_dir, t)
+
+
+@pytest.mark.parametrize("branch", ["x-1, cut from main 1234abc9", "x-1, cut from main `1234abc9`",
+                                    "x-1 (main at 1234abc9)", "x-1, main (1234abc9)",
+                                    "x-1, cut from main 29690525, then main 1234abc9"])
+def test_a_branch_base_that_is_not_the_clean_base_is_refused(run_dir, branch):
+    hits = _hits(_based(run_dir, "29690525 is main", branch), "Clean base")
+    assert len(hits) == 1 and hits[0].startswith("S1:") and "1234abc9" in hits[0], hits
+
+
+def test_a_branch_base_is_refused_when_the_clean_base_names_no_commit(run_dir):
+    assert _hits(_based(run_dir, "main", "x-1, cut from main 29690525"), "Clean base")
+
+
+@pytest.mark.parametrize("clean, branch", [
+    ("29690525 is main", "x-1, cut from main 29690525"),
+    ("29690525 is main", "x-1, cut from main 296905259d0318d5"),    # a longer form of one commit
+    ("296905259d0318d5 is main", "x-1, cut from main 29690525"),
+    ("29690525 is main; S2 is cut from 1234abc9", "x-1, cut from main 1234abc9"),
+    ("29690525 is main", "x-1, cut from main"),                     # no sha means the Clean base
+    ("29690525 is main", "x-1; the old tip was 1234abc9"),          # a sha not said to be main
+    ("29690525 is main", "none"),
+])
+def test_a_branch_base_the_clean_base_names_passes(run_dir, clean, branch):
+    assert _hits(_based(run_dir, clean, branch), "Clean base") == []
+
+
+# Change 1: each run rule names its tier, and a tool its tag names exists.
+
+def _run_rules(run_dir, rules: str, heading: str = "Swarm rules for this run") -> Path:
+    root = run_dir.parents[1]
+    (root / "tools").mkdir(exist_ok=True)
+    (root / "tools" / "real_tool.py").write_text("")
+    t = filled_template().replace("## Ranked backlog\n", f"## {heading}\n\n{rules}\n\n## Ranked backlog\n", 1)
+    return write_brief(run_dir, t)
+
+
+@pytest.mark.parametrize("rule", [
+    "- **Rule A:** do the thing.",
+    "- **Rule A:** do the thing (soon).",
+    "- **Rule A (gate: real_tool.py):** the tag is not at the end.",
+    "- **Rule A:** do the thing. (gated by hand)",
+    "- Rule A without bold.",
+    "* **Rule A:** another bullet mark.",
+    "1. **Rule A:** a numbered rule.",
+])
+def test_brief_check_refuses_rule_without_tier_tag(run_dir, rule):
+    good = "- **Rule B:** fine. (prose)"
+    hits = _hits(_run_rules(run_dir, f"{good}\n{rule}\n{good}"), "tier tag")
+    assert len(hits) == 1 and "Rule A" in hits[0], hits
+
+
+@pytest.mark.parametrize("tag, missing", [
+    ("(gate: gone_tool.py, swarm 3)", "gone_tool.py"),
+    ("(gate: tools/gone_tool.py)", "tools/gone_tool.py"),
+    ("(prose; gate: real_tool.py, gone_tool.py)", "gone_tool.py"),
+    ("(record: gone.sh)", "gone.sh"),
+])
+def test_brief_check_refuses_a_tier_tag_naming_a_missing_tool(run_dir, tag, missing):
+    hits = _hits(_run_rules(run_dir, f"- **Rule A:** x. {tag}"), "tier tag")
+    assert len(hits) == 1 and f"names {missing}, which" in hits[0], hits
+
+
+@pytest.mark.parametrize("rules", [
+    "- **A:** x. (gate: real_tool.py ordering refusal, swarm 2 S6)",
+    "- **A:** x. (gate: tools/real_tool.py)",
+    "- **A:** x. (schema)", "- **A:** x. (record: the ledger (one row per run))", "- **A:** x. (import)",
+    "- **A:** x (prose).",
+    "- **A:** a rule\n  on two lines. (prose; gate: none)",
+    "- **A:** x. (prose)\n\nA closing paragraph is not a rule.",
+    "No rules beyond the template's.",
+])
+def test_run_rules_with_a_tier_tag_pass(run_dir, rules):
+    assert ls.brief_check(_run_rules(run_dir, rules), org="proj-org") == []
+
+
+def test_the_template_without_run_rules_passes_and_other_headings_are_not_read(run_dir):
+    assert _hits(_run_rules(run_dir, "- **A:** x.", heading="Notes"), "tier tag") == []
+
+
+# Carried: 3396.F1.
+
+def test_a_target_disposed_as_any_kind_but_fixed_is_not_counted_as_fixed(tmp_path, monkeypatch):
+    import learning_ledger as ll
+    import swarm_lessons_write as sw
+    kinds = dict(enumerate(ll.DISPOSITION_KINDS, 1))
+    monkeypatch.setattr(sw, "dispositions", lambda rows: {n: {"kind": k} for n, k in kinds.items()})
+    refs = {n: f"lessons-1202/lessons.jsonl:{n}" for n in kinds}
+    assert ls.fixed_lessons(tmp_path, refs.values()) == {refs[n] for n, k in kinds.items() if k == "fixed"}

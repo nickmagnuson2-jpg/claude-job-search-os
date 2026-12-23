@@ -21,7 +21,13 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
     metrics, with the backlog before the sections;
   * one `Ends at:` line above the first heading (end_problems); main also refuses to launch once
     that time has passed (launch_end_problems);
-  * rules numbered 1 to 19 under Rules for every session;
+  * rules numbered 1 to 19 under Rules for every session, equal to the template's, or on a reopen
+    to the rules this swarm first launched with (launched_rules);
+  * a tier tag at the end of each rule under a 'Swarm rules ...' heading (tier_problems), and a
+    number in the Limits table's child-agent row (agent_cap);
+  * at most one section owning guard files, and no other tools/ file beside them (guard_problems);
+    staging paths in rule 5's form (staging_problems); a Branch line's main sha named by the
+    Clean base line (base_problems);
   * at least one `### <ID>: <title> | moves: <...>` section, each with Owns, Log file
     (a backticked path) and Done when lines; no two sections owning the same backticked path;
   * each section's Outcome, Baseline, Target, Needs owner, Governing workstream, Requires and
@@ -108,6 +114,7 @@ from vault_paths import main_checkout
 from stage_vocab import is_closed_todo_status  # closed to-do: one definition
 import design_checklist  # the 13 items: one definition, read at launch and at landing
 import swarm_events  # the one event writer; LAUNCH_SENTENCE is the prompt's first sentence
+from check_guard_edit_approval import is_guarded  # what a guard file is: one definition
 import frame_sections  # the closable table and the derivation, one definition (frame mode)
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
@@ -371,6 +378,111 @@ def template_rules(template: Path = TEMPLATE) -> dict:
     return out
 
 
+def launched_rules(brief: Path, root: Path) -> dict:
+    """The rule lines this swarm first launched with, {} when it has not launched or the copy cannot
+    be read. The first launch row names that copy, which passed the template check at the time, so a
+    later edit of the template does not refuse a running swarm's reopens (org ruling 2026-12-22)."""
+    stem = swarm_events.stem_of_brief(Path(brief).resolve())
+    if stem is None:   # read(stem=None) would return every swarm's rows
+        return {}
+    main_root = Path(main_checkout(Path(root)))
+    for row in swarm_events.read(main_root, "launch", stem):
+        rel = row.get("brief_path")
+        if row.get("source") != "launch" or not rel or Path(rel).match(FRAME_PLAN_GLOB):
+            continue
+        try:
+            return _rule_lines((main_root / rel).read_text())   # an absolute rel replaces main_root
+        except OSError:
+            return {}
+    return {}
+
+
+def _h2_starting(b: "Brief", prefix: str) -> str:
+    """The text under the first '## ' heading that starts with `prefix`, or ''."""
+    return next((_h2_block(b.text, h) for h in b.headings if h.startswith(prefix)), "")
+
+
+RUN_RULES_HEADING = "Swarm rules"
+_RUN_RULE_RE = re.compile(r"^(?:[-*+]|\d+[.)])[ \t]+(.*(?:\n(?![-*+][ \t]|\d+[.)][ \t]|[ \t]*$).*)*)", re.M)
+TIER_TAG_RE = re.compile(r"\((?:gate|schema|record|import|prose)\b[^()]*(?:\([^()]*\)[^()]*)*\)\.?\s*\Z")
+_TOOL_FILE_RE = re.compile(r"(?<![\w/.-])(?:[\w.-]+/)*[\w-]+\.(?:py|sh)\b")
+
+
+def tier_problems(b: "Brief", root: Path) -> list:
+    """Each run rule ends in a tag naming what enforces it (CLAUDE.md, "name the tier"), and a
+    script the tag names exists; a bare name is read under tools/."""
+    out = []
+    for rule in _RUN_RULE_RE.findall(_h2_starting(b, RUN_RULES_HEADING)):
+        tag = TIER_TAG_RE.search(rule)
+        if not tag:
+            out.append(f"run rule {rule[:60]!r} does not end in a tier tag: (gate: <tool>), (schema), "
+                       f"(record), (import) or (prose)")
+            continue
+        for name in _TOOL_FILE_RE.findall(tag.group(0)):
+            if not (root / (name if "/" in name else f"tools/{name}")).is_file():
+                out.append(f"run rule {rule[:60]!r}: its tier tag names {name}, which does not exist")
+    return out
+
+
+LIMITS_HEADING = "Limits"
+AGENT_CAP_ROW = "Child agents per section at once"
+_AGENT_CAP_RE = re.compile(rf"^\|\s*{AGENT_CAP_ROW}\s*\|\s*(\d+)\b", re.M | re.I)
+
+
+def agent_cap(b: "Brief") -> int | None:
+    """The number in the Limits table's child-agent row, or None."""
+    m = _AGENT_CAP_RE.search(_h2_starting(b, LIMITS_HEADING))
+    return int(m.group(1)) if m else None
+
+
+def guard_problems(sections: list) -> list:
+    """One lane at most holds guard files, since each needs the owner's approval of its diff, and
+    that lane holds no other tools/ file: a branch mixing them waits whole for the approval."""
+    out, lanes = [], []
+    for s in sections:
+        paths = [p.removeprefix("./") for p in owned_paths(s.owns)]
+        # A glob is judged by a name it matches: tools/check_*.py owns guards.
+        guards = [p for p in paths if is_guarded(re.sub(r"[*?]+", "x", p))]
+        if not guards:
+            continue
+        lanes.append(f"{s.id} ({', '.join(guards)})")
+        other = [p for p in paths if p.startswith("tools/") and p not in guards]
+        if other:
+            out.append(f"{s.id}: Owns mixes guard files ({', '.join(guards)}) with other tools/ files "
+                       f"({', '.join(other)}); give each kind its own section and branch")
+    if len(lanes) > 1:
+        out.append(f"more than one section owns a guard file: {'; '.join(lanes)}; a swarm has one guard lane")
+    return out
+
+
+_OUTPUT_PATH_RE = re.compile(r"(?<![\w.-])output/[\w./-]+")
+_STAGING_PART_RE = re.compile(r"(?:[\w-]+-)?staging(?:-[\w-]+)?")
+_STAGING_OK_RE = re.compile(r"output/overnight-\d{6}[a-z]?/[A-Za-z0-9-]+-staging(?:/|\Z)")
+
+
+def staging_problems(s: "Section") -> list:
+    """Staging folders outside rule 5's form, which check_build_log_present blocks once the section
+    is already running (swarm 122026, S5). An Input line only cites paths, so it is not read."""
+    body = re.sub(r"^- \*\*Input:\*\*.*$", "", s.body, flags=re.M)
+    paths = dict.fromkeys(p.rstrip("./") for p in _OUTPUT_PATH_RE.findall(body))
+    return [f"{s.id}: staging path {p} is not in rule 5's form output/overnight-<MMDDYY>/<section>-staging/"
+            for p in paths if any(_STAGING_PART_RE.fullmatch(x) for x in p.split("/"))
+            and not _STAGING_OK_RE.match(p)]
+
+
+_SHA = r"(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b"
+_MAIN_SHA_RE = re.compile(rf"\bmain\b[\s`(]*(?:at\b[\s`(]*)?({_SHA})")
+
+
+def base_problems(b: "Brief") -> list:
+    """A 'main <sha>' on a Branch line that the run's Clean base line does not name."""
+    m = re.search(r"^Clean base:.*$", b.text.split("\n## ", 1)[0], re.M)
+    known = re.findall(rf"\b{_SHA}", m.group(0)) if m else []
+    return [f"{s.id}: Branch is cut from main {sha}, which the Clean base line does not name"
+            for s in b.sections for sha in _MAIN_SHA_RE.findall(_field(s.body, "Branch") or "")
+            if not any(k.startswith(sha) or sha.startswith(k) for k in known)]
+
+
 def _moves_ok(moves: str) -> bool:
     values = [v.strip().lower() for v in re.split(r"[,+/]|\band\b", moves) if v.strip()]
     return bool(values) and all(v in MOVES for v in values)
@@ -544,19 +656,24 @@ def _git_env() -> dict:
 
 
 def _requires_problems(sid: str, requires: str, root: Path) -> list:
-    """Requires: 'none', or a first clause naming branches that must already be on main.
-    Clauses after a ';' are in-run dependencies (another section's branch READY) and are
-    not checked here (Fable 1665 F4)."""
-    first = requires.split(";", 1)[0]
-    if re.fullmatch(r"\s*none\.?\s*", first, re.I):
-        return []
+    """Requires: clauses split on ';', each 'none' or naming branches that must already be on main.
+    A dependency only a later part of the section needs goes on its Do line: an unchecked clause
+    here idled a section for 3 h 10 min (swarm 121326, orchestration.md 2026-12-20)."""
+    first, *rest = requires.split(";")
     known = _branches(root)
+    return [p for c in [first] + [c for c in rest if c.strip()]
+            for p in _clause_problems(sid, c, known, root)]
+
+
+def _clause_problems(sid: str, clause: str, known: set, root: Path) -> list:
+    if re.fullmatch(r"\s*none\.?\s*", clause, re.I):
+        return []
     # Trailing sentence punctuation is not part of a branch name ("a and b." checks b; Fable
     # S5 r1 F1). A misspelled name is still dropped (parked: name branches in backticks).
-    words = [w.rstrip(".,;:") for w in re.findall(r"[A-Za-z0-9][\w./-]*", first)]
+    words = [w.rstrip(".,;:") for w in re.findall(r"[A-Za-z0-9][\w./-]*", clause)]
     named = [w for w in words if w in known and w != "main"]
     if not named:
-        return [f"{sid}: Requires names no local branch and is not 'none' ({first.strip()!r}); "
+        return [f"{sid}: Requires names no local branch and is not 'none' ({clause.strip()!r}); "
                 f"name the branches that must be on main, or write none"]
     out = []
     for b in named:
@@ -848,7 +965,8 @@ def fixed_lessons(root: Path, targets) -> set:
 
 def lesson_problems(brief: Path, root: Path) -> list:
     """One problem naming every undisposed lesson of an earlier swarm, or []. A row a section
-    names on a Fixes lesson line does not count for this brief (see FIXES_LESSON_FIELD)."""
+    names on a Fixes lesson line does not count for this brief (see FIXES_LESSON_FIELD); such a line
+    may also name a row already disposed as fixed, and any other target is a problem."""
     import learning_ledger as ll
     import swarm_lessons_write as sw
     key = launch_key(brief)
@@ -1094,10 +1212,14 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     rules = _h2_block(b.text, "Rules for every session")
     numbers = {int(n) for n in re.findall(r"^(\d+)\. ", rules, re.M)}
     want = template_rules(template)
+    launched = launched_rules(path, root)
     have = _rule_lines(b.text)
     for n in range(1, RULE_COUNT + 1):
         if n not in numbers:
             problems.append(f"rule {n} is missing under '## Rules for every session'")
+        elif n in launched:
+            if have.get(n) != launched[n]:
+                problems.append(f"rule {n} differs from the rule this swarm first launched with; restore it")
         elif n in want and not want[n].match(have.get(n, "")):
             problems.append(f"rule {n} does not match the template's rule text ({template.name}); copy it verbatim")
 
@@ -1124,9 +1246,14 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
             owners.setdefault(p, []).append(s.id)
         problems += section_field_problems(s, root, slugs)
         problems += design_checklist.section_problems(s.id, s.body, s.done_when)
+        problems += staging_problems(s)
     for p, ids in owners.items():
         if len(ids) > 1:
             problems.append(f"{p} is owned by more than one section: {', '.join(ids)}")
+
+    problems += guard_problems(b.sections) + base_problems(b) + tier_problems(b, root)
+    if agent_cap(b) is None:
+        problems.append(f"no '| {AGENT_CAP_ROW} | <number> |' row under a '## {LIMITS_HEADING}' heading")
 
     head = b.text.split("\n## ", 1)[0]   # the run-level lines sit above the first heading
     problems += design_checklist.run_problems(head)
@@ -1188,7 +1315,8 @@ ORG_CRON_MINUTES = (7, 37)
 ORG_CRON_FILE = "ORG-cron-current.txt"
 
 
-def org_cron_prompt(org: str, run: str, run_rel: str, brief_rel: str, since: str) -> str:
+def org_cron_prompt(org: str, run: str, run_rel: str, brief_rel: str, since: str,
+                    cap: int | None = None) -> str:
     """The org's cron prompt: step 1 is one swarm_watch call that writes the heartbeat the standby
     reads, the generated org-watch.md, and the per-section log ages; the rest is judgment."""
     a, b = ORG_CRON_MINUTES
@@ -1213,10 +1341,12 @@ def org_cron_prompt(org: str, run: str, run_rel: str, brief_rel: str, since: str
         f"PushNotification Nick, stop heavy jobs, open no new windows.\n"
         f"(5) Update {run_rel}/org-state.md only when something changed (org-watch.md is regenerated "
         f"by step 1; never edit it).\n"
+        + ("" if cap is None else f"(6) Limit: at most {cap} child agents per section at once.\n")
     )
 
 
-def write_org_cron(prompts: Path, org: str, repo: Path, brief_abs: Path, brief_rel: str) -> str:
+def write_org_cron(prompts: Path, org: str, repo: Path, brief_abs: Path, brief_rel: str,
+                   cap: int | None = None) -> str:
     """Write prompts/ORG-cron-current.txt unless it exists: a later launch of one window must not
     reset the org's tick (its --since would move past the run's earlier headings)."""
     path = prompts / ORG_CRON_FILE
@@ -1228,7 +1358,7 @@ def write_org_cron(prompts: Path, org: str, repo: Path, brief_abs: Path, brief_r
     except ValueError:
         run_rel = str(run_dir)
     since = datetime.now().strftime("%Y-%m-%d %H:%M")
-    path.write_text(org_cron_prompt(org, run_dir.name, run_rel, brief_rel, since), encoding="utf-8")
+    path.write_text(org_cron_prompt(org, run_dir.name, run_rel, brief_rel, since, cap), encoding="utf-8")
     return f"wrote {path}"
 
 
@@ -1537,7 +1667,7 @@ def main(argv=None) -> int:
     sessions = {x: str(uuid.uuid4()) for x in wanted}
     prompts = brief_abs.parent / "prompts"
     prompts.mkdir(exist_ok=True)
-    print(write_org_cron(prompts, a.org, repo, brief_abs, brief_rel))
+    print(write_org_cron(prompts, a.org, repo, brief_abs, brief_rel, agent_cap(b)))
     # The brief as launched, once per call, named by the second AND the first section's session,
     # and created exclusively ('x'): a later launch, even in the same second, never overwrites
     # it (Codex 2585.F2, Grok 2586.F2).
