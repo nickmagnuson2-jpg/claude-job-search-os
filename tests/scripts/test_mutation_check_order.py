@@ -1,0 +1,308 @@
+"""mutation_check: review before mutation (RULING Q364 b), started_at in the run JSON, and no
+whole-file scope for a helper that changed only in docstrings or comments.
+
+mutation_check refuses to mutate itself, so its changes are measured by mutation_self.py and
+by hand mutations recorded with design_checklist.py mutation-record.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "tools" / "mutation_check.py"
+sys.path.insert(0, str(ROOT / "tools"))
+import mutation_check as mc  # noqa: E402
+
+BRANCH = "feat-order"
+LEDGER = Path("tools") / ".cross-model-ledger.jsonl"
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_run():
+    with pytest.MonkeyPatch.context() as mp:
+        for name in (mc.SWEEP_ENV, mc.IN_WORKTREE_CHILD_ENV, "CLAUDECODE"):
+            mp.delenv(name, raising=False)
+        yield
+
+
+def _git(root: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
+        cwd=root, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(root: Path, message: str) -> None:
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", message)
+
+
+SUBJECT = "def double(n):\n    if n > 100:\n        return -1\n    return n * 2\n"
+TESTS = ("import sys; sys.path.insert(0, r'{tools}')\n"
+         "from subject import double\n"
+         "def test_double(): assert double(3) == 6\n"
+         "def test_cap(): assert double(101) == -1\n"
+         "def test_edge(): assert double(100) == 200\n")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """main (= origin/main) plus one unlanded commit on BRANCH, and an empty ledger."""
+    root = tmp_path / "r"
+    (root / "tools").mkdir(parents=True)
+    (root / "tests" / "scripts").mkdir(parents=True)
+    (root / ".gitignore").write_text("tools/.cross-model-ledger.jsonl\n.mutation-cache/\n"
+                                     "__pycache__/\n.pytest_cache/\n")
+    (root / "tools" / "subject.py").write_text(SUBJECT.replace("100", "50"))
+    (root / "tests" / "scripts" / "test_subject.py").write_text(
+        TESTS.format(tools=root / "tools"))
+    _git(root, "init", "-q", "-b", "main")
+    _commit(root, "base")
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(root, "checkout", "-qb", BRANCH)
+    (root / "tools" / "subject.py").write_text(SUBJECT)
+    _commit(root, "change")
+    (root / LEDGER).write_text("")
+    return root
+
+
+def _review(root: Path, family: str = "openai", ledger_root: Path | None = None, **over) -> None:
+    row = {"recorded": "2026-12-22T00:00:00+00:00", "target": "t", "report": "r.md",
+           "paths": ["tools/subject.py"], "findings": [], "waived": False,
+           "model": {"openai": "codex", "xai": "grok"}[family], "family": family,
+           "rc": 0, "verified": True, "tree": _git(root, "rev-parse", "HEAD^{tree}"),
+           "branch": BRANCH, "head": _git(root, "rev-parse", "HEAD"), **over}
+    with open((ledger_root or root) / LEDGER, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def _run(root: Path, *flags: str) -> tuple[int, dict]:
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GIT_", "MUTATION_"))}
+    env.update(PYTHONIOENCODING="utf-8", MUTATION_REPO_ROOT=str(root),
+               MUTATION_BACKUP_DIR=str(root.parent / "backups"))
+    p = subprocess.run([sys.executable, str(TOOL), "tools/subject.py", "--json", *flags],
+                       cwd=root, env=env, capture_output=True, text=True)
+    assert p.stdout.strip(), p.stderr
+    return p.returncode, json.loads(p.stdout)
+
+
+# ---------------------------------------------------------------- the order refusal
+def test_refuses_full_run_before_review_round(repo):
+    before = (repo / "tools" / "subject.py").read_bytes()
+    rc, out = _run(repo)
+    assert rc == 1 and out["code"] == "review_round_required", out
+    assert (repo / "tools" / "subject.py").read_bytes() == before
+    assert not (repo.parent / "backups").exists()
+
+
+def test_runs_after_the_review_round_and_records_started_at(repo):
+    _review(repo)
+    t0 = datetime.now().astimezone().replace(microsecond=0)
+    rc, out = _run(repo)
+    assert rc == 0 and out["status"] == "ok", out
+    started = datetime.fromisoformat(out["started_at"])
+    assert started.tzinfo is not None
+    assert t0 <= started <= datetime.now().astimezone()
+
+
+def _refusal(root: Path, monkeypatch, **over):
+    monkeypatch.setattr(mc, "REPO_ROOT", root)
+    args = SimpleNamespace(**{"target": "tools/subject.py", "tests": None, "list": False,
+                              "isolation_only": False, "changed_lines_only": False,
+                              "whole_file": False, **over})
+    return mc.review_order_refusal(args, root)
+
+
+def _amend_after_review(root):
+    _review(root)
+    (root / "tools" / "subject.py").write_text(SUBJECT + "\n\nX = 1\n")
+    _commit(root, "unreviewed")
+
+
+def _dirty_target(root):
+    _review(root)
+    (root / "tools" / "subject.py").write_text(SUBJECT + "\n\nX = 1\n")
+
+
+def _dirty_test(root):
+    _review(root)
+    t = root / "tests" / "scripts" / "test_subject.py"
+    t.write_text(t.read_text() + "\n")
+
+
+def _dirty_elsewhere(root):
+    _review(root)
+    (root / "notes.txt").write_text("x\n")
+
+
+def _tier2(root, *families):
+    """A framework doc in the diff raises the push gate's requirement to two families."""
+    (root / "framework").mkdir()
+    (root / "framework" / "x.md").write_text("x\n")
+    _commit(root, "doc")
+    for fam in families:
+        _review(root, fam)
+
+
+def _landed(root):
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+def _no_remote_ref(root):
+    _git(root, "update-ref", "-d", "refs/remotes/origin/main")
+
+
+def _no_main_at_all(root):
+    _no_remote_ref(root)
+    _git(root, "branch", "-D", "main")
+
+
+ORDER = [
+    # (name, setup, refused)
+    ("no row", lambda r: None, True),
+    ("reviewed tip", _review, False),
+    ("a commit after the review", _amend_after_review, True),
+    ("a failed review run", lambda r: _review(r, verified=False), True),
+    ("a waiver", lambda r: _review(r, waived=True), True),
+    ("a row with no tree", lambda r: _review(r, tree=None), True),
+    ("uncommitted target", _dirty_target, True),
+    ("uncommitted mapped test", _dirty_test, True),
+    ("uncommitted unrelated file", _dirty_elsewhere, False),
+    ("two families needed, one done", lambda r: _tier2(r, "openai"), True),
+    ("two families needed, both done", lambda r: _tier2(r, "openai", "xai"), False),
+    ("two families needed, one twice", lambda r: _tier2(r, "openai", "openai"), True),
+    ("landed work", _landed, False),
+    ("no ledger in this checkout", lambda r: (r / LEDGER).unlink(), False),
+    ("no origin/main, local main used", _no_remote_ref, True),
+    ("no main ref to compare with", _no_main_at_all, True),
+]
+
+
+@pytest.mark.parametrize("name,setup,refused", ORDER, ids=[c[0] for c in ORDER])
+def test_order_table(repo, monkeypatch, name, setup, refused):
+    setup(repo)
+    got = _refusal(repo, monkeypatch)
+    assert (got is not None) == refused, got
+    if refused:
+        assert got["code"] == "review_round_required" and got["message"]
+
+
+EXEMPT = [("--list", {"list": True}), ("--isolation-only", {"isolation_only": True}),
+          ("--changed-lines-only", {"changed_lines_only": True})]
+
+
+@pytest.mark.parametrize("name,flags", EXEMPT, ids=[c[0] for c in EXEMPT])
+def test_runs_that_are_not_full_runs_are_not_refused(repo, monkeypatch, name, flags):
+    assert _refusal(repo, monkeypatch) is not None
+    assert _refusal(repo, monkeypatch, **flags) is None
+
+
+def test_whole_file_is_refused_and_the_sweep_is_not(repo, monkeypatch):
+    assert _refusal(repo, monkeypatch, whole_file=True) is not None
+    monkeypatch.setenv(mc.SWEEP_ENV, "1")
+    assert _refusal(repo, monkeypatch) is None
+
+
+def test_a_linked_worktree_reads_the_main_checkouts_ledger(repo, tmp_path, monkeypatch):
+    wt = tmp_path / "wt"
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "worktree", "add", "-q", str(wt), BRANCH)
+    assert _refusal(wt, monkeypatch) is not None
+    _review(wt, ledger_root=repo)
+    assert _refusal(wt, monkeypatch) is None
+
+
+def test_the_order_is_checked_before_the_worktree_dispatch(repo, monkeypatch, capsys):
+    monkeypatch.setattr(mc, "REPO_ROOT", repo)
+    monkeypatch.setattr(mc, "run_in_worktree", lambda *a, **k: pytest.fail("dispatched"))
+    monkeypatch.setattr(sys, "argv", ["mutation_check.py", "tools/subject.py", "--in-worktree"])
+    assert mc.main() == 1
+    assert json.loads(capsys.readouterr().out)["code"] == "review_round_required"
+
+
+def test_the_worktree_child_is_not_asked_again(repo, monkeypatch):
+    monkeypatch.setenv(mc.IN_WORKTREE_CHILD_ENV, str(repo))
+    assert _refusal(repo, monkeypatch) is None
+
+
+@pytest.mark.parametrize("module", ["cross_model_gate", "review_rounds"])
+def test_a_checkout_without_the_gate_is_not_refused(repo, monkeypatch, module):
+    monkeypatch.setitem(sys.modules, module, None)      # import raises ModuleNotFoundError
+    assert _refusal(repo, monkeypatch) is None
+
+
+def test_a_gate_that_cannot_load_its_own_imports_is_an_error(repo, monkeypatch):
+    monkeypatch.delitem(sys.modules, "review_rounds", raising=False)
+    monkeypatch.setitem(sys.modules, "decision_write", None)
+    with pytest.raises(ModuleNotFoundError):
+        _refusal(repo, monkeypatch)
+
+
+# ---------------------------------------------------------------- text-only helper changes
+HELPER = '"""Module doc."""\n# a comment\nLIMIT = 3\n\n\n' \
+         'def f(x):\n    """Doc of f."""\n    return x + LIMIT\n\n\n' \
+         'class C:\n    """Doc of C."""\n\n    async def g(self):\n        """Doc of g."""\n'
+
+HELPERS = [
+    # (name, new helper source or None for deleted, extra test line, widens)
+    ("module docstring", HELPER.replace("Module doc.", "New."), "", False),
+    ("function docstring", HELPER.replace("Doc of f.", "New."), "", False),
+    ("class docstring", HELPER.replace("Doc of C.", "New."), "", False),
+    ("async docstring", HELPER.replace("Doc of g.", "New."), "", False),
+    ("comment", HELPER.replace("# a comment", "# another\n# and more"), "", False),
+    ("docstring removed", HELPER.replace('    """Doc of f."""\n', ""), "", False),
+    ("blank lines", HELPER.replace("LIMIT = 3\n", "LIMIT = 3\n\n"), "", False),
+    ("constant", HELPER.replace("LIMIT = 3", "LIMIT = 4"), "", True),
+    ("function body", HELPER.replace("x + LIMIT", "x - LIMIT"), "", True),
+    ("docstring and code", HELPER.replace("Doc of f.", "New.").replace("= 3", "= 4"), "", True),
+    ("a string that is not a docstring", HELPER + '\n\nNAME = "a"\n', "", True),
+    ("does not parse", HELPER + "\ndef (\n", "", True),
+    ("deleted", None, "", True),
+    ("a test reads __doc__", HELPER.replace("Doc of f.", "New."),
+     "def test_doc(): assert helper_mod.f.__doc__\n", True),
+    ("a test reads getdoc", HELPER.replace("Doc of f.", "New."),
+     "def test_doc(): import inspect; assert inspect.getdoc(helper_mod.f)\n", True),
+    ("a test reads getsource", HELPER.replace("# a comment", "# b"),
+     "def test_src(): import inspect; assert inspect.getsource(helper_mod)\n", True),
+]
+
+
+@pytest.mark.parametrize("name,new,extra,widens", HELPERS, ids=[c[0] for c in HELPERS])
+def test_helper_change_table(repo, name, new, extra, widens):
+    helper = repo / "tools" / "helper_mod.py"
+    helper.write_text(HELPER)
+    t = repo / "tests" / "scripts" / "test_subject.py"
+    t.write_text(t.read_text() + "import helper_mod\n" + extra)
+    _commit(repo, "helper")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    helper.unlink() if new is None else helper.write_text(new)
+    args = SimpleNamespace(whole_file=False, base=None, changed_lines_only=False)
+    s = mc.resolve_scope(args, repo / "tools" / "subject.py", repo, [t])
+    if widens:
+        assert s["mode"] == "whole_file" and "imported helper changed" in s["reason"], s
+    else:
+        assert s["mode"] == "diff", s
+        assert s["helpers_text_only"] == ["tools/helper_mod.py"], s
+
+
+def test_the_run_json_lists_a_text_only_helper(repo):
+    helper = repo / "tools" / "helper_mod.py"
+    helper.write_text(HELPER)
+    t = repo / "tests" / "scripts" / "test_subject.py"
+    t.write_text(t.read_text() + "import helper_mod\n")
+    _commit(repo, "helper")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    helper.write_text(HELPER.replace("Doc of f.", "New."))
+    _commit(repo, "doc")
+    rc, out = _run(repo, "--list")
+    assert rc == 0 and out["scope"]["mode"] == "diff", out
+    assert out["scope"]["helpers_text_only"] == ["tools/helper_mod.py"]

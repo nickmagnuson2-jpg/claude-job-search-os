@@ -46,7 +46,8 @@ EXIT CODES
     0  every mutant killed (or allowlisted with a reason)
     2  at least one mutant SURVIVED or TIMED OUT, or an isolation run failed, or a test
        file never ran alone (isolation timed out or was refused: isolation_unmeasured)
-    1  usage / setup error (no tests mapped, unparseable target, ...), or the target
+    1  usage / setup error (no tests mapped, unparseable target, ...), a full run before
+       the review round on HEAD's tree is complete (review_round_required), or the target
        could not be put back: `code` is target_diverged (another process edited it
        during the run, and it was left as found) or target_not_restored
 
@@ -75,6 +76,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 # MUTATION_REPO_ROOT overrides for tests, mirroring the PII_REPO_ROOT /
@@ -1163,6 +1165,24 @@ _PYTEST_CONFIG_FILES = frozenset({"pyproject.toml", "setup.cfg", "tox.ini"})
 _PYTEST_CONFIG_PREFIXES = ("pytest.", ".pytest.")
 
 
+# A mapped test that reads docstrings or source can see a text-only change to a helper.
+_READS_TEXT_RE = re.compile(r"__doc__|\bgetdoc\b|\bgetsource")
+
+
+def _code_only(text: str) -> str | None:
+    """`text` as an AST dump without docstrings, comments or positions, so two sources with
+    the same dump run the same code. None when it does not parse."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and ast.get_docstring(node, clean=False) is not None:
+            node.body = node.body[1:]
+    return ast.dump(tree, include_attributes=False)
+
+
 def changed_test_inputs(base: str, root: Path, test_files: list,
                         stem: str = "") -> dict | None:
     """Test-side inputs of this target that differ between `base` and the working tree.
@@ -1181,6 +1201,10 @@ def changed_test_inputs(base: str, root: Path, test_files: list,
       test_names  {path: names or None}: for an edited file whose only change is inside
              test functions, the tests that are new or edited; None means every test in
              the file (a new file, or a change to its imports, fixtures or helpers).
+      text_only  [path] imported helpers that changed only in docstrings or comments
+             (_code_only). They do not widen the run (2026-12-22: a docstring edit to
+             launch_swarm.py widened a swarm_retro.py run to 27 test files, and its
+             baseline timed out), unless a mapped test reads docstrings or source.
     """
     status = _git(["diff", "--name-status", "--no-renames", "--no-ext-diff", base, "--"], root)
     untracked = _git(["ls-files", "--others", "--exclude-standard"], root)
@@ -1234,6 +1258,7 @@ def changed_test_inputs(base: str, root: Path, test_files: list,
     # rare diffs, never a verdict.
     whole: list[tuple[str, str]] = []
     tests: list[str] = []
+    text_only: list[str] = []
     test_names: dict[str, set[str] | None] = {}
     for p, st in sorted(changed.items()):
         name = Path(p).name
@@ -1284,6 +1309,12 @@ def changed_test_inputs(base: str, root: Path, test_files: list,
             whole.append((p, "pytest configuration changed" + gone_note))
         elif p.endswith(".py") and not name.startswith("test_") and (
                 Path(p).stem in imported or p in reached):
+            if st != "D" and not any(_READS_TEXT_RE.search(x) for x in texts):
+                old = _code_only(at_base(p) or "")
+                if old is not None and old == _code_only(
+                        (root / p).read_text(encoding="utf-8", errors="ignore")):
+                    text_only.append(p)
+                    continue
             whole.append((p, "imported helper changed" + gone_note))
         elif not name.startswith("test_") and any(name in text or p in text for text in texts):
             # Fixture data a mapped test names (job-search-ee, 2026-11-04): a weakened
@@ -1315,7 +1346,8 @@ def changed_test_inputs(base: str, root: Path, test_files: list,
                               if lost else "unmapped test file: module-level code changed"))
         elif in_tests and st == "D":
             whole.append((p, "file deleted under tests/"))
-    return {"whole": whole, "tests": tests, "test_names": test_names}
+    return {"whole": whole, "tests": tests, "test_names": test_names,
+            "text_only": text_only}
 
 
 def resolve_test_lines(line_map: dict, changed_tests: list[str], root: Path,
@@ -1409,6 +1441,8 @@ def resolve_scope(args, target: Path, root: Path, test_files: list | None = None
                           + "; ".join(listed[:5]) + ("; ..." if len(listed) > 5 else "")}
     out = {"mode": "diff", "base": base, "reason": "diff against the base",
            "changed": d["changed"], "deleted_at": d["deleted_at"]}
+    if t["text_only"]:
+        out["helpers_text_only"] = t["text_only"]
     if t["tests"]:
         out.update(pending_tests=t["tests"], tests_changed=t["tests"],
                    pending_test_names=t["test_names"],
@@ -2524,6 +2558,80 @@ def live_wired_refusal(target: Path, args) -> dict | None:
             "message": LIVE_WIRED_MESSAGE.format(name=target.name)}
 
 
+def review_order_refusal(args, root: Path) -> dict | None:
+    """Refuse a full run on a tree whose review round is not complete (RULING Q364 b,
+    2026-12-21: review first, then one mutation run on the stable tip).
+
+    Complete: HEAD's tree is one of review_rounds' reviewed trees for this work, and its
+    verified rows come from the model families the push gate requires for the changed paths.
+    A run rewrites its target in place, so one started while the second model still reads
+    could show that model a mutant. The target and its tests must match HEAD, or the run
+    would measure code nobody reviewed.
+
+    Not refused: --list and --isolation-only (no mutant), --changed-lines-only (the scope for
+    a check during a build), the overnight sweep, the child of an --in-worktree run (its
+    parent was asked), work already on main, and a checkout with no review ledger or no
+    review gate (a public clone, a copied tool). Fails closed when git cannot say what is on main."""
+    if args.list or args.isolation_only or args.changed_lines_only \
+            or os.environ.get(SWEEP_ENV) or _is_worktree_child():
+        return None
+    # Imported here for the same reason as swarm_events in main().
+    try:
+        import cross_model_gate as gate
+        import review_rounds
+    except ModuleNotFoundError as e:
+        if e.name not in ("cross_model_gate", "review_rounds"):
+            raise
+        return None         # a copy of this tool in a checkout without the review gate
+    try:
+        main_root = gate.main_checkout_of(root)
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        main_root = None
+    ledgers = [gate.ledger_path(r) for r in (root, main_root) if r is not None]
+    if not any(p.is_file() for p in ledgers):
+        return None
+
+    def ask(*cmd: str) -> str | None:
+        r = _git(list(cmd), root)
+        return r.stdout.strip() if r is not None and r.returncode == 0 else None
+
+    def refuse(why: str) -> dict:
+        return {"code": "review_round_required",
+                "message": f"{why}. RULING Q364 b: review the committed tip first, then run "
+                           "mutation once on it. To check your own lines during a build, "
+                           "pass --changed-lines-only."}
+
+    main_ref = next((r for r in ("origin/main", "main")
+                     if ask("rev-parse", "--verify", "--quiet", r)), None)
+    if main_ref is None:
+        return refuse("neither origin/main nor main resolves, so unreviewed work cannot be "
+                      "told from landed work")
+    unlanded = ask("rev-list", "--count", f"{main_ref}..HEAD")
+    if unlanded == "0":
+        return None
+    head, tree = ask("rev-parse", "HEAD"), ask("rev-parse", "HEAD^{tree}")
+    branch = ask("symbolic-ref", "--quiet", "--short", "HEAD")
+    if tree is None or tree not in review_rounds.review_rounds(ledgers, root, branch, head,
+                                                               main_ref):
+        return refuse(f"no review round covers the tree of HEAD ({(head or '?')[:8]})")
+    numstat = ask("diff", "--numstat", "--no-renames", f"{main_ref}...HEAD") or ""
+    changes = [(path, int(a) if a.isdigit() else 0, int(d) if d.isdigit() else 0)
+               for a, d, path in (ln.split("\t", 2) for ln in numstat.splitlines())]
+    need = max(1, gate.qualifies(changes).need_models)
+    families = {gate.row_model(r) for r in gate.read_gate_ledger(root)[0]
+                if r.get("tree") == tree and not r.get("waived") and gate.row_is_usable(r)}
+    if not gate.families_cover(families, need, [], "", []):
+        return refuse(f"the review round on HEAD ({head[:8]}) is not complete: verified "
+                      f"reviews from {sorted(families) or 'no family'}, {need} needed")
+    try:
+        dirty = uncommitted_inputs(root, only=run_inputs(args))
+    except ValueError:
+        dirty = []          # a path outside the repo: main() refuses it by its own code
+    if dirty:
+        return refuse("uncommitted changes that no review saw: " + ", ".join(dirty))
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2623,6 +2731,10 @@ def main() -> int:
         print(json.dumps({"status": "error", "code": "changed_lines_only_under_sweep",
                           "message": "the overnight sweep measures the corpus; "
                                      "--changed-lines-only needs an explicit --base there"}))
+        return 1
+    refusal = review_order_refusal(args, REPO_ROOT)
+    if refusal:
+        print(json.dumps({"status": "error", **refusal}))
         return 1
     # Honored from anywhere, a linked worktree included (FT:26, 2026-11-16). It used to be
     # skipped there, so the run mutated the caller's worktree in place and froze it (one
@@ -2788,6 +2900,8 @@ def main() -> int:
     if scope["mode"] in ("diff", "changed_lines_only"):
         scope_out["changed_lines"] = sorted(scope["changed"])
         scope_out["deleted_after_lines"] = sorted(scope["deleted_at"])
+    if scope.get("helpers_text_only"):
+        scope_out["helpers_text_only"] = scope["helpers_text_only"]
     if scope["mode"] == "changed_lines_only":
         scope_out["widen_skipped"] = scope["widen_skipped"]
     if scope["mode"] == "whole_file" and scope["reason"] != "--whole-file" \
@@ -2804,6 +2918,7 @@ def main() -> int:
 
     # Taken before the baseline: what the run measured, not what the tree holds after it.
     run_commit, blobs = run_identity(target, original, test_files)
+    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
 
     # Baseline: the suite must be green BEFORE mutating, or every result is meaningless.
     baseline_details: dict = {}
@@ -3149,6 +3264,7 @@ def main() -> int:
         # The commit and the blob of every file measured (run_identity), so a record is
         # tied to a tree without a typed commit.
         "run_commit": run_commit,
+        "started_at": started_at,       # before the baseline; ISO time with its UTC offset
         "blobs": blobs,
         "tests": [str(t) for t in test_files],
         "killed": killed,
