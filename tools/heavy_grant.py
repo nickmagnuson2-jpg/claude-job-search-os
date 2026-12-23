@@ -3,7 +3,10 @@
 one worktree, written before the job starts and read by the staged hook check_heavy_grant.py.
 
     grant --kind suite|mutation --worktree PATH --mem-free PCT --load1 N --by ORG
-          [--minutes M] [--note TEXT]            append a grant (the ONLY writer)
+          [--minutes M] [--note TEXT]            append a grant (the ONLY writer); refused
+                                                 when MAX_CONCURRENT other worktrees hold one
+    release --kind suite|mutation --worktree PATH --by ORG
+                                                 end that worktree's grant: its run is over
     check --kind suite|mutation --worktree PATH  exit 0 when a fresh grant covers it
     list                                         the grants still in force, as JSON
     gate on --hours H --by ORG | gate off --by ORG | gate status
@@ -29,9 +32,17 @@ FORMAT: one JSON object per line in <main checkout>/output/heavy-grants/grants.j
      "mem_free_pct": PCT, "load1": N, "by": "<org name>", "note": "..."}
 
 The readings are required: the heavy-jobs rule grants only after the organizer reads memory
-and load, and the row is the record that it did. FRESH means now < expires_at. A grant is
-not consumed when a run starts: a run that fails in its first minute can be restarted under
-the same grant, and the window (default 20 minutes, at most 120) bounds that.
+and load, and the row is the record that it did. FRESH means now < expires_at and no later
+release row. A grant is not consumed when a run starts: a run that fails in its first minute
+can be restarted under the same grant, and the window (default 20 minutes, at most 120)
+bounds that. A release row is
+
+    {"kind": ..., "worktree": ..., "released_at": ISO-8601, "by": "<org name>"}
+
+THE CAP (swarm 122226 S8): at most MAX_CONCURRENT worktrees hold a grant of one kind at once;
+grant() refuses the next with cap_reached. A second grant for a worktree that already holds
+one is the same slot. LIMITS: only grants are counted, so a run started with no grant (the
+gate is off) or still going after its grant expired is not; grant minutes must cover the run.
 
 The main checkout comes from vault_paths.main_checkout (the repo's one definition), so a grant
 written from any worktree lands in the one file the hook reads.
@@ -58,6 +69,7 @@ GATE = Path("output") / "heavy-grants" / "gate.json"
 MAX_GATE_HOURS = 16
 DEFAULT_MINUTES = 20
 MAX_MINUTES = 120
+MAX_CONCURRENT = 2      # runs of ONE kind at once on this machine; defined here only
 
 
 class GrantError(Exception):
@@ -121,24 +133,38 @@ def _parse_ts(value) -> datetime | None:
     return ts if ts.tzinfo else None
 
 
+def in_force(path, kind: str, now: datetime | None = None) -> list[dict]:
+    """The grants of `kind` in force in the repository holding `path`, in file order: started,
+    not expired, and with no release row for the same worktree after them in the file."""
+    now = now or _now()
+    live: list[dict] = []
+    for row in read_grants(path):
+        if row.get("kind") != kind:
+            continue
+        start, end = _parse_ts(row.get("granted_at")), _parse_ts(row.get("expires_at"))
+        if "released_at" in row:
+            live = [r for r in live if r.get("worktree") != row.get("worktree")]
+        elif start is not None and end is not None and start <= now < end:
+            live.append(row)
+    return live
+
+
 def fresh_grant(kind: str, worktree, now: datetime | None = None,
                 any_worktree: bool = False) -> dict | None:
     """The newest grant still in force for `kind` in the checkout holding `worktree`, else
     None. This is the hook's whole reading of the file. any_worktree: a grant of the kind
     for ANY worktree of this repository counts, for a job whose directory the hook cannot
     resolve (`cd $(...)`; Fable r2 F6)."""
-    now = now or _now()
     top = str(toplevel(worktree))
-    best = None
-    for row in read_grants(worktree):
-        if row.get("kind") != kind or (not any_worktree and row.get("worktree") != top):
-            continue
-        start, end = _parse_ts(row.get("granted_at")), _parse_ts(row.get("expires_at"))
-        if start is None or end is None or not (start <= now < end):
-            continue
-        if best is None or end > _parse_ts(best["expires_at"]):
-            best = row
-    return best
+    rows = [r for r in in_force(worktree, kind, now)
+            if any_worktree or r.get("worktree") == top]
+    return max(rows, key=lambda r: _parse_ts(r["expires_at"]), default=None)
+
+
+def _append(f: Path, row: dict) -> None:
+    """One row at the end of the grants file. The caller holds the file's lock."""
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def grant(kind: str, worktree, *, mem_free_pct: int, load1: float, by: str,
@@ -155,17 +181,45 @@ def grant(kind: str, worktree, *, mem_free_pct: int, load1: float, by: str,
         raise GrantError("no_grantor", "--by names the organizer giving the grant")
     if not Path(worktree).expanduser().is_dir():
         raise GrantError("no_worktree", f"{worktree} is not a directory")
-    now = now or _now()
-    row = {"kind": kind, "worktree": str(toplevel(worktree)),
-           "granted_at": now.isoformat(timespec="seconds"),
-           "expires_at": (now + timedelta(minutes=minutes)).isoformat(timespec="seconds"),
-           "minutes": minutes, "mem_free_pct": mem_free_pct, "load1": load1,
-           "by": by.strip(), "note": note}
     f = grants_file(worktree)
     f.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(f):                  # the clock, the count and the append are one step
+        now = now or _now()             # read before the wait, it would miss a newer grant
+        row = {"kind": kind, "worktree": str(toplevel(worktree)),
+               "granted_at": now.isoformat(timespec="seconds"),
+               "expires_at": (now + timedelta(minutes=minutes)).isoformat(timespec="seconds"),
+               "minutes": minutes, "mem_free_pct": mem_free_pct, "load1": load1,
+               "by": by.strip(), "note": note}
+        holders = {r.get("worktree"): r for r in in_force(worktree, kind, now)
+                   if r.get("worktree") != row["worktree"]}
+        if len(holders) >= MAX_CONCURRENT:
+            held = "; ".join(f"{w} until {r['expires_at']} (granted by {r.get('by')})"
+                             for w, r in holders.items())
+            raise GrantError("cap_reached", f"the limit is {MAX_CONCURRENT} at once for {kind}, "
+                             f"held by {held}. Wait for one to end, or "
+                             "release one whose run is over (heavy_grant.py release)")
+        _append(f, row)
+    return row
+
+
+def release(kind: str, worktree, *, by: str, repo=None, now: datetime | None = None) -> dict:
+    """End every grant of `kind` that `worktree` holds. Refused when it holds none, so another
+    worktree's grant is never touched. `repo` is any path in the repository, for a worktree
+    that has been removed (default: `worktree`)."""
+    if kind not in KINDS:
+        raise GrantError("bad_kind", f"--kind must be one of {', '.join(KINDS)}")
+    if not by.strip():
+        raise GrantError("no_grantor", "--by names the organizer releasing the grant")
+    repo = worktree if repo is None else repo
+    f = grants_file(repo)
     with file_lock(f):
-        with f.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        now = now or _now()             # as in grant()
+        row = {"kind": kind, "worktree": str(toplevel(worktree)),
+               "released_at": now.isoformat(timespec="seconds"), "by": by.strip()}
+        if not any(r.get("worktree") == row["worktree"] for r in in_force(repo, kind, now)):
+            raise GrantError("no_grant", f"{row['worktree']} holds no {kind} grant in force; "
+                                         "nothing released")
+        _append(f, row)
     return row
 
 
@@ -242,6 +296,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--by", required=True)
     g.add_argument("--minutes", type=int, default=DEFAULT_MINUTES)
     g.add_argument("--note", default="")
+    r = sub.add_parser("release", help="end a worktree's grant once its run is over")
+    r.add_argument("--kind", required=True, choices=KINDS)
+    r.add_argument("--worktree", required=True)
+    r.add_argument("--by", required=True)
     c = sub.add_parser("check")
     c.add_argument("--kind", required=True, choices=KINDS)
     c.add_argument("--worktree", default=".")
@@ -260,6 +318,9 @@ def main(argv: list[str] | None = None) -> int:
             row = grant(a.kind, a.worktree, mem_free_pct=a.mem_free, load1=a.load1, by=a.by,
                         minutes=a.minutes, note=a.note)
             return _out({"status": "ok", "grant": row}, 0)
+        if a.cmd == "release":
+            return _out({"status": "ok", "released": release(a.kind, a.worktree, by=a.by,
+                                                             repo=".")}, 0)
         if a.cmd == "gate":
             if a.gate_cmd == "on":
                 now = _now()
@@ -272,9 +333,7 @@ def main(argv: list[str] | None = None) -> int:
             row = fresh_grant(a.kind, a.worktree)
             return _out({"status": "ok", "granted": row is not None, "grant": row},
                         0 if row else 1)
-        now = _now()
-        live = [r for r in read_grants(".")
-                if (_parse_ts(r.get("expires_at")) or now) > now]
+        live = [r for k in KINDS for r in in_force(".", k)]
         return _out({"status": "ok", "in_force": live, "file": str(grants_file("."))}, 0)
     except GrantError as e:
         return _out({"status": "error", "code": e.code, "message": str(e)}, 2)
