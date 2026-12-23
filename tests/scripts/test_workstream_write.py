@@ -1271,6 +1271,7 @@ def test_done_reports_a_corrupt_queue_by_its_own_code(ww, closable, capsys):
     closable["queue"].write_text("not json\n", encoding="utf-8")
     code, out = _done(ww, capsys, closable["file"], FIRST, "--ruling", "Q7")
     assert (code, out["code"]) == (1, "corrupt_queue")
+    assert out["message"].endswith("; run `check`"), out   # decision_write's own text, alone
 
 
 def test_done_refuses_an_unknown_item_and_one_already_closed(ww, closable, capsys):
@@ -1350,6 +1351,11 @@ def test_an_item_added_again_after_its_close_is_open(ww):
     close = {"date": "2026-11-21", "closes": ww.item_id(SECOND), "by": "RULING Q7"}
     assert ww.open_items([FIRST, SECOND, close, SECOND]) == [FIRST, SECOND]
     assert ww.open_items([FIRST, SECOND, close, SECOND, close]) == [FIRST]
+
+
+def test_an_entry_that_is_not_an_object_is_never_an_open_item(ww):
+    # _read_next refuses such a block; walk_next must not offer the entry as an item to close.
+    assert ww.walk_next(["text", 7, None, [FIRST], FIRST]) == ([FIRST], {})
 
 
 def test_stale_next_reads_the_newest_item_never_a_closing_entry(ww, closable, capsys):
