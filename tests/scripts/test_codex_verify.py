@@ -3054,6 +3054,12 @@ def test_a_4th_round_of_one_brief_path_is_refused_from_the_main_checkout(tmp_pat
     assert _dispatch(tmp_path, _brief_target(tmp_path, 9, "swarm-010226/brief.md")) == 0
 
 
+def test_an_overnight_runs_brief_is_found(tmp_path, sends):
+    _branch_repo(tmp_path)("checkout", "-q", "main")
+    assert _dispatch(tmp_path, _brief_target(tmp_path, 1, "overnight-010126/brief.md")) == 0
+    assert sends[-1]["brief"]["paths"] == ["output/overnight-010126/brief.md"]
+
+
 @pytest.mark.parametrize("target,rc", [
     ("===BRIEF START===text no file holds===BRIEF END===", "refused"),
     ("text no file holds, with no frame", 0),
@@ -3274,9 +3280,60 @@ def test_a_sweep_past_its_time_limit_has_no_pass(sweeping, monkeypatch):
     t = root / "tests" / "scripts" / "test_slow.py"
     t.write_text("import time\ndef test_a():\n    time.sleep(60)\n")
     monkeypatch.setattr(cv, "SWEEP_TIMEOUT", 1)
+    started, popen = [], cv.subprocess.Popen
+
+    def spy(*a, **k):
+        started.append(popen(*a, **k))
+        return started[-1]
+    monkeypatch.setattr(cv.subprocess, "Popen", spy)
     got = cv._sweep_pytest(root, ["tests/scripts/test_slow.py"])
+    # returncode, not poll(): the sweep itself must have ended the process and reaped it.
+    ended = [p.returncode for p in started]
+    for p in started:
+        p.kill()
+        p.wait()
+    assert ended and None not in ended
     assert got["rc"] is None and got["counts"] is None
     assert cv.sweep_passed({"pytest": got, "preview": {"ran": True}}) is False
+
+
+@pytest.mark.parametrize("rc,counts,ran,passed", [
+    (0, {"passed": 2, "failed": 0, "errors": 0}, True, True),
+    (2, {"passed": 2, "failed": 0, "errors": 0}, True, False),
+    (None, {"passed": 2, "failed": 0, "errors": 0}, True, False),
+    (0, {"passed": 0, "failed": 0, "errors": 0}, True, False),
+    (0, {"passed": 2, "failed": 1, "errors": 0}, True, False),
+    (0, {"passed": 2, "failed": 0, "errors": 1}, True, False),
+    (0, None, True, False),
+    (0, {"passed": 2, "failed": 0, "errors": 0}, False, False),
+])
+def test_each_part_of_a_sweep_can_fail_it_alone(rc, counts, ran, passed):
+    row = {"pytest": {"rc": rc, "counts": counts}, "preview": {"ran": ran}}
+    assert cv.sweep_passed(row) is passed
+
+
+def test_a_test_run_never_writes_the_real_sweep_ledger(sweeping, monkeypatch):
+    root, _git_ = sweeping
+    monkeypatch.setattr(cv, "_real_ledger_roots", lambda: {root.resolve()})
+    monkeypatch.setattr(cv, "_sweep_pytest", lambda *a: {"rc": 0, "counts": {"passed": 1}})
+    monkeypatch.setattr(cv, "_sweep_preview", lambda *a: {"ran": True})
+    with pytest.raises(SystemExit, match="real sweep ledger"):
+        _sweep(root)
+    assert not cv.sweep_ledger(root).exists()
+
+
+def test_a_sweep_that_cannot_compare_with_main_stops(sweeping):
+    root, git = sweeping
+    git("branch", "-q", "-D", "main")
+    with pytest.raises(SystemExit, match="cannot list the branch's changes"):
+        cv.sweep_tests(root)
+
+
+def test_a_sweep_prints_its_row_with_the_number_of_test_files(sweeping, capsys):
+    root, _git_ = sweeping
+    assert _sweep(root) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["passed"] is True and out["tests"] == 1
 
 
 def test_which_tests_a_sweep_runs(sweeping):
