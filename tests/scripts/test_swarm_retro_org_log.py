@@ -173,12 +173,12 @@ def test_a_transcript_adds_agent_calls_and_handovers(root, tmp_path, call, actio
     t = T._write(tmp_path / "org.jsonl", [
         T._asst(_at("10:05").isoformat(), "t1", *call),
         T._asst(_at("10:05").isoformat(), "t2", "Bash", {"command": "grep open_successor.py notes.md"}),
-        {**(said := T._asst(_at("10:05").isoformat(), "t4", *call)), "message": {   # words, not a call
+        {**(said := T._asst(_at("10:06").isoformat(), "t4", *call)), "message": {   # words, not a call
             **said["message"], "content": [{**b, "type": "text"} for b in said["message"]["content"]]}},
         T._asst(_at("11:05").isoformat(), "t3", *call)])
     _log(root, ("10:10", "ORG: x"))
     assert _run(root)["unlogged"] == []           # without the transcript they are not known
-    assert [u["action"] for u in _run(root, transcripts=[t])["unlogged"]] == [action]
+    assert [(u["at"][-5:], u["action"]) for u in _run(root, transcripts=[t])["unlogged"]] == [("10:05", action)]
     _log(root, ("10:10", "ORG: x", named))
     assert _run(root, transcripts=[t])["unlogged"] == []
 
