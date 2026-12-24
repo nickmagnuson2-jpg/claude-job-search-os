@@ -58,14 +58,18 @@ EXTRA = {
     "just": r"\bjust\b",
 }
 
-# Classification by filename. Generic markers stay as substrings; anything that would
+# Classification by filename. Generic markers match the name's text; anything that would
 # name a real organisation, counterpart, or interview domain is keyed by the capture's
 # DATE-TIME PREFIX instead, exactly as UNRELIABLE_PREFIXES below does and for the same
 # reason: this repo is public and transcript filenames carry real entities. A prefix
 # identifies a capture uniquely without naming anything, and survives a rename.
 # (2026-09-02: these two regexes still held a real organisation and two interview-domain
 # titles after the UNRELIABLE_PREFIXES fix landed in the same file.)
-DRILL_RE = re.compile(r"sim|probs|drill|rep-|-rep|concept-probe|claim-retrieval|handoff")
+# `sim` and `rep` must be a whole name segment (with a plural or a number allowed): as bare
+# substrings they matched `prep`, `simple` and `report`, and real calls left the ranking (G136).
+DRILL_RE = re.compile(
+    r"(?:^|[-_])(?:sims?|simulat\w*|reps?)\d*(?=[-_.]|$)"
+    r"|probs|drill|concept-probe|claim-retrieval|handoff")
 DRILL_PREFIXES = ("2026-08-20-1034", "2026-08-20-1506")
 
 NONCALL_RE = re.compile(r"article|insights-on|podcast")
