@@ -261,6 +261,14 @@ def test_a_block_is_removed_only_when_its_writer_stored_something(
         assert _inbox(repo) == INBOX
 
 
+@pytest.mark.parametrize("result", [
+    {"status": "ok", "action": "add"},
+    {"status": "ok", "action": "duplicate_warning", "logged": True},
+], ids=["added", "logged-to-an-existing-row"])
+def test_a_stored_text_gives_an_empty_reason(result):
+    assert apply.not_stored(json.dumps(result)) == ""
+
+
 def test_the_first_of_two_chained_writers_is_checked_too(repo, monkeypatch, capsys):
     """The second writer reports a write; the first one stored nothing, so the chain stops."""
     call = "python3 tools/todo_write.py add {} --repo-root ."

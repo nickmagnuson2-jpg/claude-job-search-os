@@ -244,7 +244,9 @@ def test_contact_add_logs_the_capture_on_an_existing_contact(tmp_path, name, com
     assert "Captured from inbox/capture.md" in content
     assert content.count("| Jordan Sample |") == 1 and content.count("### Jordan Sample") == 1
     # A capture that names another company says so in the entry and in the summary.
-    assert ("Northwind" in content) == ("Northwind" in result["summary"]) == (company == "Northwind")
+    for text in (content, result["summary"]):
+        assert ("(the capture names the company Northwind)" in text) == (company == "Northwind")
+        assert ("the capture names the company" in text) == (company == "Northwind")
 
 
 @pytest.mark.parametrize("extra,code_word", [
