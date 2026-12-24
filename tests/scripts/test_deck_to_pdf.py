@@ -512,6 +512,31 @@ def test_an_unwritable_deck_folder_is_named(tmp_path, capsys):
     assert "cannot write the print page in " + str(home) in capsys.readouterr().err
 
 
+def test_a_missing_file_is_not_a_whole_pdf(tmp_path):
+    assert deck_to_pdf.is_whole_pdf(tmp_path / "none.pdf") is False
+
+
+def test_a_failed_write_leaves_no_print_page(monkeypatch, deck):
+    def full(fd, *a, **k):
+        deck_to_pdf.os.close(fd)
+        raise OSError("disk full")
+    monkeypatch.setattr(deck_to_pdf.os, "fdopen", full)
+    with pytest.raises(OSError, match="disk full"):
+        deck_to_pdf.write_print_page(deck)
+    assert [p.name for p in deck.parent.iterdir() if p.name.startswith(".deckpdf-")] == []
+
+
+@pytest.mark.parametrize("stderr", [b"no display", "no display", None])
+def test_a_timeout_shows_what_chrome_said(monkeypatch, deck, tmp_path, capsys, stderr):
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired("chrome", 1, stderr=stderr)
+    monkeypatch.setattr(deck_to_pdf, "chrome_run", slow)
+    assert deck_to_pdf.print_pdf(deck, tmp_path / "o.pdf", "chrome") == 1
+    said = capsys.readouterr().err.splitlines()
+    assert said[0].startswith("Chrome produced no PDF (timed out")
+    assert said[1:] == (["no display"] if stderr else [""])
+
+
 def _png(path: Path, w: int, h: int) -> None:
     def chunk(kind, data):
         return (struct.pack(">I", len(data)) + kind + data
