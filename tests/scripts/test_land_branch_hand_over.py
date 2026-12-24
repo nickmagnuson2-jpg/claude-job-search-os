@@ -60,10 +60,32 @@ def verify(line):
                             gh=gh_landed(line["tip"], {}))
 
 
+# These two go first: mutation_check stops at the first failure, and a start() that ignores the
+# gate, or an end() that never stops the renewals, makes every landing below slow or hang.
+def test_with_the_gate_off_start_reads_and_writes_nothing(mp, monkeypatch):
+    read = []
+    monkeypatch.setattr(lb, "capacity_reading", lambda: read.append(1) or {
+        "slots": 2, "mem_free_pct": 60, "load1": 1.0})
+    g = lb.SuiteGrant(mp["root"], mp["root"], "x")
+    assert g.start() is None
+    assert read == [] and hg.read_grants(mp["root"]) == []
+
+
+def test_end_stops_the_renewals_and_returns(gated):
+    g = lb.SuiteGrant(gated["root"], gated["root"], "x")
+    assert g.start() is None
+    assert len(hg.in_force(gated["root"], "suite")) == 1
+    t = threading.Thread(target=g.end, daemon=True)
+    t.start()
+    t.join(20)
+    assert not t.is_alive()
+    assert hg.in_force(gated["root"], "suite") == []
+
+
 # ---------------------------------------------------------------- the hand-over
 def test_hand_over_copies_records_and_notifies_once(line, desk):
     res = give(line)
-    assert res["ok"], res
+    assert res["ok"] and res["warnings"] == [], res
     assert desk["clip"] == [line["rep"]["push_line"]]
     (row,) = rows(line, "push_line_shown")
     assert (row["base"], row["tip"]) == (line["base"], line["tip"])
@@ -105,6 +127,7 @@ def test_a_refused_hand_over_records_and_announces_nothing(line, desk, spoil, kw
     res = give(line, **kw)
     assert not res["ok"] and want in res["problems"][0]
     assert rows(line, "push_line_shown") == [] and desk["sent"] == []
+    assert desk["clip"] == ([line["rep"]["push_line"]] if spoil is _copy_fails else [])
 
 
 @pytest.mark.parametrize("hour,minute", [(7, 0), (21, 59)])
@@ -144,6 +167,15 @@ def test_notify_passes_its_text_as_arguments(monkeypatch, rc, err, want):
     (cmd,) = seen
     assert cmd[0] == "osascript" and cmd[-3:] == ["--", "Title", 'x" & (do shell script "id")']
     assert "display notification (item 2 of argv) with title (item 1 of argv)" in cmd
+
+
+def test_notify_returns_why_the_process_did_not_run(monkeypatch):
+    monkeypatch.undo()
+
+    def missing(cmd, **k):
+        raise OSError("no osascript")
+    monkeypatch.setattr(lb, "run", missing)
+    assert lb.notify("Title", "text") == "no osascript"
 
 
 def test_copy_line_is_open_drafts_clipboard_check(monkeypatch):
@@ -304,6 +336,16 @@ def test_a_suite_holds_its_grant_until_it_ends_and_leaves_none(gated, monkeypatc
     assert all(r["minutes"] == hg.MAX_MINUTES for r in hg.read_grants(root) if "minutes" in r)
 
 
+def test_a_branch_grant_ends_before_the_next_suite_starts(gated, monkeypatch):
+    one, tip1 = ready_branch(gated, "one", {"one.py": "x = 1\n"})
+    two, tip2 = ready_branch(gated, "two", {"two.py": "y = 2\n"})
+    monkeypatch.setenv("LB_TIPS", json.dumps({"one": tip1, "two": tip2}))
+    rep = run_mp(gated, ["one", "two"], jobs=1)
+    assert rep["ok"], rep
+    assert [s["held"] for s in gated["seen"]()] == [
+        [str(Path(d).resolve())] for d in (one, two, gated["root"])]
+
+
 def test_no_grant_is_written_while_the_gate_is_off(gated, monkeypatch):
     _, root = _landing(gated, monkeypatch)
     hg.gate_off(root, by="org")
@@ -332,7 +374,17 @@ def test_a_full_cap_starts_no_chain_suite(gated, monkeypatch, tmp_path):
 def test_an_interrupt_ends_the_suite_before_its_grant(gated, monkeypatch):
     wt, root = _landing(gated, monkeypatch)
     monkeypatch.setenv("LB_SLEEP", "30")
-    polls = []
+    polls, suites, ended = [], [], []
+
+    class Popen(subprocess.Popen):
+        def __init__(self, args, *a, **k):
+            super().__init__(args, *a, **k)
+            if "run" in args and "--branch" in args:
+                suites.append(self)
+    release = hg.release
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    monkeypatch.setattr(hg, "release", lambda *a, **k: ended.append(
+        [p.poll() is not None for p in suites]) or release(*a, **k))
 
     def stop():
         polls.append(hg.in_force(root, "suite"))
@@ -341,6 +393,7 @@ def test_an_interrupt_ends_the_suite_before_its_grant(gated, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         run_mp(gated, ["one"])
     assert [r["worktree"] for r in polls[0]] == [wt]
+    assert ended == [[True]]                             # the suite had exited at the release
     assert hg.in_force(root, "suite") == []
 
 
@@ -380,6 +433,29 @@ def test_a_renewed_grant_is_one_slot_and_still_counts_toward_the_cap(gated, monk
 def sh_worktree(root, d):
     sh(root, "worktree", "add", "-q", "--detach", str(d))
     return d
+
+
+def test_the_end_waits_for_a_renewal_in_progress(gated, monkeypatch):
+    root, grant = gated["root"], hg.grant
+    monkeypatch.setattr(lb, "GRANT_RENEW_S", 0.05)
+    g = lb.SuiteGrant(root, root, "chain")
+    assert g.start() is None
+    inside, go = threading.Event(), threading.Event()
+
+    def slow(*a, **k):
+        inside.set()
+        go.wait(20)
+        return grant(*a, **k)
+    monkeypatch.setattr(hg, "grant", slow)
+    assert inside.wait(20)
+    t = threading.Thread(target=g.end, daemon=True)
+    t.start()
+    t.join(0.5)
+    waited = t.is_alive()
+    go.set()
+    t.join(20)
+    assert waited and not t.is_alive()
+    assert hg.in_force(root, "suite") == []              # not written again after the release
 
 
 def test_the_grant_is_renewed_before_it_can_expire():
