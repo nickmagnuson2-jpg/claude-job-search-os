@@ -105,7 +105,7 @@ def _resolves(root: Path, what: str, rev: str) -> bool:
     return rc == 0
 
 
-def _in_a_repo(root: Path) -> bool:
+def in_a_repo(root: Path) -> bool:
     """`root` or a folder above it holds a .git. Read from disk: git exits 128 both for "not a
     repository" and for a failure inside one."""
     root = Path(root).resolve()
@@ -142,7 +142,7 @@ class Lineage:
         self.on_main: set[str] = set()
         self.work: set[str] = set()
         self.patches: set[str] = set()
-        self.in_repo = head is not None or _in_a_repo(self.root)
+        self.in_repo = head is not None or in_a_repo(self.root)
         # No main: nothing is landed or unlanded, and only the branch name can count a row.
         self.has_main = self.in_repo and _resolves(
             self.root, f"whether {main_ref} exists", main_ref)

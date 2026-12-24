@@ -114,7 +114,8 @@ AUDIT = [
     ("a commit only local main holds", _only_local_main, [], "t", False),
     ("no main to compare with", _no_main, [], "t", False),
     ("clean main", _on_main, [], "t", True),
-    ("main with an edit", _on_main_dirty, [], "t", False),
+    ("main with an edit, no paths", _on_main_dirty, [], "t", True),
+    ("main with an edit, the path named", _on_main_dirty, ["--paths", "base.txt"], "t", False),
     ("a framed brief", lambda r: None, [], FRAMED, True),
     ("a framed brief from main with an edit", _on_main_dirty, [], FRAMED, True),
     ("a framed brief with a tracked path", lambda r: None, ["--paths", "f.txt"], FRAMED, False),
@@ -158,7 +159,7 @@ def test_the_sweep_is_asked_for_before_the_audit(work, sent, monkeypatch, capsys
 @pytest.mark.parametrize("read", ["rev-parse", "check-ignore", "merge-base", "diff"])
 def test_a_failed_git_read_counts_as_unpublished(work, monkeypatch, read):
     _on_main(work)
-    paths = ["output/swarm-010126/brief.md"] if read == "check-ignore" else []
+    paths = {"check-ignore": ["output/swarm-010126/brief.md"], "diff": ["base.txt"]}.get(read, [])
     if read == "check-ignore":
         sh(work, "checkout", "-q", "feat-x")
     assert cv.sends_unpublished_code(work, paths) is False
@@ -167,9 +168,14 @@ def test_a_failed_git_read_counts_as_unpublished(work, monkeypatch, read):
     assert cv.sends_unpublished_code(work, paths) is True
 
 
-def test_outside_a_repo_there_is_no_tracked_code(tmp_path, monkeypatch):
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
-    assert cv.sends_unpublished_code(tmp_path, []) is False
+@pytest.mark.parametrize("in_repo", [True, False], ids=["inside a repo", "in no repo"])
+def test_exit_128_means_no_tracked_code_only_outside_a_repo(work, tmp_path, monkeypatch, in_repo):
+    """git exits 128 for both, so the folder decides (Codex round 1 F1, 2026-12-23)."""
+    folder = work if in_repo else tmp_path / "plain"
+    folder.mkdir(exist_ok=True)
+    monkeypatch.setattr(cv, "_git",
+                        lambda root, *a: subprocess.CompletedProcess(a, 128, "", "fatal"))
+    assert cv.sends_unpublished_code(folder, []) is in_repo
 
 
 # ---------------------------------------------------------------- UNPROVEN claims
@@ -254,6 +260,40 @@ def test_a_round_with_an_unanswered_claim_is_not_clean(work, monkeypatch, name, 
     assert ("claims" in stored) is (bool(claims) and mode == "verify")
     assert [f["id"] for f in stored["findings"] if "claim" in f] == ids
     assert out["findings"] == len(stored["findings"]) == out["open_findings"]
+
+
+# ---------------------------------------------------------------- findings that must not be lost
+F, C = "## FINDINGS (machine-readable)", "## CLAIMS (machine-readable)"
+FOUND = '[{"id": "F1", "severity": "P0", "summary": "a header like `' + F + '` in prose"}]'
+READS = [
+    # (name, report, findings read, or None when they cannot be read)
+    ("the marker quoted in prose first", f"If it writes `{F}` and no array\n\n"
+     + block("RIGHT", "RIGHT") + f"{F}\n```json\n{FOUND}\n```\n", 1),
+    ("findings before claims", f"{F}\n{FOUND}\n\n" + block("RIGHT", "RIGHT"), 1),
+    ("no array, claims after it", f"{F}\n\n" + block("RIGHT", "RIGHT"), None),
+    ("no array after the last marker", f"{F}\n{FOUND}\n\n{F}\nnone\n", None),
+    ("a claims array under the findings marker", block("RIGHT", "RIGHT").replace(C, F), None),
+    ("an array cut short", f"{F}\n" + FOUND[:-1] + "\n", None),
+]
+
+
+@pytest.mark.parametrize("name,body,want", READS, ids=[t[0] for t in READS])
+def test_findings_are_read_or_the_row_says_they_were_not(work, monkeypatch, name, body, want):
+    """Ledger row 3450 (2026-12-23): six findings in the report, none in the row, verified."""
+    out, stored = review(work, monkeypatch, body)
+    lost = want is None
+    assert out["findings"] == len(stored["findings"]) == (want or 0)
+    assert out["verified"] is stored["verified"] is (not lost)
+    assert (out["status"] == "findings_unreadable") is lost
+    assert stored.get("findings_unreadable", False) is lost
+    assert out["clean"] is False
+
+
+@pytest.mark.parametrize("body,rc", [("prose only\n", 0), (F + "\nnone\n", 1)],
+                         ids=["no marker", "the model failed"])
+def test_a_failed_run_is_not_called_unreadable(work, monkeypatch, body, rc):
+    out, stored = review(work, monkeypatch, body, rc=rc)
+    assert out["status"] == "run_failed" and "findings_unreadable" not in stored
 
 
 def test_an_unproven_claim_is_stored_with_its_text_and_reason(work, monkeypatch):

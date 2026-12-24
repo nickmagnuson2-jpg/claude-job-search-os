@@ -921,9 +921,13 @@ FINDINGS_MARKER = "## FINDINGS (machine-readable)"
 # Codex wrote "## Findings (machine-readable)" on swarm 122026 S3 round 1, and an exact match
 # recorded that real report as run_failed with 0 findings. The prompt still asks for the exact
 # spelling above; only the reader is lenient.
-FINDINGS_MARKER_RE = re.compile(r"##[ \t]*findings[ \t]*\(machine-readable\)", re.IGNORECASE)
+# A header starts its line: a report that quotes the marker in a sentence or in a JSON string
+# has not opened the block (ledger row 3450, 2026-12-23: six findings lost that way).
+FINDINGS_MARKER_RE = re.compile(r"^[ \t]*##+[ \t]*findings[ \t]*\(machine-readable\)",
+                                re.IGNORECASE | re.MULTILINE)
 
-CLAIMS_MARKER_RE = re.compile(r"##[ \t]*claims[ \t]*\(machine-readable\)", re.IGNORECASE)
+CLAIMS_MARKER_RE = re.compile(r"^[ \t]*##+[ \t]*claims[ \t]*\(machine-readable\)",
+                              re.IGNORECASE | re.MULTILINE)
 CLAIM_VERDICTS = ("RIGHT", "WRONG", "UNPROVEN", "WRONG_REASON")
 
 
@@ -948,7 +952,8 @@ def has_findings_block(report: Path) -> bool:
 
     Distinct from "zero findings": a clean review still emits the marker with an empty
     array, and that is a successful run. What this rejects is a report the gate cannot
-    read -- no marker, or a marker followed by something that is not a JSON array.
+    read -- no marker, a marker followed by something that is not a JSON array, or an array
+    that holds items and no finding (the claims, under the wrong header).
 
     The marker alone was the first cut and it was a fail-open inside the fix for a
     fail-open: a report carrying the marker and a malformed array parsed to zero
@@ -961,11 +966,19 @@ def has_findings_block(report: Path) -> bool:
         return False
     # No marker pre-check: _findings_array owns that decision. Checking it in both
     # places made this line unreachable, which mutation testing surfaced immediately.
-    return _findings_array(text) is not None
+    items = _findings_array(text)
+    return items is not None and (not items or bool(parse_findings(report)))
+
+
+def findings_unreadable(report: Path) -> bool:
+    """The report opens a findings block that cannot be read: its findings are lost, not none."""
+    return (bool(FINDINGS_MARKER_RE.search(report.read_text(encoding="utf-8")))
+            and not has_findings_block(report))
 
 
 def _findings_array(text: str, marker_re: re.Pattern = FINDINGS_MARKER_RE) -> list | None:
-    """The parsed JSON array after the marker, or None if there is not one.
+    """The parsed JSON array between the LAST marker and the next block's, or None if there is
+    not one. Bounded, so a findings block with no array never reads the claims as findings.
 
     ONE scanner, used by has_findings_block, parse_findings and parse_claims. They each had a
     copy until 2026-09-06; the duplicate marker check made one of them unreachable and
@@ -976,10 +989,12 @@ def _findings_array(text: str, marker_re: re.Pattern = FINDINGS_MARKER_RE) -> li
     equivalent mutant -- a branch that could be deleted with no observable change.
     Returning from inside the scan removes them.
     """
-    marker = marker_re.search(text)
+    marker = None
+    for marker in marker_re.finditer(text):
+        pass
     if marker is None:
         return None
-    tail = text[marker.end():]
+    tail = CLAIMS_MARKER_RE.split(FINDINGS_MARKER_RE.split(text[marker.end():])[0])[0]
     # json.raw_decode instead of counting brackets by hand. The hand-rolled scanner
     # had no idea what a JSON string was, so an UNBALANCED bracket inside any string
     # ("the trailing ] is unmatched") closed the array early, json.loads failed on the
@@ -1565,20 +1580,22 @@ def sends_unpublished_code(repo_root: Path, paths: list[str]) -> bool:
     """The reviewer can read tracked files here that are not on main as they stand.
 
     False outside a git repo, for a review of gitignored files only (reader_review.py on
-    output/), and for a clean checkout of a commit main holds. Main is origin's when this clone
-    has it: a commit only local main holds is not public. True whenever git cannot say."""
+    output/), and for a checkout of a commit main holds: a clean one, or any when no `paths` are
+    reviewed (a plan or frame reviewed from the main checkout, which often has an edit). Main is
+    origin's when this clone has it: a commit only local main holds is not public. True whenever
+    git cannot say."""
     def rc(*a: str) -> int | None:
         p = _git(repo_root, *a)
         return p.returncode if p is not None else None
 
-    if rc("rev-parse", "--is-inside-work-tree") == 128:
+    if not review_rounds.in_a_repo(repo_root):
         return False
     if paths and all(rc("check-ignore", "-q", "--", p) == 0 for p in paths):
         return False
     ref = next((r for r in ("origin/main", "main")
                 if rc("rev-parse", "--verify", "--quiet", f"{r}^{{commit}}") == 0), None)
     return not (ref and rc("merge-base", "--is-ancestor", "HEAD", ref) == 0
-                and rc("diff", "--quiet", "HEAD") == 0)
+                and (not paths or rc("diff", "--quiet", "HEAD") == 0))
 
 
 def refuse_without_audit(repo_root: Path, paths: list[str], tree: str | None) -> str:
@@ -1595,8 +1612,9 @@ def refuse_without_audit(repo_root: Path, paths: list[str], tree: str | None) ->
     return (f"codex_verify: BLOCKED, nothing sent: tree {(tree or 'unknown')[:8]} has not passed "
             f"the private-text audit: {why}. Commit every change, run /audit-pii on the branch "
             "(its clean verdict writes the record with tools/audit_pii_record.py), then run this "
-            "review again. Not covered by this check: a framed brief sent with no --paths, and "
-            "--paths that are all gitignored files.")
+            "review again. Not covered by this check: a framed brief sent with no --paths, any "
+            "review with no --paths from a checkout of a commit on main, and --paths that are "
+            "all gitignored files.")
 
 
 NOT_A_CHECK = "not a check finding"
@@ -1809,6 +1827,9 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         # review_rounds counts this round toward the work's lineage and patches.
         "head": head,
     }
+    unreadable = bool(proc.returncode == 0 and report_fresh and findings_unreadable(report))
+    if unreadable:
+        row["findings_unreadable"] = True       # `findings` is empty because none could be read
     if asked:
         row["claims"] = asked       # every verdict; an UNPROVEN one is also a finding, C<n>
     if brief:
@@ -1844,7 +1865,8 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         position = len(_fw.read_lines(_fw.ledger_path(Path(repo_root))))
         mirrored = mirror_to_main(repo_root, report, row, worktree_run=position)
     status = "ok" if verified else (
-        "no_report_written" if not report_fresh else "run_failed")
+        "no_report_written" if not report_fresh else
+        "findings_unreadable" if unreadable else "run_failed")
     out = {"status": status, "verified": verified,
            "rc": proc.returncode, "report": row["report"],
            "findings": len(findings),
