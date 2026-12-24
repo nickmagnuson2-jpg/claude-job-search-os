@@ -91,6 +91,7 @@ def build(tmp_path, *, rounds=4, line=None, topics=(TOPIC,), resolved=True, opti
     main, wt = tmp_path / "main", tmp_path / "wt"
     (main / "tools").mkdir(parents=True)
     (wt / "tools").mkdir(parents=True)
+    sh(wt, "init", "-q")             # a landing worktree is a repo; this one has no main
     with (main / "tools" / lb.CROSS_LEDGER).open("w", encoding="utf-8") as fh:
         for t in TREES[:rounds]:
             fh.write(json.dumps({"model": "codex", "tree": t, "branch": BRANCH,
@@ -348,6 +349,7 @@ def cli_main(tmp_path):
             fh.write(json.dumps({"model": "codex", "tree": t, "branch": BRANCH}) + "\n")
     wt = tmp_path / "wt"
     (wt / "tools").mkdir(parents=True)
+    sh(wt, "init", "-q")             # a landing worktree is a repo; this one has no main
     return main, wt
 
 
