@@ -1726,7 +1726,8 @@ SWEEP_CITATIONS = 3
 SWEEP_HOW = ("rows: one per open next item of the workstream files that parse and per due ledger "
              "record; rows_measured: those that name a .py or .sh tool; rows_over_*: of rows_measured; "
              "failed_results and excluded: the tool results in the window that "
-             "swarm_retro.classify_result calls failed, each tool_use_id once, without and with a "
+             "swarm_retro.classify_result labels, less those denied or rejected before the call "
+             "ran, each tool_use_id once, without and with a "
              "sealed or credential path, both of tool_results; files: transcripts changed since the "
              "window's start; unread: workstream files with no readable next block, of unread_of")
 SWEEP_REF_RE = re.compile(r"evidence-sweep/([\w.\-]+\.json)#([0-9a-f]{12})\b")
@@ -1838,13 +1839,13 @@ def count_failures(project_dir: Path, tools: set, since, until, markers=None) ->
                     cmd = str(inp.get("command") or "")
                     text = sr._text_of(b.get("content"))
                     label = sr.classify_result(text, b.get("is_error"), cmd)
-                    if not label:
+                    kind, _, hook = label.partition(":")
+                    if not label or kind == "harness":   # denied or rejected: the call never ran
                         continue
                     if excluded(f"{json.dumps(inp, ensure_ascii=False)}\n{text}"):
                         scope["excluded"] += 1
                         continue
                     scope["failed_results"] += 1
-                    kind, _, hook = label.partition(":")
                     ran = {hook} if kind in ("hook-block", "hook-crash") \
                         else set(_RUN_TOOL_RE.findall(cmd))
                     for t in ran & found.keys():

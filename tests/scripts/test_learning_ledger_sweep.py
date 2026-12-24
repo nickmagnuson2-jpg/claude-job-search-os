@@ -73,6 +73,21 @@ def test_what_is_not_a_hit(tmp_path, command, text, err, ago, why):
     assert _count(tmp_path)["tools"]["widget.py"]["hits"] == 0, why
 
 
+@pytest.mark.parametrize("text", [
+    "This command requires approval",
+    "Permission to use Bash with command python3 tools/widget.py has been denied.",
+    "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+    "[Request interrupted by user for tool use]",
+    "The auto mode classifier gave no verdict",
+    "<tool_use_error>Blocked: sleep</tool_use_error>",
+])
+def test_a_call_that_never_ran_is_no_failure_and_its_wait_is_no_cost(tmp_path, text):
+    _write(tmp_path / "a.jsonl", [_call("t1", "python3 tools/widget.py", ago=500.0), _result("t1", text)])
+    got = _count(tmp_path)
+    assert (got["tools"]["widget.py"]["hits"], got["tools"]["widget.py"]["minutes"]) == (0, 0.0)
+    assert (got["scope"]["tool_results"], got["scope"]["failed_results"]) == (1, 0)
+
+
 BLOCK = "PreToolUse:Bash hook error: [python3 tools/check_x.py]: BLOCKED: no"
 
 
