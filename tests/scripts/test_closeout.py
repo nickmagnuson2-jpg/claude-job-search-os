@@ -172,6 +172,20 @@ def test_the_record_names_the_commit_that_landed_it(repo, capsys, how):
     assert d["landing_sha"] == landing and (landing == tip) == (how == "fast-forward")
 
 
+def test_a_worktree_with_no_ignored_files_still_gets_its_record(repo, capsys):
+    (repo.wt / LEDGER).unlink()
+    only(refused(repo, capsys, repo.wt, *LESSON), NOT_BACKED_UP)
+    [rec] = records(repo)
+    assert json.loads(rec.read_text())["files"] == {}
+
+
+def test_it_runs_as_a_script_and_returns_its_exit_code(tmp_path):
+    """-I leaves the script's own folder off sys.path; no PATH is a usage error, so nothing runs."""
+    r = subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "closeout.py"), "remove"],
+                       cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 2 and "required: path" in r.stderr, r.stderr
+
+
 # --- the refusals ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("args,text", [
