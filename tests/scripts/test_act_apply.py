@@ -526,6 +526,34 @@ def test_pipeline_add_reports_the_owners_duplicate_and_writes_nothing(tmp_path):
     assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == before
 
 
+@pytest.mark.parametrize("extra,lost", [
+    (["--url", "https://example.com/new"], "https://example.com/new"),
+    (["--notes", "asks for five years"], "asks for five years"),
+    (["--url", "https://example.com/a", "--notes", "asks for five years"], "asks for five years"),
+    (["--url", "https://example.com/a"], None),
+    (["--url", "https://example.com/a", "--notes", "via | referral"], None),
+    (["--url", "\u2014", "--notes", "-"], None),
+    (["--source-file", "ad.md"], None),
+], ids=["new-url", "new-notes", "known-url-new-notes", "known-url", "all-known", "not-found-marks",
+        "file-name-only"])
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["real", "dry-run"])
+def test_pipeline_add_on_a_known_job_is_ok_only_when_its_row_holds_the_text(
+        tmp_path, dry, extra, lost):
+    """/act deletes the inbox file on status ok, so a link the row does not hold is an error."""
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_MD)
+    base = ["--repo-root", str(tmp_path)]
+    run_act_apply(*base, "pipeline-add", "Northwind", "--role", "CoS",
+                  "--url", "https://example.com/a", "--notes", "via | referral")
+    before = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
+    result, code = run_act_apply(*base, *dry, "pipeline-add", "northwind", "--role", "cos", *extra)
+    assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == before
+    if lost:
+        assert code == 1 and result["code"] == "not_stored" and lost in result["message"], result
+        assert result["existing_roles"] == ["CoS"]
+    else:
+        assert code == 0 and result["action"] == "duplicate_warning", result
+
+
 def test_pipeline_add_dry_run_previews_the_owners_row(tmp_path):
     write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_MD)
     before = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
