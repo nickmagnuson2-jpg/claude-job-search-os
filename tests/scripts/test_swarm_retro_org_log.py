@@ -173,6 +173,8 @@ def test_a_transcript_adds_agent_calls_and_handovers(root, tmp_path, call, actio
     t = T._write(tmp_path / "org.jsonl", [
         T._asst(_at("10:05").isoformat(), "t1", *call),
         T._asst(_at("10:05").isoformat(), "t2", "Bash", {"command": "grep open_successor.py notes.md"}),
+        {**(said := T._asst(_at("10:05").isoformat(), "t4", *call)), "message": {   # words, not a call
+            **said["message"], "content": [{**b, "type": "text"} for b in said["message"]["content"]]}},
         T._asst(_at("11:05").isoformat(), "t3", *call)])
     _log(root, ("10:10", "ORG: x"))
     assert _run(root)["unlogged"] == []           # without the transcript they are not known
@@ -216,6 +218,15 @@ def test_the_default_window_runs_from_the_first_launch_to_now_or_the_end(root, c
     monkeypatch.setattr(sr, "_now", lambda: _at(now))
     code, out = _cli(root, capsys)
     assert code == 1 and [g["minutes"] for g in json.loads(out)["gaps"]] == [minutes]
+
+
+def test_an_until_after_the_end_of_the_swarm_is_kept(root, capsys):
+    """The morning landing comes after the swarm's end, and the retro template passes its time."""
+    _rows(root, swarm_events.EVENTS, {"kind": "launch", "stem": STEM, "section": "S1", "source": "launch",
+                                      "at": _at("10:00").isoformat(), "ends_at": _at("10:20").isoformat()})
+    _log(root, ("10:00", "ORG: S1 launched"))
+    code, out = _cli(root, capsys, "--until", _at("11:00").isoformat())
+    assert code == 1 and [(g["start"][-5:], g["minutes"]) for g in json.loads(out)["gaps"]] == [("10:00", 60)]
 
 
 @pytest.mark.parametrize("swarm", ["1224", "0101"])
