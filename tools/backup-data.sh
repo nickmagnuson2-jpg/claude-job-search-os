@@ -322,7 +322,7 @@ fi
 # With this refspec git itself moves refs/remotes/origin/master when a push succeeds, and only
 # then, so that ref is the local proof of the last commit the remote accepted.
 refspec='+refs/heads/*:refs/remotes/origin/*'
-if ! $GIT config --get-all remote.origin.fetch | grep -qxF -- "$refspec"; then
+if ! $GIT config --fixed-value --get remote.origin.fetch "$refspec" >/dev/null; then
   $GIT config --add remote.origin.fetch "$refspec" \
     || echo "WARNING: could not set origin's fetch refspec; refs/remotes/origin/master will not move." >&2
 fi
