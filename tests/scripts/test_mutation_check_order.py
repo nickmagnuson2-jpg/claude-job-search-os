@@ -245,6 +245,13 @@ def test_a_test_path_outside_the_repo_does_not_empty_the_check(repo, tmp_path, m
         assert "uncommitted changes" in got["message"]
 
 
+def test_only_the_order_check_may_leave_out_a_test_path_outside_the_repo(tmp_path):
+    args = SimpleNamespace(target="tools/subject.py", tests=[str(tmp_path / "test_outside.py")])
+    with pytest.raises(ValueError):
+        mc.run_inputs(args)
+    assert mc.run_inputs(args, skip_outside=True) == {"tools/subject.py"}
+
+
 EXEMPT = [("--list", {"list": True}), ("--isolation-only", {"isolation_only": True}),
           ("--changed-lines-only", {"changed_lines_only": True})]
 

@@ -9,8 +9,10 @@ mutation run happens here.
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -688,9 +690,11 @@ def test_the_engines_progress_is_shown_while_it_runs(fx):
                           env=env, text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as p:
         first = p.stderr.readline()
+        on_disk = [f.read_text() for f in fx["runs"].rglob("engine.stderr")]
         seen.write_text("x")
         out = json.loads(p.stdout.read())
     assert first == "stub-engine-stderr\n"
+    assert on_disk == [first], "the saved copy lags behind what was shown"
     assert out["status"] == "ok", out
     assert (Path(out["run_dir"]) / "engine.stderr").read_text() == "stub-engine-stderr\n"
 
@@ -716,3 +720,46 @@ def test_a_refused_engine_run_says_why(fx):
     rc, out = _run(fx, *_run_args(fx), env_extra={"STUB_MODE": "refused"})
     assert rc == 1 and out["engine_code"] == "run_projected_past_max_hours", out
     assert out["engine_message"] == "too long"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("closes_stderr", [False, True],
+                         ids=["while it reads progress", "after stderr has ended"])
+def test_an_interrupted_driver_leaves_no_engine_running(tmp_path, closes_stderr):
+    """The engine names itself in a file and then sleeps for two minutes; only the driver
+    gets the interrupt."""
+    named = tmp_path / "pid"
+    engine = (f"import os, time\nif {closes_stderr}: os.close(2)\n"
+              f"open({str(named)!r} + '.new', 'w').write(str(os.getpid()))\n"
+              f"os.rename({str(named)!r} + '.new', {str(named)!r})\ntime.sleep(120)\n")
+    driver = (f"import os, signal, sys; sys.path.insert(0, {str(REPO_ROOT / 'tools')!r})\n"
+              "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+              "from pathlib import Path\nimport mutation_self as ms\n"
+              f"d = Path({str(tmp_path)!r})\n"
+              f"ms._run_engine([sys.executable, '-c', {engine!r}], d, dict(os.environ), d)\n")
+    pid = None
+    with subprocess.Popen([sys.executable, "-c", driver], stderr=subprocess.PIPE,
+                          text=True) as p:
+        try:
+            end = time.time() + 60
+            while not named.exists() and p.poll() is None and time.time() < end:
+                time.sleep(0.02)
+            pid = int(named.read_text())
+            p.send_signal(signal.SIGINT)
+            err = p.communicate(timeout=60)[1]
+            end = time.time() + 20
+            while _alive(pid) and time.time() < end:
+                time.sleep(0.02)
+            assert not _alive(pid), "the engine outlived its driver"
+            assert p.returncode != 0 and "KeyboardInterrupt" in err, err
+        finally:
+            p.kill()
+            if pid is not None and _alive(pid):
+                os.kill(pid, signal.SIGKILL)

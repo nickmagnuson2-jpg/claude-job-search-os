@@ -134,6 +134,40 @@ def test_a_scope_that_needs_the_line_map_is_checked_after_it(repo):
     assert _clean(repo)
 
 
+# Any mutant at all is over any limit, and an empty scope is not: the first estimate (no
+# changed code line) passes and the one after the line map refuses, on a machine of any speed.
+OVER = "mc.PROGRESS_EVERY = 1; mc.estimate_run = lambda b, n, m: 1e9 if n else 0.0"
+
+
+def test_a_refusal_after_the_line_map_runs_no_mutant(repo):
+    base = _with_a_changed_test(repo)
+    rc, out, err = _run(repo, "--base", base, "--max-hours", "1", patch=OVER)
+    assert rc == 1 and out["code"] == "run_projected_past_max_hours" and out["mutants"], out
+    assert "mutants run" not in err, err
+    assert _clean(repo)
+
+
+def test_a_changed_test_run_inside_the_limit_measures_its_mutants(repo):
+    base = _with_a_changed_test(repo)
+    rc, out, err = _run(repo, "--base", base, "--max-hours", "1", patch="mc.PROGRESS_EVERY = 1")
+    assert out.get("code") is None, out
+    assert out["killed"] + out["survived"] == out["scope"]["mutants_in_scope"] > 0, out
+    assert "mutants run" in err, "the line the refusal test looks for is not printed"
+
+
+def test_an_edited_target_is_reported_even_when_the_estimate_would_refuse(repo):
+    base = _with_a_changed_test(repo)
+    target = repo / "tools" / "subject.py"
+    t = repo / "tests" / "scripts" / "test_subject.py"
+    t.write_text(t.read_text() + "def test_other_session():\n    import os\n"
+                 f"    p = r'{target}'\n"
+                 "    if os.environ.get('MUTATION_CHECK_ACTIVE') and '# edit' not in "
+                 "open(p).read():\n        open(p, 'a').write('# edit\\n')\n")
+    rc, out, _ = _run(repo, "--base", base, "--max-hours", "1", patch=OVER)
+    assert rc == 1 and out["code"] == "target_diverged", out
+    assert target.read_text() == SUBJECT + "# edit\n"
+
+
 def test_a_changed_line_scope_is_refused_before_the_probe(repo):
     base = _with_a_changed_test(repo)
     (repo / "tools" / "subject.py").write_text(SUBJECT.replace("-5", "-4"))
