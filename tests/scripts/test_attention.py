@@ -166,7 +166,7 @@ def test_a_pipeline_the_staleness_tool_refuses_is_skipped_not_zero(tmp_path, hea
     read as a pipeline with nothing stalled."""
     q = _pipeline(tmp_path, header + PIPELINE_ROW)
     assert q["status"] == "SKIPPED" and q["count"] is None, q
-    assert "schema" in q["reason"].lower() or "column" in q["reason"].lower(), q
+    assert q["reason"].startswith("Schema drift detected"), q
 
 
 @pytest.mark.parametrize("rows,count,denominator", [("", 0, 0), (PIPELINE_ROW, 1, 1)])
@@ -202,3 +202,16 @@ def test_a_sibling_payload_without_a_count_is_an_unread_queue(name, payload, tmp
     the number, is a skip. It is never a count and never a crash of the whole report."""
     q = _queue(name, tmp_path, payload, monkeypatch)
     assert q["status"] == "SKIPPED" and q["count"] is None and q["reason"], q
+
+
+@pytest.mark.parametrize("payload,reason", [
+    ({"status": "error", "code": "schema_drift", "message": "drifted"}, "drifted"),
+    ({"status": "error", "code": "schema_drift"}, "schema_drift"),
+    ({}, "staleness payload has no stalled_entries list"),
+    # A refusal stays a refusal when the payload also carries the rows it did read.
+    ({"status": "error", "message": "partial", "stalled_entries": [], "active_entries": []},
+     "partial"),
+])
+def test_a_skipped_pipeline_names_the_best_reason_it_was_given(payload, reason, tmp_path, monkeypatch):
+    q = _queue("pipeline", tmp_path, payload, monkeypatch)
+    assert (q["status"], q["count"], q["reason"]) == ("SKIPPED", None, reason)
