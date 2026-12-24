@@ -1735,8 +1735,10 @@ _TOOL_NAME_RE = re.compile(r"(?<![\w.\-])[\w\-]+\.(?:py|sh)(?![\w\-])")
 # A tool a command runs, not one it only reads: `grep x tools/a.py` exits 1 on no match.
 _RUN_TOOL_RE = re.compile(r"\b(?:python[\d.]*|bash|zsh|sh)\s+(?:-\S+\s+)*[\"']?(?:[^\s\"']*/)?"
                           r"([\w\-]+\.(?:py|sh))(?![\w\-])")
-_CREDENTIAL_RE = re.compile(r"(?<!\w)\.env(?:\.[\w\-]+)*(?![\w\-])|gmail_(?:credentials|token)\.json",
-                            re.I)
+# The stems of .gitignore's credential lines, each with any ending, and every .env file. A line break
+# in a command is the two characters \n here, because the call is searched as JSON.
+_CREDENTIAL_RE = re.compile(r"(?:(?<!\w)|(?<=\\[nt]))\.env(?!iron)|gmail_(?:credentials|token)"
+                            r"|calendar_(?:write_)?token", re.I)
 
 
 class SweepError(ValueError):

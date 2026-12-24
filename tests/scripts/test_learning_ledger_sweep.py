@@ -126,9 +126,15 @@ def test_citations_stop_at_three_and_sessions_are_counted_apart(tmp_path):
 
 # ---------------------------------------------------------------- Q373: what is never counted
 
-@pytest.mark.parametrize("name", [f"{SEALED}/a.jsonl", f"x/{SEALED}/deep/a.jsonl", ".env",
-                                  ".env.local", ".env.jsonl", "gmail_credentials.json",
-                                  "gmail_token.json"])
+# One row per credential stem of .gitignore, and copies with another ending.
+CREDENTIAL_FILES = [".env", ".env.local", ".env-old", "gmail_credentials.json", "gmail_token.json",
+                    "calendar_token.json", "calendar_write_token.json", "gmail_credentials 2.json",
+                    "gmail_token.json.tmp", "calendar_token 2.json", "calendar_write_token.bak"]
+
+
+@pytest.mark.parametrize("name", [f"{SEALED}/a.jsonl", f"x/{SEALED}/deep/a.jsonl", ".env.jsonl",
+                                  "gmail_credentials.jsonl", "gmail_token.jsonl",
+                                  "calendar_token.jsonl", "calendar_write_token.jsonl"])
 def test_a_planted_term_in_an_excluded_file_counts_zero(tmp_path, name):
     _write(tmp_path / name, [_call("t1", "python3 tools/widget.py"), _result("t1")])
     got = _count(tmp_path)
@@ -136,8 +142,8 @@ def test_a_planted_term_in_an_excluded_file_counts_zero(tmp_path, name):
     assert got["scope"]["files"] == 0
 
 
-@pytest.mark.parametrize("extra", [f"../{SEALED}/note.md", "tools/gmail_credentials.json",
-                                   "tools/gmail_token.json", ".env", "app/.env.local"])
+@pytest.mark.parametrize("extra", [f"../{SEALED}/note.md", "app/.env.local", "x\n.env",
+                                   *(f"tools/{x}" for x in CREDENTIAL_FILES)])
 @pytest.mark.parametrize("where", ["command", "result"])
 def test_a_call_or_result_that_touches_an_excluded_path_counts_zero(tmp_path, extra, where):
     command = "python3 tools/widget.py" + (f" {extra}" if where == "command" else "")
@@ -148,7 +154,8 @@ def test_a_call_or_result_that_touches_an_excluded_path_counts_zero(tmp_path, ex
     assert got["scope"]["excluded"] == 1
 
 
-@pytest.mark.parametrize("word", ["os.environ", "my.environment", "venv/bin/python"])
+@pytest.mark.parametrize("word", ["os.environ", "my.environment", ".environment", "venv/bin/python",
+                                  "tools/calendar_fetch.py", "tools/gmail_fetch.py"])
 def test_a_word_that_only_looks_like_an_env_file_still_counts(tmp_path, word):
     _write(tmp_path / "a.jsonl", [_call("t1", f"python3 tools/widget.py {word}"), _result("t1")])
     assert _count(tmp_path)["tools"]["widget.py"]["hits"] == 1
