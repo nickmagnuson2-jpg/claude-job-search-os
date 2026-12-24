@@ -16,6 +16,12 @@ WHAT IT REPORTS for a time window (one run):
     the 11-21 run, the catcher matched 6 of 14 hand-coded failure rows, and many
     candidates are not failures (see output/overnight-112226/S6-C7-report.md). A run's
     failure table is still written by the org; these candidates are its starting list.
+  * push_waits: per branch of each push in the window, the time from the hand-over of the
+    push line to the push (push_wait, read from git's reflog, never from the time
+    of the check). start_from says what the start is: "hand_over", or "line_built" for a line
+    from before --hand-over existed, whose start is the dry run and so is too early.
+  * question_hours: per question queued in the window, the hours from asked to resolved.
+    question_scope states how many events were read, so an empty list is not a failed read.
   * run fields (RUN_FIELDS), which the overnight brief template asks every run to write.
 
 DEFINITIONS (stated here because each one is a choice):
@@ -86,7 +92,9 @@ from hook_runtime import claude_project_dir  # noqa: E402
 # The sealed markers come from the guard by import, never typed or re-parsed here: a rename
 # there breaks tests/scripts/test_run_metrics_sealed.py, not this filter silently (KB-S2).
 import check_sealed_read  # noqa: E402
+import count_report  # noqa: E402
 import meeting_vocab  # noqa: E402
+import swarm_events  # noqa: E402
 import vault_paths  # noqa: E402
 
 
@@ -105,7 +113,7 @@ RUN_FIELDS = (
     "run_id", "window_start", "window_end", "org", "sessions_count", "sessions",
     "org_messages_sent", "nick_prompts_total", "nick_minutes_total",
     "branches", "failure_candidates", "candidates_by_catcher_class", "definitions",
-    "sealed_excluded_total",
+    "sealed_excluded_total", "push_waits", "question_hours", "question_scope",
 )
 SESSION_FIELDS = (
     "name", "session_id", "first", "last", "wall_min", "active_min",
@@ -779,6 +787,82 @@ def worktree_branches(repo: Path) -> dict:
     return out
 
 
+ORIGIN_MAIN = "refs/remotes/origin/main"
+
+
+def push_wait(root: Path, tip: str, shown_at: str | None) -> dict:
+    """The pushed row's time fields for `tip`: pushed_at from git's own record of the push (the
+    first ORIGIN_MAIN reflog entry at that sha with the subject "update by push"), and wait_s
+    from shown_at to it. Never the time of the check: a late check made the wait too long
+    (2026-12-23). When there is no wait to state, no_wait_reason says why."""
+    at = next((t for sha, t, subject in _reflog(root, ORIGIN_MAIN)
+               if sha == tip and subject == "update by push"), None)
+    if at is None:
+        return {"no_wait_reason": f"{ORIGIN_MAIN} has no 'update by push' reflog entry for "
+                                  f"{tip[:8]}, so the time of the push is not known"}
+    pushed = datetime.fromtimestamp(at, tz=timezone.utc)
+    out = {"pushed_at": pushed.isoformat(timespec="seconds")}
+    if shown_at is None:
+        return {**out, "no_wait_reason": "no push line was handed over for this push"}
+    wait = round((pushed - datetime.fromisoformat(shown_at)).total_seconds())
+    if wait < 0:
+        return {**out, "no_wait_reason": "the push is earlier than the hand-over"}
+    return {**out, "wait_s": wait}
+
+
+def push_waits(repo: Path, t0: float, t1: float) -> list:
+    """One entry per branch of each pushed row whose push is inside the window. The wait is
+    computed again from the reflog, so a row whose wait_s was taken at the check is corrected."""
+    shown: dict = {}
+    for r in swarm_events.read(repo, "push_line_shown"):
+        shown.setdefault((r.get("base"), r.get("tip")), r)      # the first counts
+    built = {(r.get("base"), r.get("tip")) for r in swarm_events.read(repo, "push_line_built")}
+    out = []
+    for r in swarm_events.read(repo, "pushed"):
+        key = (r.get("base"), r.get("tip"))
+        shown_at = r.get("shown_at")
+        w = push_wait(repo, r["tip"], shown_at)
+        if not t0 <= parse_ts(w.get("pushed_at") or r["at"]) <= t1:
+            continue
+        for b in r["branches"]:
+            out.append({"branch": b["branch"], "shown_at": shown_at,
+                        "pushed_at": w.get("pushed_at"), "wait_s": w.get("wait_s"),
+                        "no_wait_reason": w.get("no_wait_reason"),
+                        "start_from": None if shown_at is None else
+                        "hand_over" if key in built else "line_built",
+                        "owner_asked": shown.get(key, {}).get("owner_asked")})
+    return out
+
+
+def question_hours(repo: Path, t0: float, t1: float, now: float | None = None) -> tuple[list, dict]:
+    """(entries, scope): the questions registered in the queue inside the window, read through
+    decision_write. An open one has resolved_at None and the hours open until now."""
+    import decision_write as dw
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    scope = {"queued_in_window": 0, "queued_total": 0, "line": None, "problem": None,
+             "not_counted": "questions asked only in a chat box: they are not in the queue"}
+    try:
+        path = dw.paths(dw.resolve_main(repo))["questions"]
+        if not path.is_file():
+            raise dw.Refusal("no_queue", f"{dw.QUESTIONS_REL} not found")
+        events = dw.load_events(path)
+    except (dw.Refusal, OSError) as e:
+        return [], {**scope, "problem": f"the question queue was not read: {e}"}
+    asked = [e for e in events if e.get("type") == "asked"]
+    done = {e["id"]: e["at"] for e in events if e.get("type") == "resolved"}
+    out = []
+    for q in asked:
+        start = parse_ts(q["at"])
+        if t0 <= start <= t1:
+            end = done.get(q["id"])
+            out.append({"id": q["id"], "asked_at": q["at"], "resolved_at": end,
+                        "hours": round(((parse_ts(end) if end else now) - start) / 3600, 2)})
+    return out, {**scope, "queued_in_window": len(out), "queued_total": len(asked),
+                 "line": count_report.format_line(f"asked events in {dw.QUESTIONS_REL}", len(asked),
+                                                  len(out), {"asked outside the window":
+                                                             len(asked) - len(out)})}
+
+
 def build_report(transcripts: Path, repo: Path, start: str, end: str, org_names: set,
                  run_id: str, main_ref: str = "main", idle_cap_min: float = 10,
                  nick_cap_min: float = 10, land_ref: str | None = "refs/remotes/origin/main") -> dict:
@@ -813,6 +897,7 @@ def build_report(transcripts: Path, repo: Path, start: str, end: str, org_names:
             "sent_messages": len(s.sent), "branches": bs, "sealed_excluded": s.sealed_excluded,
         })
     fails = dedupe_failures(fails)
+    questions, question_scope = question_hours(Path(repo), t0, t1)
     by_class = {}
     for f in fails:
         by_class[f["catcher_class"]] = by_class.get(f["catcher_class"], 0) + 1
@@ -826,6 +911,8 @@ def build_report(transcripts: Path, repo: Path, start: str, end: str, org_names:
         "branches": [branch_timing(Path(repo), b, main_ref, land_ref) for b in sorted(branches)],
         "failure_candidates": sorted(fails, key=lambda e: e["ts"]),
         "candidates_by_catcher_class": by_class,
+        "push_waits": push_waits(Path(repo), t0, t1),
+        "question_hours": questions, "question_scope": question_scope,
         "definitions": {"idle_cap_min": idle_cap_min, "nick_cap_min": nick_cap_min,
                         "doc": "see tools/run_metrics.py module docstring, DEFINITIONS"},
     }

@@ -64,8 +64,8 @@ order: branches in no conflicting pair first, then each conflicting pair with it
 
 Writes: none in check mode, except the objects `git merge-tree --write-tree` and `git
 commit-tree` put in the object store (unreferenced, collected by gc). --merge-push writes a
-push_line_shown row when it returns a push line, a dry run included, and --verify-landed a
-pushed row (PUSH_KINDS). It never rebases: a rebase changes the tree
+push_line_built row when it returns a push line, a dry run included, --hand-over a
+push_line_shown row, and --verify-landed a pushed row (PUSH_KINDS). It never rebases: a rebase changes the tree
 and voids the reviews keyed to it (Nick's tree-hash ruling, 2026-11-16).
 
 Exit: 0 every branch ready, 1 any branch not ready (or GitHub unreadable), 2 usage error.
@@ -82,6 +82,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -111,17 +112,26 @@ SUITE_RUN_S = SUITE_WAIT_S + 4 * 3600
 # capacity_probe's slot count, never raise it.
 DEFAULT_JOBS = 3
 SUITE_POLL_S = 2.0
+# Who a suite grant written here names, and how often it is renewed (None: every half grant).
+GRANT_BY = "land_branch --merge-push"
+GRANT_RENEW_S: float | None = None
 
 # How long a push line waits for the owner, from rows (orchestration.md, 2026-12-20: it
-# had to be rebuilt by hand). The kinds are defined here, their only writer and
-# reader, and registered with swarm_events, which writes every row. branches is a list of
-# {branch, tip}. shown_at and wait_s are absent for a single fast-forward: land_branch prints
-# no push line to main for one.
+# had to be rebuilt by hand). The kinds are defined here, their only writer,
+# and registered with swarm_events, which writes every row. branches is a list of
+# {branch, tip}. push_line_built: --merge-push made the line. push_line_shown: --hand-over gave
+# it to the owner, which is where the wait starts (2026-12-23: the dry run wrote it 73 minutes
+# too early). pushed: --verify-landed saw it on GitHub; shown_at and wait_s are absent for a
+# single fast-forward, since land_branch prints no push line to main for one.
 PUSH_KINDS = {
-    "push_line_shown": {"required": ("base", "tip", "branches"), "optional": ()},
-    "pushed": {"required": ("base", "tip", "branches"), "optional": ("shown_at", "wait_s")},
+    "push_line_built": {"required": ("base", "tip", "branches", "line"), "optional": ()},
+    "push_line_shown": {"required": ("base", "tip", "branches"), "optional": ("owner_asked",)},
+    "pushed": {"required": ("base", "tip", "branches"),
+               "optional": ("shown_at", "pushed_at", "wait_s", "no_wait_reason")},
 }
 swarm_events.KINDS.update(PUSH_KINDS)
+# Local hours in which a push line may be handed over: from 07:00 up to 22:00 (RULING Q362).
+PUSH_HOURS = (7, 22)
 
 
 def poll_sleep() -> None:
@@ -200,24 +210,72 @@ def capacity_reading() -> dict:
     return {"mem_free_pct": mem, "load1": load1, "slots": cp.slots(mem, load1)}
 
 
-def suite_start_refusal(main: Path, tool: Path, branch: str, wt: str,
-                        reading: dict) -> str | None:
-    """Why this branch's suite may not start now, else None. merge-push is the slot grant for
-    every suite it starts (overnight-brief rule 16), so it asks the branch's lock first and,
-    while the organizer's heavy-job gate is on, writes the grant row check_heavy_grant reads."""
+class SuiteGrant:
+    """The heavy_grant row of one suite land_branch runs, in force from start() to end().
+
+    merge-push is the slot grant for every suite it starts (overnight-brief rule 16), so while
+    the organizer's heavy-job gate is on it writes the row check_heavy_grant and the cap read.
+    A suite can outlast the longest grant (it may queue SUITE_WAIT_S for a lock first), so a
+    thread writes the grant again every half grant until end(), which releases it. Before
+    2026-12-23 the grant was the default 20 minutes, under a 47 to 62 minute suite, and was
+    never released."""
+
+    def __init__(self, main: Path, wt, note: str):
+        self.main, self.wt, self.note = main, str(wt), note
+        self._over = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _write(self, reading: dict) -> None:
+        import heavy_grant as hg
+        hg.grant("suite", self.wt, mem_free_pct=reading["mem_free_pct"], load1=reading["load1"],
+                 by=GRANT_BY, minutes=hg.MAX_MINUTES, note=self.note)
+
+    def start(self, reading: dict | None = None) -> str | None:
+        """None when the suite may run, else why it may not. No row while the gate is off."""
+        import heavy_grant as hg
+        if not hg.gate_active(self.main):
+            return None
+        try:
+            reading = reading or capacity_reading()
+            self._write(reading)
+        except (hg.GrantError, OSError, TypeError) as e:
+            return f"heavy-job gate is on and the grant was not written ({e}): no suite started"
+        self._thread = threading.Thread(target=self._renew, args=(reading,), daemon=True)
+        self._thread.start()
+        return None
+
+    def _renew(self, reading: dict) -> None:
+        import heavy_grant as hg
+        every = GRANT_RENEW_S or hg.MAX_MINUTES * 60 / 2
+        while not self._over.wait(every):
+            try:
+                self._write(reading)
+            except (hg.GrantError, OSError) as e:
+                print(f"land_branch: the suite grant of {self.wt} was not renewed: {e}",
+                      file=sys.stderr)
+
+    def end(self) -> None:
+        """Stop renewing, then release. Safe to call twice, and after a refused start()."""
+        if self._thread is None:
+            return
+        self._over.set()
+        self._thread.join()
+        self._thread = None
+        import heavy_grant as hg
+        try:
+            hg.release("suite", self.wt, by=GRANT_BY, repo=self.main)
+        except (hg.GrantError, OSError) as e:
+            print(f"land_branch: the suite grant of {self.wt} was not released: {e}",
+                  file=sys.stderr)
+
+
+def suite_start_refusal(main: Path, tool: Path, branch: str) -> str | None:
+    """Why this branch's suite may not start now, else None: its lock is asked first."""
     rc, out, err = run([sys.executable, str(tool), "status", "--branch", branch,
                         "--repo-root", str(main)], cwd=main)
     if rc != 0:
         return (f"suite_record status --branch {branch} rc {rc} (1 held, 2 lock not found): "
                 f"no suite started. {tail(out + err, 2)}")
-    import heavy_grant as hg
-    if not hg.gate_active(main):
-        return None
-    try:
-        hg.grant("suite", wt, mem_free_pct=reading["mem_free_pct"], load1=reading["load1"],
-                 by="land_branch --merge-push", note=f"per-branch suite for {branch}")
-    except (hg.GrantError, OSError, TypeError) as e:
-        return f"heavy-job gate is on and the grant was not written ({e}): no suite started"
     return None
 
 
@@ -270,12 +328,14 @@ def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple
         return out
     logs = Path(tempfile.mkdtemp(prefix="land-branch-suites-"))
     running: dict = {}
+    grants: dict[str, SuiteGrant] = {}
     try:
         while queue or running:
             while queue and len(running) < limit:
                 b = queue.pop(0)
                 tip, wt = todo[b]
-                why = suite_start_refusal(main, tool, b, wt, reading)
+                grants[b] = SuiteGrant(main, wt, f"per-branch suite for {b}")
+                why = suite_start_refusal(main, tool, b) or grants[b].start(reading)
                 if why:
                     out[b] = {"state": "held", "rc": None, "log": None, "code": None,
                               "hold": why}
@@ -297,6 +357,7 @@ def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple
                     continue
                 fh.close()
                 del running[b]
+                grants[b].end()
                 text = log.read_text(encoding="utf-8", errors="replace")
                 out[b] = {"state": "reused" if rc == 0 and suite_reused(text) else
                           "started" if rc == 0 else "failed",
@@ -319,6 +380,8 @@ def start_branch_suites(main: Path, tool: Path, base: str, todo: dict[str, tuple
                 proc.wait()
             fh.close()
             out[b]["rc"] = proc.returncode
+        for g in grants.values():      # after every child has exited: a no-op for ended ones
+            g.end()
     for b, r in out.items():
         if r["state"] in ("started", "reused", "failed") and not r["hold"]:
             tip, wt = todo[b]
@@ -1621,7 +1684,7 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
 
     A real run writes: the copied ledger rows into the main checkout, and the suite record.
     A dry run writes neither (objects in the store aside). Either one writes a
-    push_line_shown row when it returns a push line. A dry run judges with the tools/ next
+    push_line_built row when it returns a push line; hand_over writes the shown row. A dry run judges with the tools/ next
     to this file, so a new gate can be tried before it lands; a real run judges only with
     the main checkout's tools/ and only when they are current GitHub main."""
     gh = gh or gh_json
@@ -1744,8 +1807,16 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
         rep["backfill"]["written"] = True
         cross, audit = [], []
     if want_suite:
-        rc, out, err = run(suite_run_argv(gate_tools / "suite_record.py", cur, base, main),
-                           cwd=main, timeout=SUITE_RUN_S)
+        grant = SuiteGrant(main, main, f"chain suite on {short(cur)}")
+        why = grant.start()
+        if why:
+            rep["refusals"].append(f"full suite on the merged tree: {why}")
+            return rep
+        try:
+            rc, out, err = run(suite_run_argv(gate_tools / "suite_record.py", cur, base, main),
+                               cwd=main, timeout=SUITE_RUN_S)
+        finally:
+            grant.end()
         rep["suite"] = {"rc": rc, "ok": rc == 0, "tail": tail(out + err, 40),
                         "reused": rc == 0 and suite_reused(out)}
         if rc != 0:
@@ -1768,14 +1839,7 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
     if not g["ok"]:
         rep["refusals"].append(f"push gate rc {g['rc']}: {g.get('reason')}")
         return rep
-    try:
-        swarm_events.append(main, "push_line_shown", base=base, tip=cur,
-                            branches=[{"branch": b["branch"], "tip": b["tip"]}
-                                      for b in rep["built"]])
-    except (swarm_events.EventError, OSError) as e:
-        rep["refusals"].append(f"no push line: its push_line_shown row was not written: {e}")
-        return rep
-    rep["commands"] = [
+    commands = [
         "! " + render_command(["git", Raw("-C"), main, "push", "origin", f"{cur}:refs/heads/main"]),
         ff_main_command(main, cur),
         "! " + render_command(["PYTHONIOENCODING=utf-8", "python3", f"{main}/tools/land_branch.py",
@@ -1783,7 +1847,15 @@ def _merge_push(root: Path, branches: list[str], *, dry_run: bool, gh=None,
     ]
     # R9 (design 120426 C2): the same commands as ONE line for the morning clipboard, one
     # leading "!", each next command run only if the one before it succeeded.
-    rep["push_line"] = "! " + " && ".join(c.removeprefix("! ") for c in rep["commands"])
+    line = "! " + " && ".join(c.removeprefix("! ") for c in commands)
+    try:
+        swarm_events.append(main, "push_line_built", base=base, tip=cur, line=line,
+                            branches=[{"branch": b["branch"], "tip": b["tip"]}
+                                      for b in rep["built"]])
+    except (swarm_events.EventError, OSError) as e:
+        rep["refusals"].append(f"no push line: its push_line_built row was not written: {e}")
+        return rep
+    rep["commands"], rep["push_line"] = commands, line
     rep["ok"] = True
     return rep
 
@@ -1884,6 +1956,73 @@ def render_merge_push(rep: dict) -> str:
     return "\n".join(out)
 
 
+def copy_line(line: str) -> bool:
+    """Put the line on the clipboard and read it back (open_draft's one clipboard check)."""
+    import open_draft
+    return open_draft.copy_text_to_clipboard(line)
+
+
+def notify(title: str, text: str) -> str | None:
+    """One macOS notification; None when it was sent, else the problem."""
+    from outside_text import osascript_argv
+    try:
+        rc, _, err = run(osascript_argv(
+            ["display notification (item 2 of argv) with title (item 1 of argv)"], title, text),
+            timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return str(e)
+    return None if rc == 0 else err.strip() or f"osascript rc {rc}"
+
+
+def hand_over(root: Path, path: Path, *, owner_asked: str | None = None,
+              now: datetime | None = None) -> dict:
+    """Give the owner the push line --push-line-file saved: clipboard, push_line_shown row,
+    notification, in that order, so a row never says a line was shown that was not copied and
+    a notification never announces a line with no row. The file must hold a line that a
+    push_line_built row holds: an edited or older-format line has no range to record."""
+    res = {"ok": False, "problems": [], "warnings": [], "branches": []}
+    try:
+        line = Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as e:
+        res["problems"].append(f"push line file not readable: {e}")
+        return res
+    built = [r for r in swarm_events.read(root, "push_line_built") if r.get("line") == line]
+    if not line or not built:
+        res["problems"].append(f"{path} does not hold a push line that a --merge-push run built "
+                               "(no push_line_built row has this text); run the dry run again")
+        return res
+    if owner_asked is not None and not owner_asked.strip():
+        res["problems"].append("--owner-asked needs a reason: what the owner asked for, and when")
+        return res
+    hour = (now or datetime.now()).hour
+    if not PUSH_HOURS[0] <= hour < PUSH_HOURS[1] and owner_asked is None:
+        res["problems"].append(
+            f"push lines are handed over from {PUSH_HOURS[0]:02d}:00 to {PUSH_HOURS[1]}:00 "
+            "(RULING Q362); when the owner asked for it now, add --owner-asked REASON")
+        return res
+    if not copy_line(line):
+        res["problems"].append("the clipboard does not hold the push line (pbcopy failed or "
+                               "pbpaste read something else back); nothing recorded")
+        return res
+    row = {k: built[-1][k] for k in ("base", "tip", "branches")}
+    if owner_asked is not None:
+        row["owner_asked"] = owner_asked.strip()
+    try:
+        shown = swarm_events.append(root, "push_line_shown", **row)
+    except (swarm_events.EventError, OSError) as e:
+        res["problems"].append(f"the push_line_shown row was not written: {e}. The line is on "
+                               "the clipboard; do not give it to the owner before this command "
+                               "succeeds, or its landing record is refused")
+        return res
+    res.update(ok=True, shown_at=shown["at"], push_line=line,
+               branches=[b["branch"] for b in row["branches"]])
+    problem = notify("Push line ready", f"{len(res['branches'])} branch(es): "
+                     + ", ".join(res["branches"]) + ". It is on the clipboard.")
+    if problem:
+        res["warnings"].append(f"no notification was sent ({problem}); tell the owner")
+    return res
+
+
 def verify_landed(root: Path, rng: str, gh=None) -> dict:
     """After the push: every merged tip and the chain tip are on GitHub main (compare
     behind_by 0, repo named explicitly, F14); a key-resolved allowlist parses on GitHub
@@ -1970,14 +2109,15 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     if shown is None and not ff:
         res["problems"].append(
             f"landing record not written: no push_line_shown row for {tip} in "
-            f"{swarm_events.EVENTS}, so this push line did not come from a --merge-push run "
-            "that recorded it. The push itself LANDED: every tip is on GitHub main. The "
+            f"{swarm_events.EVENTS}, so this push line was not given out by --hand-over. "
+            "The push itself LANDED: every tip is on GitHub main. The "
             f"record:\n## {title}\n\n" + "\n".join(repair))
         return res
     if not any(r.get("tip") == tip for r in swarm_events.read(events_root, "pushed")):
         if shown:
-            waited = datetime.now(timezone.utc) - datetime.fromisoformat(shown["at"])
-            row.update(shown_at=shown["at"], wait_s=round(waited.total_seconds()))
+            row["shown_at"] = shown["at"]
+        import run_metrics      # the push time is read there, once (stack_check's rule)
+        row.update(run_metrics.push_wait(root, tip, row.get("shown_at")))
         try:
             swarm_events.append(events_root, "pushed", **row)
         except (swarm_events.EventError, OSError) as e:
@@ -2047,6 +2187,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS, metavar="N",
                     help="with --merge-push --dry-run --suite: at most N per-branch suites at "
                          "once; lowers capacity_probe's slot count, never raises it")
+    ap.add_argument("--hand-over", metavar="PATH", default=None,
+                    help="give the owner the push line saved in PATH: clipboard, "
+                         "push_line_shown row, one notification")
+    ap.add_argument("--owner-asked", metavar="REASON", default=None,
+                    help="with --hand-over outside the push hours: the owner asked for it now")
     ap.add_argument("--verify-landed", metavar="BASE..TIP", default=None)
     ap.add_argument("--repo-root", default=".")
     try:
@@ -2062,12 +2207,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.push_line_file and not (args.merge_push and args.dry_run):
         print("--push-line-file needs --merge-push --dry-run", file=sys.stderr)
         return 2
+    if args.owner_asked is not None and not args.hand_over:
+        print("--owner-asked needs --hand-over", file=sys.stderr)
+        return 2
     rc, top, _ = git(["rev-parse", "--show-toplevel"], args.repo_root)
     if rc != 0:
         print(f"not a git repository: {args.repo_root}", file=sys.stderr)
         return 2
     root = Path(top.strip())
     install_term_handler()
+    if args.hand_over:
+        res = hand_over(root, Path(args.hand_over), owner_asked=args.owner_asked)
+        print(json.dumps(res, indent=2) if args.json else "\n".join(
+            [f"HANDED OVER at {res['shown_at']}: {', '.join(res['branches'])}; the line is on "
+             "the clipboard"] + [f"  warning: {w}" for w in res["warnings"]] if res["ok"] else
+            ["NOT HANDED OVER:"] + [f"  - {p}" for p in res["problems"]]))
+        return 0 if res["ok"] else 1
     if args.verify_landed:
         res = verify_landed(root, args.verify_landed)
         head = ("LANDED; landing record failed:" if res.get("landed") else "NOT LANDED:")

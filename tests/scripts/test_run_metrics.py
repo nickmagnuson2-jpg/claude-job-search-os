@@ -1003,3 +1003,131 @@ def test_the_sealed_window_boundary_ignores_a_queued_message(tmp_path, sealed_ma
     assert len(sa.typed_lines) == len(sb.typed_lines) == 8
     assert 5 not in sb.typed_lines                       # the queued record's line is no turn boundary
     assert sb.turn_of_line[5] == sa.turn_of_line[4] == 3
+
+
+# ---------------------------------------------------------------- push waits and question hours
+
+def _event(repo, **row):
+    f = repo / "output" / "swarm-events.jsonl"
+    f.parent.mkdir(exist_ok=True)
+    with f.open("a") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def _pushed_tip(repo, name, when, subject="update by push"):
+    """A new commit on main that git records as pushed at `when`."""
+    _commit(repo, name, "2026-01-10T08:00:00Z")
+    sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "--create-reflog", "-m", subject, "refs/remotes/origin/main", sha,
+         env=_env(when))
+    return sha
+
+
+SPAN = tuple(map(rm.parse_ts, ("2026-01-10T10:00:00Z", "2026-01-10T12:00:00Z")))
+TWO = [{"branch": "a", "tip": "1"}, {"branch": "b", "tip": "2"}]
+
+
+@pytest.mark.parametrize("built,asked,start_from", [
+    (True, None, "hand_over"), (True, "at the desk", "hand_over"), (False, None, "line_built")])
+def test_push_waits_has_one_entry_per_branch_with_the_reflog_time(repo, built, asked, start_from):
+    """The row's own wait_s, taken at a late check, is not repeated."""
+    tip = _pushed_tip(repo, "p", "2026-01-10T10:40:00Z")
+    key = {"base": "0", "tip": tip, "branches": TWO}
+    if built:
+        _event(repo, kind="push_line_built", at="2026-01-10T09:00:00+00:00", line="! x", **key)
+    _event(repo, kind="push_line_shown", at="2026-01-10T10:10:00+00:00", **key,
+           **({"owner_asked": asked} if asked else {}))
+    _event(repo, kind="push_line_shown", at="2026-01-10T10:20:00+00:00", owner_asked="later", **key)
+    _event(repo, kind="pushed", at="2026-01-10T13:00:00+00:00", wait_s=9999,
+           shown_at="2026-01-10T10:10:00+00:00", **key)
+    assert rm.push_waits(repo, *SPAN) == [
+        {"branch": b, "shown_at": "2026-01-10T10:10:00+00:00",
+         "pushed_at": "2026-01-10T10:40:00+00:00", "wait_s": 1800, "no_wait_reason": None,
+         "start_from": start_from, "owner_asked": asked} for b in ("a", "b")]
+
+
+def test_push_waits_without_a_reflog_entry_states_no_wait(repo):
+    tip = _pushed_tip(repo, "p", "2026-01-10T10:40:00Z", subject="fetch origin")
+    _event(repo, kind="pushed", at="2026-01-10T11:00:00+00:00", base="0", tip=tip, wait_s=5,
+           shown_at="2026-01-10T10:10:00+00:00", branches=TWO[:1])
+    (w,) = rm.push_waits(repo, *SPAN)
+    assert w["wait_s"] is None and w["pushed_at"] is None
+    assert "has no 'update by push' reflog entry" in w["no_wait_reason"]
+
+
+def test_a_fast_forward_push_has_no_start(repo):
+    tip = _pushed_tip(repo, "p", "2026-01-10T10:40:00Z")
+    _event(repo, kind="pushed", at="2026-01-10T11:00:00+00:00", base="0", tip=tip, branches=TWO[:1])
+    (w,) = rm.push_waits(repo, *SPAN)
+    assert (w["shown_at"], w["wait_s"], w["start_from"]) == (None, None, None)
+    assert w["pushed_at"] == "2026-01-10T10:40:00+00:00"
+
+
+@pytest.mark.parametrize("when,inside", [
+    ("2026-01-10T09:59:59Z", False), ("2026-01-10T10:00:00Z", True),
+    ("2026-01-10T12:00:00Z", True), ("2026-01-10T12:00:01Z", False)])
+def test_the_push_time_decides_the_window_not_the_check(repo, when, inside):
+    tip = _pushed_tip(repo, "p", when)
+    _event(repo, kind="pushed", at="2026-01-10T11:00:00+00:00", base="0", tip=tip, branches=TWO)
+    assert len(rm.push_waits(repo, *SPAN)) == (2 if inside else 0)
+
+
+def _queue(repo, *events):
+    f = repo / "data" / "run-manifest" / "questions.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("".join((e if isinstance(e, str) else json.dumps(e)) + "\n" for e in events))
+
+
+def _ask(qid, at):
+    return {"type": "asked", "id": qid, "at": at}
+
+
+def test_question_hours_lists_the_questions_asked_in_the_window(repo):
+    _queue(repo, _ask("Q1", "2026-01-10T09:59:59+00:00"), _ask("Q2", "2026-01-10T10:00:00+00:00"),
+           _ask("Q3", "2026-01-10T12:00:00+00:00"), _ask("Q4", "2026-01-10T12:00:01+00:00"),
+           {"type": "picked", "id": "Q3", "at": "2026-01-10T12:30:00+00:00"},
+           {"type": "resolved", "id": "Q2", "at": "2026-01-10T14:15:00+00:00"},
+           {"type": "resolved", "id": "Q1", "at": "2026-01-10T11:00:00+00:00"})
+    got, scope = rm.question_hours(repo, *SPAN, now=rm.parse_ts("2026-01-10T15:00:00Z"))
+    assert got == [
+        {"id": "Q2", "asked_at": "2026-01-10T10:00:00+00:00",
+         "resolved_at": "2026-01-10T14:15:00+00:00", "hours": 4.25},
+        {"id": "Q3", "asked_at": "2026-01-10T12:00:00+00:00", "resolved_at": None, "hours": 3.0}]
+    assert (scope["queued_in_window"], scope["queued_total"], scope["problem"]) == (2, 4, None)
+    assert scope["line"].endswith(
+        "| population 4 | included 2 | excluded: asked outside the window 2")
+
+
+def test_an_open_question_is_counted_until_now_by_default(repo):
+    _queue(repo, _ask("Q1", "2026-01-10T11:00:00+00:00"))
+    ((q,), _) = rm.question_hours(repo, *SPAN)
+    want = (datetime.now(timezone.utc).timestamp() - rm.parse_ts(q["asked_at"])) / 3600
+    assert q["hours"] == pytest.approx(want, abs=0.05)
+
+
+@pytest.mark.parametrize("events,problem", [
+    ([_ask("Q1", "2026-01-01T00:00:00+00:00")], None),
+    ([_ask("Q1", "2026-01-10T11:00:00+00:00"), "not json"], "corrupt"),
+    (None, "not found")], ids=["none in the window", "corrupt", "no queue file"])
+def test_an_empty_question_list_says_what_was_read(repo, events, problem):
+    if events is not None:
+        _queue(repo, *events)
+    got, scope = rm.question_hours(repo, *SPAN)
+    assert got == [] and scope["queued_in_window"] == 0
+    assert "chat box" in scope["not_counted"]
+    if problem is None:
+        assert scope["problem"] is None and scope["queued_total"] == 1
+    else:
+        assert "the question queue was not read" in scope["problem"] and scope["line"] is None
+
+
+def test_the_report_carries_the_waits_and_the_question_hours(tmp_path, repo):
+    tdir = tmp_path / "t"
+    tdir.mkdir()
+    tip = _pushed_tip(repo, "p", "2026-01-10T10:40:00Z")
+    _event(repo, kind="pushed", at="2026-01-10T11:00:00+00:00", base="0", tip=tip, branches=TWO)
+    _queue(repo, _ask("Q9", "2026-01-10T10:30:00+00:00"))
+    rep = rm.build_report(tdir, repo, "2026-01-10T10:00:00Z", "2026-01-10T12:00:00Z", set(), "r")
+    assert [w["branch"] for w in rep["push_waits"]] == ["a", "b"]
+    assert [q["id"] for q in rep["question_hours"]] == ["Q9"]
+    assert rep["question_scope"]["queued_in_window"] == 1

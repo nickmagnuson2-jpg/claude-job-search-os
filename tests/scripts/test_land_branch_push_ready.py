@@ -1,8 +1,9 @@
-"""land_branch's landing records and early refusals (swarm 122226 S3): the push_line_shown and
+"""land_branch's landing records and early refusals (swarm 122226 S3): the push_line_built and
 pushed rows, a dirty main checkout, the docs test on the merged tree, and the fetch line."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,14 @@ def _events(mp, kind):
     return se.read(mp["root"], kind)
 
 
+def pushed_at(mp, tip, when, subject="update by push"):
+    """git's record that `tip` was pushed at `when` (GIT_COMMITTER_DATE sets the reflog time)."""
+    env = {**os.environ, "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+           "GIT_COMMITTER_DATE": when.isoformat(timespec="seconds")}
+    subprocess.run(["git", "-C", str(mp["root"]), "update-ref", "--create-reflog", "-m", subject,
+                    "refs/remotes/origin/main", tip], check=True, env=env)
+
+
 def _record_file(mp):
     f = mp["root"] / "data" / "workstreams" / "orchestration.md"
     f.parent.mkdir(parents=True)
@@ -41,10 +50,12 @@ def _verify(mp, rep):
                             gh=gh_landed(rep["chain_tip"], {}))
 
 
-def test_a_push_line_writes_one_shown_row(mp):
-    rep = built_chain(mp)
+def test_a_push_line_writes_one_built_row_and_no_shown_row(mp):
+    rep = built_chain(mp, shown=False)
     assert rep["push_line"]
-    (row,) = _events(mp, "push_line_shown")
+    assert _events(mp, "push_line_shown") == []
+    (row,) = _events(mp, "push_line_built")
+    assert row["line"] == rep["push_line"]
     assert (row["base"], row["tip"]) == (mp["base"], rep["chain_tip"])
     assert row["branches"] == [{"branch": b["branch"], "tip": b["tip"]} for b in rep["built"]]
     at = datetime.fromisoformat(row["at"])
@@ -52,7 +63,7 @@ def test_a_push_line_writes_one_shown_row(mp):
 
 
 @pytest.mark.parametrize("why", ["no suite", "gate blocks", "held"])
-def test_no_push_line_writes_no_shown_row(mp, monkeypatch, why):
+def test_no_push_line_writes_no_built_row(mp, monkeypatch, why):
     if why == "held":
         branch(mp, "one", {"one.py": "x = 1\n"})          # no description
     else:
@@ -62,11 +73,11 @@ def test_no_push_line_writes_no_shown_row(mp, monkeypatch, why):
         monkeypatch.setenv("LB_PUSH_GATE_RC", "1")
     rep = run_mp(mp, ["one"], want_suite=why != "no suite")
     assert rep["push_line"] is None and rep["refusals"]
-    assert _events(mp, "push_line_shown") == []
+    assert _events(mp, "push_line_built") == []
 
 
 @pytest.mark.parametrize("err", [se.EventError("bad row"), OSError("disk full")])
-def test_a_shown_row_that_cannot_be_written_means_no_push_line(mp, monkeypatch, err):
+def test_a_built_row_that_cannot_be_written_means_no_push_line(mp, monkeypatch, err):
     ready_branch(mp, "one", {"one.py": "x = 1\n"})
 
     def refuse(*a, **k):
@@ -74,17 +85,17 @@ def test_a_shown_row_that_cannot_be_written_means_no_push_line(mp, monkeypatch, 
     monkeypatch.setattr(se, "append", refuse)
     rep = run_mp(mp, ["one"])
     assert not rep["ok"] and rep["push_line"] is None and rep["commands"] == []
-    assert rep["refusals"] == [f"no push line: its push_line_shown row was not written: {err}"]
+    assert rep["refusals"] == [f"no push line: its push_line_built row was not written: {err}"]
 
 
 def test_refuses_landed_record_without_push_line_shown_row(mp):
-    rep = built_chain(mp)
+    rep = built_chain(mp, shown=False)
     record = _record_file(mp)
-    se.events_path(mp["root"]).unlink()
     res = _verify(mp, rep)
     assert not res["ok"] and res["landed"] is True
     (problem,) = res["problems"]
     assert f"no push_line_shown row for {rep['chain_tip']}" in problem
+    assert "not given out by --hand-over" in problem
     assert "The push itself LANDED" in problem
     assert "## merge-push landed 2 branch(es)" in problem and "Landing verified" in problem
     assert record.read_text() == "# Orchestration\n"
@@ -95,9 +106,8 @@ def test_refuses_landed_record_without_push_line_shown_row(mp):
 def test_a_shown_row_for_another_range_does_not_count(mp, field):
     rep = built_chain(mp)
     _record_file(mp)
-    p = se.events_path(mp["root"])
-    row = json.loads(p.read_text())
-    p.write_text(json.dumps({**row, field: FAKE_SHA}) + "\n")
+    (row,) = _events(mp, "push_line_shown")
+    se.events_path(mp["root"]).write_text(json.dumps({**row, field: FAKE_SHA}) + "\n")
     assert "no push_line_shown row" in _verify(mp, rep)["problems"][0]
 
 
@@ -105,16 +115,17 @@ def test_verify_landed_writes_the_pushed_row_with_the_wait(mp):
     rep = built_chain(mp)
     record = _record_file(mp)
     p = se.events_path(mp["root"])
-    row = json.loads(p.read_text())
+    (row,) = _events(mp, "push_line_shown")
     shown = datetime.now(timezone.utc) - timedelta(hours=3)
     first = {**row, "at": shown.isoformat(timespec="seconds")}
+    pushed_at(mp, rep["chain_tip"], shown + timedelta(hours=2))
     p.write_text(json.dumps(first) + "\n" + json.dumps(row) + "\n")     # shown twice: the first counts
     assert _verify(mp, rep)["ok"]
     (pushed,) = _events(mp, "pushed")
     assert (pushed["base"], pushed["tip"]) == (mp["base"], rep["chain_tip"])
     assert pushed["branches"] == row["branches"]
     assert pushed["shown_at"] == first["at"]
-    assert 3 * 3600 <= pushed["wait_s"] < 3 * 3600 + 300
+    assert pushed["wait_s"] == 2 * 3600          # to the push, not to this check
     assert "merge-push landed 2 branch(es)" in record.read_text()
 
 
@@ -150,7 +161,8 @@ def test_a_single_fast_forward_needs_no_shown_row_and_records_no_wait(mp):
 
 
 def test_push_kinds_are_defined_once_and_registered():
-    for kind in ("push_line_shown", "pushed"):
+    assert set(lb.PUSH_KINDS) == {"push_line_built", "push_line_shown", "pushed"}
+    for kind in lb.PUSH_KINDS:
         assert se.KINDS[kind] is lb.PUSH_KINDS[kind]
         assert f'"{kind}": {{' not in (REPO / "tools" / "swarm_events.py").read_text()
 

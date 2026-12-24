@@ -1431,13 +1431,21 @@ def gh_landed(heads_main, behind: dict, allow_text=None):
     return gh
 
 
-def built_chain(mp, allow=False):
+def built_chain(mp, allow=False, shown=True):
+    """A built chain of two branches. shown: its line was handed over to the owner, as a row
+    (test_land_branch_hand_over.py tests the command that writes it)."""
     a = mc.ALLOWLIST
     files1 = {a: '{\n  "k::one": "r1"\n}\n'} if allow else {"one.py": "x = 1\n"}
     files2 = {a: '{\n  "k::two": "r2"\n}\n'} if allow else {"two.py": "y = 2\n"}
     ready_branch(mp, "one", files1)
     ready_branch(mp, "two", files2)
-    return run_mp(mp, ["one", "two"])
+    rep = run_mp(mp, ["one", "two"])
+    if shown:
+        lb.swarm_events.append(mp["root"], "push_line_shown", base=mp["base"],
+                               tip=rep["chain_tip"],
+                               branches=[{"branch": b["branch"], "tip": b["tip"]}
+                                         for b in rep["built"]])
+    return rep
 
 
 def test_verify_landed_ok_appends_landing_record(mp):
