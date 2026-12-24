@@ -516,7 +516,7 @@ def write_outreach_row(capture_id: str) -> dict | None:
         # and only then: a row since moved to Replied is left alone.
         if meta["outreach_row"].get("reverted"):
             result = _set_row_status(meta, ROW_STATUS)
-            if result != ROW_STATUS:
+            if result.startswith("ERROR"):
                 raise CaptureError(result.removeprefix("ERROR: "))
             meta["outreach_row"] = {k: v for k, v in meta["outreach_row"].items()
                                     if k != "reverted"}
@@ -536,8 +536,10 @@ def write_outreach_row(capture_id: str) -> dict | None:
 
 
 def _set_row_status(meta: dict, status: str) -> str:
-    """Set the status of the row this capture wrote, in process. Returns the status, or an
-    ERROR string when the row could not be changed. Sent needs the entry's proof line."""
+    """Set the status of the row this capture wrote, in process. Returns the status that the
+    row has now, or an ERROR string when it could not be changed. Sent needs the entry's proof
+    line. A row that moved on (Replied, Bounced) is left alone: that is right for a re-send,
+    and an ERROR for a send taken back, because the row still counts as a send."""
     import outreach_status
     link = meta.get("networking") or {}
     row = meta.get("outreach_row") or {}
@@ -553,13 +555,15 @@ def _set_row_status(meta: dict, status: str) -> str:
             # set_status matches the type of the Artifact cell, not the whole `type:ref`.
             kind = link["artifact"].split(":", 1)[0]
             code, out = outreach_status.set_status(root / OUTREACH_LOG, who, row["date"],
-                                                   kind, status)
+                                                   kind, status, True)
     except outreach_status.LogError as exc:
         return f"ERROR: the outreach-log row could not be set to {status} ({exc})"
     if code != 0 or not out.get("ok"):
         return (f"ERROR: the outreach-log row could not be set to {status} "
                 f"({out.get('reason') or 'refused'})")
-    return status
+    if status != ROW_STATUS and out["after"] != status:
+        return f"ERROR: the outreach-log row says {out['after']}, so it was left alone"
+    return out["after"]
 
 
 def _row_failure(capture_id: str, exc: Exception) -> str:
@@ -568,8 +572,8 @@ def _row_failure(capture_id: str, exc: Exception) -> str:
 
 
 def _revert_failure(capture_id: str, problem: str) -> str:
-    return (f"{problem}. The capture is recorded as not-sent. Run `draft_capture.py confirm "
-            f"{capture_id} not-sent --force` again to finish.")
+    return (f"{problem}. The capture is recorded as not-sent. When the row can be changed, run "
+            f"`draft_capture.py confirm {capture_id} not-sent --force` again to finish.")
 
 
 def resolve(capture_id: str) -> str:

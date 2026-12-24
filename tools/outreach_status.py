@@ -297,10 +297,12 @@ def _public(row: dict) -> dict:
 
 
 def set_status(path: Path, recipient: str, date: str, artifact: str | None,
-               new_status: str) -> tuple[int, dict]:
+               new_status: str, only_open: bool = False) -> tuple[int, dict]:
     """Set one row's Status cell, addressed by (recipient AND date [AND artifact]).
 
     `artifact` is optional, for messages that carry none; then two rows on the date refuse.
+    `only_open`: a row that is no longer Drafted, Sent or Delivered (a reply came in, it
+    bounced) is not written. The answer is ok, with its own status as `after`.
     """
     def select(rows):
         resolution, matched, candidates = resolve_recipient(rows, recipient, None)
@@ -316,6 +318,10 @@ def set_status(path: Path, recipient: str, date: str, artifact: str | None,
             if len(targets) > 1:
                 reason += "; narrow it with --artifact"
             return _refuse(reason, [_public(r) for r in targets])
+        now = targets[0]["status"]
+        if only_open and canonical_status(now) not in OPEN_STATUSES:
+            return 0, {"action": "set-status", "row": _public(targets[0]),
+                       "before": now, "after": now, "ok": True}
         return targets[0]
 
     return write_status(path, select, new_status)
@@ -425,10 +431,10 @@ def entry_has_proof(networking_path: Path, name: str, date: str) -> bool:
 
 def set_sent_with_proof(path: Path, networking_path: Path, recipient: str, date: str,
                         kind: str = "") -> tuple[int, dict]:
-    """Set the recipient's row dated `date` to Sent, when the entry holds a proof line."""
+    """Set the recipient's open row dated `date` to Sent, when the entry holds a proof line."""
     if not entry_has_proof(networking_path, recipient, date):
         return 2, {"action": "set-status", **SENT_REFUSAL}
-    return set_status(path, recipient, date, None, "Sent")
+    return set_status(path, recipient, date, None, "Sent", True)
 
 
 def append_sent_row(path: Path, networking_path: Path, values: dict) -> tuple[int, dict]:

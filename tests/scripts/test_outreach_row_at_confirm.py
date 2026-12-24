@@ -464,6 +464,54 @@ def test_a_reconfirm_leaves_a_row_that_moved_on_alone(tmp_path):
     assert new_rows(tmp_path)[0]["status"] == "Replied"
 
 
+def _set_row(tmp_path, status):
+    row = new_rows(tmp_path)[0]
+    code, out = outreach_status.set_status(tmp_path / "data/outreach-log.md", "Jane Doe",
+                                           row["date"], None, status)
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("artifact", ["none", "page:output/acme/BUILD-LOG.md"])
+@pytest.mark.parametrize("later", ["Replied", "Bounced", "No reply"])
+def test_a_resend_after_a_forced_not_sent_leaves_a_row_that_moved_on_alone(
+        tmp_path, later, artifact):
+    cid = capture()
+    log_draft(tmp_path, cid, artifact=artifact)
+    confirm(cid, "unchanged")
+    confirm(cid, "not-sent", force=True)
+    _set_row(tmp_path, later)
+    out = confirm(cid, "unchanged", force=True)
+    assert new_rows(tmp_path)[0]["status"] == later
+    assert "reverted" not in out["outreach_row"]
+    assert "reverted" not in dc.read_meta(cid)["outreach_row"]
+
+
+@pytest.mark.parametrize("artifact", ["none", "page:output/acme/BUILD-LOG.md"])
+@pytest.mark.parametrize("later", ["Replied", "Bounced", "No reply"])
+def test_a_forced_not_sent_leaves_a_row_that_moved_on_alone_and_says_so(
+        tmp_path, capsys, later, artifact):
+    cid = capture()
+    log_draft(tmp_path, cid, artifact=artifact)
+    confirm(cid, "unchanged")
+    _set_row(tmp_path, later)
+    assert dc.main(["confirm", cid, "not-sent", "--force"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert f"the outreach-log row says {later}, so it was left alone" in out["message"]
+    assert out["capture_status"] == "not-sent"
+    assert new_rows(tmp_path)[0]["status"] == later
+    assert "reverted" not in dc.read_meta(cid)["outreach_row"]
+
+
+@pytest.mark.parametrize("later", ["Delivered", "Drafted"])
+def test_a_forced_not_sent_sets_an_open_row_to_drafted(tmp_path, later):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    confirm(cid, "unchanged")
+    _set_row(tmp_path, later)
+    assert confirm(cid, "not-sent", force=True)["outreach_row_status"] == "Drafted"
+    assert new_rows(tmp_path)[0]["status"] == "Drafted"
+
+
 def test_the_reverted_flag_is_set_by_not_sent_and_cleared_by_a_resend(tmp_path):
     cid = capture()
     log_draft(tmp_path, cid)
