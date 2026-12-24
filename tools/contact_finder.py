@@ -28,12 +28,14 @@ Exit codes: 0 ok (even for no_results/all_filtered), 1 config/HTTP error
 (JSON error body still printed).
 """
 import argparse
+import itertools
 import json
 import os
 import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -95,6 +97,42 @@ def slug_from_url(url: str) -> str:
     return " ".join(parts)
 
 
+# Words people put before their name in a joined slug (thejanesmith).
+_SLUG_LEAD_INS = re.compile(r"^(?:the|iam|its|real|dr)")
+
+
+def _slug_built_from_name(words: list, url: str) -> bool:
+    """True when the slug is the name written another way: joined (janesmith),
+    shortened to an initial (jsmith, janes), surname first, or without accents.
+
+    A name part found somewhere inside the slug is NOT enough: "Al" is in
+    "salroebuck" and "Smith" is in "bobsmith", and those are other people. The
+    slug must be made of the name's parts from its first letter on."""
+    # The accent folding has one source, the board-slug code in company_queue.
+    from company_queue import _ascii_fold
+    slug = _ascii_fold(urllib.parse.unquote(slug_from_url(url)))
+    folded = [re.sub(r"[^a-z-]", "", _ascii_fold(w)) for w in words]
+    # The whole-token rule of extract_name, without accents.
+    if {w.replace("-", "") for w in folded if len(w) > 1} & set(slug.split()):
+        return True
+    parts = [p for w in folded for p in w.split("-") if p]
+    joined = re.sub(r"[^a-z0-9]", "", slug).strip("0123456789")
+    forms = {joined, _SLUG_LEAD_INS.sub("", joined)}
+
+    # The whole slug is name parts, each in full, as an initial or left out. One full
+    # part of 3+ letters is needed, or two full parts ("boli" for Bo Li, not "bli").
+    for order in (parts, parts[-1:] + parts[:-1]):
+        for pick in itertools.product(*[("", p[0], p) for p in order]):
+            full = [c for c, p in zip(pick, order) if c == p and len(p) > 1]
+            if (len(full) > 1 or any(len(c) > 2 for c in full)) and "".join(pick) in forms:
+                return True
+    # Or two full parts of 3+ letters with extra text after them (janesmithmba) or
+    # between them (janemsmith).
+    return any(f.startswith(a) and (f[len(a):].startswith(b) or f[len(a):].endswith(b))
+               for a, b in itertools.combinations([p for p in parts if len(p) > 2], 2)
+               for f in forms)
+
+
 _NON_NAME = re.compile(r"[^\w .'-]", re.UNICODE)
 
 
@@ -124,13 +162,15 @@ def extract_name(title: str, url: str) -> str | None:
         return None
     if t.lower() in ("linkedin member", "linkedin user"):
         return None
-    # Cross-check: at least one name token must appear in the URL slug.
+    # Cross-check: the URL slug must share a whole name token, or be built from the
+    # name. Otherwise it belongs to somebody else than the title names.
     slug = slug_from_url(url)
     if slug:
         slug_tokens = set(slug.lower().split())
         name_tokens = {re.sub(r"[^\w]", "", w.lower()) for w in words}
         name_tokens = {w for w in name_tokens if len(w) > 1}
-        if name_tokens and not (name_tokens & slug_tokens):
+        if (name_tokens and not (name_tokens & slug_tokens)
+                and not _slug_built_from_name(words, url)):
             return None
     return " ".join(words)
 
