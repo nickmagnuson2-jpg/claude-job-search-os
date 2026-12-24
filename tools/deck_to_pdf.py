@@ -19,11 +19,12 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import html
 import json
 import os
-import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -32,7 +33,7 @@ from pathlib import Path
 # find_chrome and then hand-rolling the subprocess call would leave the base flags
 # duplicated here, which is half the duplication this promotion exists to remove.
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
-from chrome_runner import ChromeNotFound, render_with_injection, require_chrome
+from chrome_runner import ChromeNotFound, require_chrome, run as chrome_run
 
 W, H = 1280, 720
 PRINT_TIMEOUT = 120   # seconds
@@ -155,6 +156,31 @@ def is_whole_pdf(path: Path) -> bool:
     return data.startswith(b"%PDF-") and b"%%EOF" in data[-1024:]
 
 
+def write_print_page(deck: Path) -> Path:
+    """Write the deck plus the print CSS to a hidden file beside the deck; return its path.
+
+    Beside the deck, so relative images, stylesheets and fonts resolve as they do when the
+    deck is opened. A <base> tag in a temporary folder would have to be placed in the head
+    by parsing the deck, and would override or break a <base> the deck already has. The
+    caller removes the file; a killed run can leave one .deckpdf-*.html behind.
+    """
+    # Absolute, not resolved: a symlinked deck's assets are beside the name it was given.
+    folder = Path(os.path.abspath(deck)).parent
+    # The first <title> in a document wins, so this one names only a deck without its own.
+    # Without it the PDF's title would be the temporary file's name.
+    page_html = (deck.read_text(encoding="utf-8") + PRINT_CSS
+                 + "<title>" + html.escape(deck.stem) + "</title>\n")
+    fd, name = tempfile.mkstemp(prefix=".deckpdf-", suffix=".html", dir=folder)
+    page = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(page_html)
+    except BaseException:
+        page.unlink(missing_ok=True)
+        raise
+    return page
+
+
 def print_pdf(deck: Path, out: Path, chrome: str) -> int:
     """Print the deck to `out` with Chrome. 0 only when this run wrote a whole PDF there.
 
@@ -164,14 +190,18 @@ def print_pdf(deck: Path, out: Path, chrome: str) -> int:
     """
     target = Path(os.path.realpath(out))   # replace the file a symlink names, not the link
     fresh = target.with_name(".%s.%s.printing.pdf" % (target.stem, uuid.uuid4().hex[:8]))
-    tmpdir = None
+    try:
+        page = write_print_page(deck)
+    except OSError as exc:
+        print("cannot write the print page in %s: %s" % (deck.parent, exc), file=sys.stderr)
+        return 1
     try:
         try:
-            proc, tmpdir, _src = render_with_injection(
-                deck, PRINT_CSS, chrome,
+            proc = chrome_run(
+                chrome,
                 ["--no-pdf-header-footer", "--virtual-time-budget=6000",
-                 "--print-to-pdf=" + str(fresh)],
-                timeout=PRINT_TIMEOUT, prefix="deckpdf-")
+                 "--print-to-pdf=" + str(fresh), page.as_uri()],
+                timeout=PRINT_TIMEOUT)
             ending, stderr = "exit %d" % proc.returncode, proc.stderr
         except subprocess.TimeoutExpired as exc:
             ending, stderr = "timed out after %d s" % PRINT_TIMEOUT, exc.stderr or ""
@@ -192,8 +222,7 @@ def print_pdf(deck: Path, out: Path, chrome: str) -> int:
         return 0
     finally:
         fresh.unlink(missing_ok=True)
-        if tmpdir is not None:
-            shutil.rmtree(tmpdir, ignore_errors=True)
+        page.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:
