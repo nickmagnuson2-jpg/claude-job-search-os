@@ -173,6 +173,8 @@ def test_a_pipeline_the_staleness_tool_refuses_is_skipped_not_zero(tmp_path, hea
 def test_a_readable_pipeline_still_reports_its_counts(tmp_path, rows, count, denominator):
     q = _pipeline(tmp_path, PIPELINE_HEADER + rows)
     assert (q["status"], q["count"], q["denominator"]) == ("ok", count, denominator)
+    # The age comes from the staleness tool's own field; a wrong name read as "no age".
+    assert (q["oldest_age_days"] or 0) >= 300 * count and (q["oldest_age_days"] is None) == (count == 0)
 
 
 def _queue(name, tmp_path, payload, monkeypatch):

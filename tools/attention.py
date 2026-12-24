@@ -176,7 +176,7 @@ def queue_pipeline(repo: Path) -> dict:
                      or "staleness payload has no stalled_entries list")
     if isinstance(active, list):
         active = len(active)
-    ages = [e.get("days_stale") for e in stalled if isinstance(e.get("days_stale"), int)]
+    ages = [e["days_since_update"] for e in stalled if isinstance(e.get("days_since_update"), int)]
     return {
         "name": "pipeline", "status": "ok", "source": str(src),
         "count": len(stalled),
