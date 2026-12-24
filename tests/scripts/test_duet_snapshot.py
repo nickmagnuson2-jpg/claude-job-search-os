@@ -406,6 +406,16 @@ def test_a_url_in_a_person_name_is_not_rebuilt_by_the_priority_list(name):
     assert "zorp.ai" not in ds.render(TODAY, [], [], todos, [])
 
 
+@pytest.mark.parametrize("name,people", [
+    ("Jordan Sample", ["Jordan Sample"]),
+    ("Jordan Sample/Casey Doe", ["Jordan Sample", "Casey Doe"]),
+    ("Jordan Sample (Acme)/Casey Doe", ["Jordan Sample", "Casey Doe"]),
+    ("zorp.ai", ["zorp.ai"]),
+])
+def test_the_priority_list_has_one_entry_per_person(name, people):
+    assert ds._list_people(name) == people
+
+
 def test_sanitize_truncates_on_a_word():
     out = ds.sanitize("word " * 50, limit=20)
     assert out == "word word word word..."
