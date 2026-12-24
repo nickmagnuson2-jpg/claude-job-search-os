@@ -10,7 +10,8 @@ brief and every session had read it.
 
 WHAT COUNTS AS HEAVY, at command position (the same parser as check_network_git, imported):
   - tools/mutation_check.py or tools/mutation_sweep.py, run by any python or directly (kind
-    "mutation"), except with --help / -h;
+    "mutation"), except with --help / -h, mutation_check.py --list and mutation_sweep.py
+    --targets, which run no mutant and no test;
   - tools/suite_record.py whose subcommand is `run` (kind "suite"); `status`, `check` and the
     others read only and pass.
 Found in every simple command of the line, inside `bash -c` / `sh -c` strings, `eval` and
@@ -84,10 +85,28 @@ def heavy_kind(words: list[str]) -> str | None:
     if "--help" in args or "-h" in args:
         return None
     if name in MUTATION:
-        return "mutation"
+        return None if _has_option(args, READ_ONLY_OPT[name]) else "mutation"
     if name == SUITE:
         return "suite" if _subcommand(args) == "run" else None
     return None
+
+
+# The option with which each mutation tool runs no mutant and no test: --list prints the count,
+# --targets rebuilds the sweep's target list (Fable 3475.F1, 2026-12-23).
+READ_ONLY_OPT = {"mutation_check.py": "--list", "mutation_sweep.py": "--targets"}
+# Both tools' options that take the next word as their value; --tests and --only take several
+# words, and argparse ends those at the next option.
+MUTATION_VALUE_OPTS = {"--timeout", "--max-hours", "--wait", "--allow-source-only", "--base",
+                       "--state-dir"}
+
+
+def _has_option(args: list[str], option: str) -> bool:
+    """True when `option` is an option word of its own: not the value of the option before it,
+    and not after `--`, where every word is a plain argument."""
+    if "--" in args:
+        args = args[:args.index("--")]
+    return any(a == option and (i == 0 or args[i - 1] not in MUTATION_VALUE_OPTS)
+               for i, a in enumerate(args))
 
 
 # suite_record's top-level options that take the next word as their value (Fable r2 F2:

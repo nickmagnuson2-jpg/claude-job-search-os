@@ -72,7 +72,7 @@ SUITE = "PYTHONIOENCODING=utf-8 python3 tools/suite_record.py run --branch b"
 @pytest.mark.parametrize("cmd", [
     MUT,
     SUITE,
-    "python3 tools/mutation_sweep.py --targets a",
+    "python3 tools/mutation_sweep.py --only a",
     "tools/mutation_check.py tools/x.py",
     "timeout 600 python3 tools/mutation_check.py tools/x.py",
     "nice -n 5 python3 -u tools/mutation_check.py tools/x.py",
@@ -83,7 +83,19 @@ SUITE = "PYTHONIOENCODING=utf-8 python3 tools/suite_record.py run --branch b"
     "eval python3 tools/mutation_check.py tools/x.py",
     "true; " + SUITE + " 2>&1 | tail -5",
     "out=$(PYTHONIOENCODING=utf-8 nice -n 10 python3 tools/mutation_check.py tools/x.py 2>&1); echo $out",
-    "T=$(python3 tools/mutation_check.py tools/x.py --list | head -3)",
+    "T=$(python3 tools/mutation_check.py tools/x.py | head -3)",
+    # 3475.F1: --list and --targets pass only as an option of their own tool
+    "python3 tools/mutation_check.py tools/x.py --targets",
+    "python3 tools/mutation_sweep.py --list",
+    "python3 tools/mutation_check.py tools/x.py --base --list",
+    "python3 tools/mutation_check.py tools/x.py --base=--list",
+    "python3 tools/mutation_sweep.py --state-dir --targets",
+    "python3 tools/mutation_check.py -- tools/x.py --list",
+    "python3 tools/mutation_check.py tools/x.py --listing",
+    "python3 tools/mutation_check.py tools/x.py --list; " + MUT,
+    MUT + " && python3 tools/mutation_check.py tools/x.py --list",
+    "python3 tools/mutation_sweep.py --targets && " + SUITE,
+    "python3 tools/mutation_check.py tools/x.py | grep -e --list",
 ])
 def test_blocks_a_heavy_job_with_no_grant(repo, cmd):
     code, err = hook(repo, cmd)
@@ -169,6 +181,14 @@ def test_an_expired_grant_does_not_cover(repo):
     "python3 tools/design_checklist.py mutation-record --branch b --from x.json",
     "python3 -c 'import mutation_check'",
     "ls tools/ | grep suite_record",
+    # 3475.F1: neither option runs a mutant or a test
+    "python3 tools/mutation_check.py tools/x.py --list",
+    "python3 tools/mutation_check.py --list tools/x.py",
+    "python3 tools/mutation_check.py tools/x.py --isolation --base main --list --json",
+    "python3 tools/mutation_check.py tools/x.py --tests tests/a.py tests/b.py --list",
+    "T=$(python3 tools/mutation_check.py tools/x.py --list | head -3)",
+    "python3 tools/mutation_sweep.py --targets",
+    "python3 tools/mutation_sweep.py --state-dir /tmp/s --targets --allow-battery",
 ])
 def test_does_not_block_what_is_not_a_heavy_run(repo, cmd):
     code, err = hook(repo, cmd)
