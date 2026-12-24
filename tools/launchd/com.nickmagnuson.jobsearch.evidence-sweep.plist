@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  evidence-sweep: count, once a week, the failed calls behind each open item (RULING Q371).
+
+  OPTIONAL, NOT DEFAULT, and not armed: it reads the maintainer's session transcripts. Only the
+  owner arms it, with `bash tools/launchd/install.sh arm evidence-sweep`.
+
+  WRITES ONLY one new file under output/evidence-sweep/ (gitignored): counts, times and
+  transcript line numbers, no transcript text. It closes nothing and calls no model.
+
+  LOG FILES: never create, touch, or truncate anything in tools/launchd/logs/ from a Claude
+  Code Bash call (com.apple.provenance xattr, EX_CONFIG 78). See
+  reference_launchd_ex_config_provenance_xattr.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.nickmagnuson.jobsearch.evidence-sweep</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-lc</string>
+        <string>cd "__REPO_ROOT__" &amp;&amp; PYTHONIOENCODING=utf-8 __PYTHON__ tools/learning_ledger.py sweep --repo-root . --memory-dir "$HOME/.claude/projects/__CLAUDE_PROJECT_SLUG__/memory"</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Weekday</key><integer>1</integer>
+        <key>Hour</key><integer>4</integer>
+        <key>Minute</key><integer>10</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__REPO_ROOT__/tools/launchd/logs/evidence-sweep.log</string>
+    <key>StandardErrorPath</key>
+    <string>__REPO_ROOT__/tools/launchd/logs/evidence-sweep.err</string>
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>

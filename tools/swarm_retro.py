@@ -1301,6 +1301,26 @@ def plan_review(text: str, sid: str, key: tuple, root: Path) -> tuple[list, list
     return probs, cited
 
 
+def sweep_problems(text: str, key: tuple, root: Path) -> list:
+    """A swarm dated learning_ledger.SWEEP_REQUIRED_FROM or later names an evidence sweep made
+    after its last launch (RULING Q371); the file's form is learning_ledger.read_sweep's."""
+    import learning_ledger as ll
+    if key[0] < ll.SWEEP_REQUIRED_FROM:
+        return []
+    probs, p = _hashed_file(text, "Evidence sweep", root)
+    if p is None:
+        return [f"{x}; write the file with learning_ledger.py sweep" for x in probs]
+    try:
+        made = datetime.fromisoformat(ll.read_sweep(p)["made_at"])
+    except ll.SweepError as exc:
+        return [f"Evidence sweep: {exc}"]
+    last = last_launch(root, key)
+    if last is not None and made < last:
+        return [f"Evidence sweep was made at {made.isoformat(timespec='seconds')}, before the swarm's "
+                f"last launch ({last.isoformat(timespec='seconds')}); run learning_ledger.py sweep again"]
+    return []
+
+
 def plan_review_problems(text: str, sid: str, key: tuple, root: Path) -> list:
     return [f"plan review: {x}" for x in plan_review(text, sid, key, root)[0]]
 
@@ -1321,6 +1341,7 @@ def check_text(text: str, sid: str, root: Path, memory_dir: Path, key: tuple | N
     if cl is not None:
         problems += claims_problems(cl)
         problems += unnamed_claim_problems(cl, text)
+    problems += sweep_problems(text, key, root)
     problems += plan_review_problems(text, sid, key, root)
     last = last_launch(root, key)
     if last is not None:

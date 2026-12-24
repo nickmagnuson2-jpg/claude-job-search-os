@@ -1704,9 +1704,307 @@ def dispose_main(argv: list[str]) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- the evidence sweep
+# RULING Q369 to Q374 (Nick, 2026-12-21). For each open item (every open next item of
+# data/workstreams/, every due record above) a script counts the failed calls of the tools the item
+# names, with the time they took. Transcripts are read for counts only: no transcript text is
+# written. The one definition of the file's path, fields and reader; swarm_retro.check and
+# launch_swarm.brief_check import it.
+#
+# WHAT A HIT DOES NOT SAY. The named tool failed; not that this item's fault caused it. Two items
+# that name one tool share its hits. So a model reads the cited excerpts of a row over a threshold.
+SWEEP_DIR_REL = Path("output") / "evidence-sweep"
+SWEEP_KIND = "evidence-sweep"
+SWEEP_REQUIRED_FROM = "2026-12-24"   # the first swarm date both gates cover, inclusive
+SWEEP_DAYS = 7
+SWEEP_MAX_AGE_DAYS = 14   # a brief may cite a sweep made up to this many days before its swarm
+# The cost threshold of Q370. Both numbers are judgments; no test of other values exists. Each
+# file records how many rows pass each one, so they can be corrected from data.
+SWEEP_MIN_MINUTES = 30
+SWEEP_MIN_HITS = 20
+SWEEP_CITATIONS = 3
+SWEEP_HOW = ("rows: one per open next item of the workstream files that parse and per due ledger "
+             "record; rows_measured: those that name a .py or .sh tool; rows_over_*: of rows_measured; "
+             "tool_results: every tool result in the window, each tool_use_id once; "
+             "failed_results and excluded: those that "
+             "swarm_retro.classify_result labels, less those denied or rejected before the call "
+             "ran; excluded are the ones on a transcript line where any call or result, failed or "
+             "not, touches a sealed or credential path, failed_results the others, both of "
+             "tool_results; files: transcripts changed since the window's start, in the folders of "
+             "project_dirs, less those with a sealed or credential name; top_level: those directly "
+             "in a folder, of files; bytes: the size of files; "
+             "unread: workstream files with no readable next block, of unread_of")
+SWEEP_REF_RE = re.compile(r"evidence-sweep/([\w.\-]+\.json)#([0-9a-f]{12})\b")
+_TOOL_NAME_RE = re.compile(r"(?<![\w.\-])[\w\-]+\.(?:py|sh)(?![\w\-])")
+# The stems of .gitignore's credential lines, each with any ending, and every .env file. Text that
+# quotes JSON holds a line break as the two characters \n, so .env may follow those too.
+_CREDENTIAL_RE = re.compile(r"(?:(?<!\w)|(?<=\\[nrt]))\.env(?!iron)|gmail_(?:credentials|token)"
+                            r"|calendar_(?:write_)?token", re.I)
+
+
+class SweepError(ValueError):
+    """The sweep cannot count, or a file is not a sweep."""
+
+
+def sweep_id(lane: str, ref: str, what: str) -> str:
+    """The row id of a ledger record; a next item keeps workstream_write's own id."""
+    import hashlib
+    return hashlib.sha256(f"{lane}\n{ref}\n{what}".encode("utf-8")).hexdigest()[:12]
+
+
+def _named_tools(text: str) -> list[str]:
+    return sorted({t for t in _TOOL_NAME_RE.findall(text) if not t.startswith("test_")})
+
+
+def scripts_run(command: str, depth: int = 0) -> set[str]:
+    """File names of the scripts that `command` runs, read at command position by the parser of
+    check_heavy_grant.py. A name that is only searched for, printed or passed on is not one:
+    `grep "python3 tools/a.py"` exits 1 on no match."""
+    from check_heavy_grant import MAX_DEPTH, _script
+    from check_network_git import SHELLS, _strip_prefix
+    from shell_tokens import simple_commands
+    out: set[str] = set()
+    if depth > MAX_DEPTH:
+        return out
+    for sc in simple_commands(command):
+        for inner in sc.subs:
+            out |= scripts_run(inner, depth + 1)
+        words = _strip_prefix(sc.words)
+        head = Path(words[0]).name if words else ""
+        if head == "eval":
+            out |= scripts_run(" ".join(words[1:]), depth + 1)
+        elif head in SHELLS:
+            at = next((i for i, w in enumerate(words) if i and not w.startswith("-")), None)
+            if at and any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w) for w in words[1:at]):
+                out |= scripts_run(words[at], depth + 1)
+            elif at:
+                out.add(Path(words[at]).name)
+        elif head.endswith(".sh"):
+            out.add(head)
+        elif words and (ran := _script(words)):
+            out.add(Path(ran[0]).name)
+    return out
+
+
+def sweep_items(repo_root: Path, records: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(items, unread): every open next item and every due record, and each workstream file whose
+    next block cannot be read, with the reason."""
+    import workstream_write as ww
+    items, unread = [], []
+    for p in sorted((repo_root / "data" / "workstreams").glob("*.md")):
+        rel = p.relative_to(repo_root).as_posix()
+        try:
+            rows = ww.list_open(p)["open"]
+        except (ww.WriteError, ValueError, OSError) as exc:
+            unread.append({"file": rel, "reason": str(exc)[:160]})
+            continue
+        for r in rows:
+            items.append({"id": r["id"], "source": rel, "item": r["action"][:160],
+                          "tools": _named_tools(f"{r['action']} {r.get('done_when') or ''}")})
+    for r in records:
+        if r["due"]:
+            items.append({"id": sweep_id(r["lane"], r["ref"], r["what"]), "source": r["lane"],
+                          "item": f"{r['ref']}: {r['what']}"[:160],
+                          "tools": _named_tools(f"{r['ref']} {r['what']}")})
+    return items, unread
+
+
+def count_failures(project_dirs: list, tools: set, since, until, markers=None) -> dict:
+    """{'tools': {name: counts}, 'scope': denominators} over the transcripts under project_dirs.
+
+    A hit is a failed tool result inside the window whose command ran the tool, or a block or crash
+    of the hook with that name (the blocked command itself never ran). A result copied into a
+    second transcript counts once. Left out: sealed and credential files, and every failed result
+    on a line where any call or result, failed or not, touches one (counted in scope.excluded).
+    The line decides, because a citation names the line."""
+    import run_metrics as rm
+    import swarm_retro as sr
+    markers = sr.load_markers() if markers is None else markers
+    if not markers:
+        raise SweepError("the sealed markers could not be loaded, so nothing may be counted")
+    missing = [str(d) for d in project_dirs if not d.is_dir()]
+    if missing or not project_dirs:
+        raise SweepError(f"no transcript folder {', '.join(missing)}".rstrip())
+
+    def excluded(text: str) -> bool:
+        return bool(_CREDENTIAL_RE.search(text) or rm.marker_hits(text.lower(), markers))
+
+    found = {t: {"hits": 0, "sessions": set(), "first": None, "last": None, "seconds": 0.0,
+                 "citations": []} for t in tools}
+    scope = {"files": 0, "top_level": 0, "bytes": 0, "tool_results": 0, "failed_results": 0,
+             "excluded": 0}
+    seen = set()
+    for folder, f in [(d, f) for d in project_dirs for f in sorted(d.rglob("*.jsonl"))]:
+        rel = f.relative_to(folder)
+        try:
+            st = f.stat()
+        except OSError:   # removed by Claude Code's own cleanup while the sweep runs
+            continue
+        if st.st_mtime < since.timestamp() or excluded(rel.as_posix()):
+            continue
+        scope["files"] += 1
+        scope["top_level"] += len(rel.parts) == 1
+        scope["bytes"] += st.st_size
+        session = Path(rel.parts[0]).stem
+        calls = {}
+        with f.open("rb") as fh:
+            for n, raw in enumerate(fh, 1):
+                if b'"tool_use' not in raw:
+                    continue
+                try:
+                    d = json.loads(raw)
+                    content = d["message"]["content"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+                at = sr.record_time(d.get("timestamp"))
+                if at is None or not isinstance(content, list):
+                    continue
+                blocks = [b for b in content if isinstance(b, dict)]
+                for b in blocks:
+                    if b.get("type") == "tool_use":
+                        calls[b.get("id")] = (at, b.get("input") or {})
+                    tid = b.get("tool_use_id")
+                    if b.get("type") != "tool_result" or tid in seen or not since <= at <= until:
+                        continue
+                    seen.add(tid)
+                    scope["tool_results"] += 1
+                    started, inp = calls.get(tid, (at, {}))
+                    cmd = str(inp.get("command") or "")
+                    text = sr._text_of(b.get("content"))
+                    label = sr.classify_result(text, b.get("is_error"), cmd)
+                    kind, _, hook = label.partition(":")
+                    if not label or kind == "harness":   # denied or rejected: the call never ran
+                        continue
+                    made = [calls.get(x.get("tool_use_id"), (at, {}))[1] for x in blocks]
+                    if excluded("\n".join(rm._strings([d, made]))):
+                        scope["excluded"] += 1
+                        continue
+                    scope["failed_results"] += 1
+                    ran = {hook} if kind in ("hook-block", "hook-crash") \
+                        else scripts_run(cmd)
+                    for t in ran & found.keys():
+                        c = found[t]
+                        c["hits"] += 1
+                        c["sessions"].add(session)
+                        c["first"] = min(c["first"] or at, at)
+                        c["last"] = max(c["last"] or at, at)
+                        c["seconds"] += max(0.0, (at - started).total_seconds())
+                        if len(c["citations"]) < SWEEP_CITATIONS:
+                            c["citations"].append(f"{f}:{n}")
+    return {"scope": scope, "tools": {
+        t: {"hits": c["hits"], "sessions": len(c["sessions"]),
+            "first": c["first"] and c["first"].isoformat(),
+            "last": c["last"] and c["last"].isoformat(),
+            "minutes": round(c["seconds"] / 60, 1), "citations": c["citations"]}
+        for t, c in found.items()}}
+
+
+def _sweep_row(item: dict, counts: dict, failed: int) -> dict:
+    row = {**item, "hits": None, "hits_of": failed, "minutes": None, "by_tool": {},
+           "read_excerpts": False, "citations": [], "note": ""}
+    if not item["tools"]:
+        row["note"] = "the item names no tool, so its failures were not counted"
+        return row
+    mine = {t: counts[t] for t in item["tools"]}
+    row["by_tool"] = {t: c for t, c in mine.items() if c["hits"]}
+    row["hits"] = sum(c["hits"] for c in mine.values())
+    row["minutes"] = round(sum(c["minutes"] for c in mine.values()), 1)
+    row["citations"] = [x for c in mine.values() for x in c["citations"]][:SWEEP_CITATIONS]
+    row["read_excerpts"] = row["hits"] >= SWEEP_MIN_HITS or row["minutes"] >= SWEEP_MIN_MINUTES
+    return row
+
+
+def write_sweep(repo_root: Path, project_dirs: list, records: list[dict], *, now=None,
+                days: int = SWEEP_DAYS, markers=None) -> Path:
+    """Count and write one new evidence file; an earlier file is never overwritten, because a
+    retro cites its hash."""
+    from datetime import datetime, timedelta, timezone
+    now = now or datetime.now(timezone.utc)
+    since = now - timedelta(days=days)
+    items, unread = sweep_items(repo_root, records)
+    got = count_failures(project_dirs, {t for i in items for t in i["tools"]}, since, now, markers)
+    rows = [_sweep_row(i, got["tools"], got["scope"]["failed_results"]) for i in items]
+    measured = [r for r in rows if r["hits"] is not None]
+    payload = {
+        "tool": "learning_ledger", "kind": SWEEP_KIND, "made_at": now.isoformat(),
+        "window": [since.isoformat(), now.isoformat()], "scope": got["scope"], "unread": unread,
+        "project_dirs": [str(d) for d in project_dirs],
+        "unread_of": len(list((repo_root / "data" / "workstreams").glob("*.md"))), "how": SWEEP_HOW,
+        "threshold": {"minutes": SWEEP_MIN_MINUTES, "hits": SWEEP_MIN_HITS,
+                      "rows": len(rows), "rows_measured": len(measured),
+                      "rows_over_minutes": sum(r["minutes"] >= SWEEP_MIN_MINUTES for r in measured),
+                      "rows_over_hits": sum(r["hits"] >= SWEEP_MIN_HITS for r in measured)},
+        "limit": "a hit is a failed call of a tool the item names, not proof that the item caused it",
+        "rows": rows}
+    folder = repo_root / SWEEP_DIR_REL
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = now.astimezone().strftime("%Y-%m-%dT%H%M%S")
+    for n in range(1, 10):
+        target = folder / (f"{stem}.json" if n == 1 else f"{stem}-{n}.json")
+        try:
+            with target.open("x", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
+            return target
+        except FileExistsError:
+            pass
+    raise SweepError(f"{target} and every name before it are taken; run the sweep again")
+
+
+def read_sweep(path: Path) -> dict:
+    """The evidence file's content, or SweepError when it is not one."""
+    from datetime import datetime
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SweepError(f"{path} cannot be read as JSON ({type(exc).__name__})") from exc
+    if not isinstance(d, dict) or (d.get("tool"), d.get("kind")) != ("learning_ledger", SWEEP_KIND):
+        raise SweepError(f"{path} was not written by learning_ledger.py sweep")
+    try:
+        made = datetime.fromisoformat(d["made_at"])
+    except (KeyError, TypeError, ValueError):
+        made = None
+    if made is None or made.tzinfo is None or not isinstance(d.get("rows"), list):
+        raise SweepError(f"{path} has no made_at time with an offset or no row list")
+    return d
+
+
+def sweep_main(argv: list[str]) -> int:
+    """learning_ledger.py sweep [--days N] [--repo-root R] [--memory-dir M] [--project-dir P]:
+    write output/evidence-sweep/<time>.json and print its path, hash and counts."""
+    import hashlib
+    import ask_capture
+    import memory_write
+    from vault_paths import main_checkout
+    ap = argparse.ArgumentParser(prog="learning_ledger.py sweep")
+    ap.add_argument("--repo-root", type=Path, default=None)
+    ap.add_argument("--memory-dir", type=Path, default=None)
+    ap.add_argument("--project-dir", type=Path, default=None,
+                    help="one transcript folder (default: every one of this repo's, worktrees "
+                         "included, as ask_capture lists them)")
+    ap.add_argument("--days", type=int, default=SWEEP_DAYS)
+    a = ap.parse_args(argv)
+    root = (a.repo_root or main_checkout(REPO_ROOT)).resolve()
+    memory_dir = a.memory_dir or memory_write.default_memory_dir()
+    try:
+        path = write_sweep(root, [a.project_dir] if a.project_dir
+                           else ask_capture.default_transcript_dirs(root),
+                           collect(root, memory_dir)["records"], days=a.days)
+    except SweepError as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}))
+        return 1
+    d = read_sweep(path)
+    print(json.dumps({"status": "ok", "file": str(path),
+                      "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                      "rows": len(d["rows"]), "threshold": d["threshold"], "scope": d["scope"],
+                      "unread": len(d["unread"]), "unread_of": d["unread_of"], "how": d["how"]}))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv and argv[0] == "dispose":
         return dispose_main(argv[1:])
+    if argv and argv[0] == "sweep":
+        return sweep_main(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--memory-dir", required=True, type=Path)
     ap.add_argument("--repo-root", type=Path, default=REPO_ROOT)
