@@ -31,7 +31,7 @@ tree no commit carries is counted by branch name alone, as land_branch counted b
 A git read that fails or times out raises GitReadFailed, which names the read, and cap_check
 refuses with it: until 2026-12-23 a failed object listing read as "no earlier rounds" and let
 a fourth round through. A commit git no longer has, and a repo with no main, are answers and
-not failed reads.
+not failed reads. So is a folder in no repo when no head is given: only the name counts there.
 
 A BRIEF is its own work, keyed by its file's path (swarm 122226 S4; the 121326 brief ran 16
 rounds). Its text is inline in the row's target and changes while the tree does not, so one
@@ -80,8 +80,8 @@ def _run(root: Path, *args: str, stdin: str | None = None) -> tuple[int | None, 
 
 def _failed(what: str, rc: int | None, *args: str) -> GitReadFailed:
     how = f"timed out after {GIT_TIMEOUT} s or could not start" if rc is None else f"exit {rc}"
-    return GitReadFailed(f"git could not read {what} (`git {' '.join(args[:2])}`: {how}), so the "
-                         "review rounds cannot be counted")
+    return GitReadFailed(f"git could not read {what} (subcommand {args[0]}: {how}), so the review "
+                         "rounds cannot be counted")
 
 
 def _read(root: Path, what: str, *args: str, stdin: str | None = None) -> list[str]:
@@ -103,6 +103,13 @@ def _resolves(root: Path, what: str, rev: str) -> bool:
     if rc not in (0, 1):
         raise _failed(what, rc, *args)
     return rc == 0
+
+
+def _in_a_repo(root: Path) -> bool:
+    """`root` or a folder above it holds a .git. Read from disk: git exits 128 both for "not a
+    repository" and for a failure inside one."""
+    root = Path(root).resolve()
+    return any((d / ".git").exists() for d in (root, *root.parents))
 
 
 def _lines(out: str) -> list[str]:
@@ -135,8 +142,10 @@ class Lineage:
         self.on_main: set[str] = set()
         self.work: set[str] = set()
         self.patches: set[str] = set()
+        self.in_repo = head is not None or _in_a_repo(self.root)
         # No main: nothing is landed or unlanded, and only the branch name can count a row.
-        self.has_main = _resolves(self.root, f"whether {main_ref} exists", main_ref)
+        self.has_main = self.in_repo and _resolves(
+            self.root, f"whether {main_ref} exists", main_ref)
         if self.has_main:
             self.on_main = set(_read(self.root, f"the commits on {main_ref}", "rev-list",
                                      main_ref))
@@ -168,7 +177,7 @@ class Lineage:
         if self._trees is None:
             self._trees = {}
             for line in _read(self.root, "the tree of every commit", "log", "--all",
-                              "--format=%H %T"):
+                              "--format=%H %T") if self.in_repo else []:
                 c, t = line.split()[:2]
                 self._trees.setdefault(t, []).append(c)
         return self._trees.get(tree, [])
@@ -426,7 +435,7 @@ def cap_check(ledgers: list[Path], root: Path, main: Path | None, branch: str | 
     except GitReadFailed as e:
         return {"ok": False, "rounds": None, "cap": REVIEW_ROUND_CAP, "trees": [],
                 "problem": f"nothing sent: {e}. Run the same command again; if it fails again, "
-                           "run the git command it names in this checkout."}
+                           "check this checkout with that git subcommand."}
     return _judge(trees, tree, main, branch, head, "Branch",
                   "distinct trees already reviewed, counted by lineage and patch-id, not by "
                   "branch name")

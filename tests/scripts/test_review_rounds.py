@@ -684,3 +684,26 @@ def test_an_unrelated_history_is_not_a_failed_read(tmp_path, repo):
 def test_a_repo_with_no_main_is_not_a_failed_read(tmp_path, repo):
     sh(repo, "branch", "-M", "trunk")
     assert check(tmp_path, repo, [], "trunk")["rounds"] == 1
+
+
+# ------------------------------------------------------------------- a folder that is no repo
+def _name_only_rows():
+    return [{"branch": "feat", "tree": c * 40, "head": None} for c in "ba"]
+
+
+def test_a_folder_that_is_no_repo_counts_by_name(tmp_path):
+    """No repo and no head: git has nothing to read, so the branch name is the whole answer."""
+    count = rr.review_rounds(ledger(tmp_path, _name_only_rows()), tmp_path, "feat", None)
+    assert count == ["a" * 40, "b" * 40]
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_failed_read_with_no_head_still_refuses_in_a_repo(tmp_path, repo, monkeypatch, how):
+    monkeypatch.setattr(rr.subprocess, "run", lambda cmd, **kw: FAILURES[how](cmd))
+    with pytest.raises(rr.GitReadFailed, match="whether main exists"):
+        rr.review_rounds(ledger(tmp_path, _name_only_rows()), repo, "feat", None)
+
+
+def test_a_head_in_a_folder_that_is_no_repo_is_a_failed_read(tmp_path):
+    with pytest.raises(rr.GitReadFailed, match="whether main exists"):
+        rr.review_rounds(ledger(tmp_path, _name_only_rows()), tmp_path, "feat", "c" * 40)
