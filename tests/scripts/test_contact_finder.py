@@ -115,6 +115,7 @@ def test_extract_name_rejects_slug_mismatch():
     ("José Núñez", "josenunez"),
     ("Søren Example", "sorenexample"),
     ("José Núñez", "jos%C3%A9-n%C3%BA%C3%B1ez"),
+    ("José Núñez", "jose-sample-consulting"),     # one whole part is enough, as without accents
     ("Jose Nunez", "jos%C3%A9n%C3%BA%C3%B1ez"),
     # Hyphens and apostrophes in a name.
     ("Jane Smith-Roe", "janesmith"),
