@@ -24,9 +24,14 @@ sandboxes it. Read-only covers what this collector and its scripts write; a prob
 writes a file is that probe's defect.
 
 Output (stdout, one JSON object):
-  {"target_date": "...", "ok": [names], "partial": [names], "failed": [names],
+  {"calls_without_prep": {"calls": [...], "prepared": [...], "unreadable": {file: reason}},
+   "target_date": "...", "ok": [names], "partial": [names], "failed": [names],
    "results": {name: {"rc": int, "data": <parsed JSON> | null, "text": <stdout if not JSON>,
                       "stderr": <last 2000 chars, only when rc != 0>}}}
+
+`calls_without_prep` is every call of the target date and the day after that has no prep file,
+soonest first (calls_without_prep below). It is read from the pipeline, the open to-dos and the
+contacts' newest follow-up lines; Google Calendar is not read here.
 
 `partial` is a script that exited nonzero but printed parseable JSON (workstream_state exits 1
 when one of its probes errored): use its data and say what its stderr reports. `failed` is a
@@ -44,13 +49,23 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import networking_followup  # noqa: E402
+import todo_daily_metrics as tdm  # noqa: E402
+import todo_read  # noqa: E402
 from hook_runtime import claude_project_dir  # noqa: E402
+from pipe_read import parse_all_rows  # noqa: E402
+from prep_doc_parse import find_prep_doc  # noqa: E402
+from schema_guard import assert_schema, find_header_line  # noqa: E402
+from slug import slugify  # noqa: E402
+from stage_vocab import is_terminal_stage  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 300
@@ -173,9 +188,204 @@ def collect(root: Path, target_date: str, read_only: bool = False) -> dict:
     failed = [n for n, r in results.items()
               if r["data"] is None and (r["rc"] != 0 or not r["text"].strip())]
     partial = [n for n, r in results.items() if r["rc"] != 0 and r["data"] is not None]
-    return {"target_date": target_date, "read_only": read_only,
+    try:
+        calls = calls_without_prep(root, target_date)
+    except Exception as e:  # noqa: BLE001 -- named in the output; it must not cost the brief
+        calls = {"calls": [], "prepared": [],
+                 "unreadable": {"calls_without_prep": f"{type(e).__name__}: {e}"}}
+    return {"calls_without_prep": calls, "target_date": target_date, "read_only": read_only,
             "ok": [n for n in results if n not in failed and n not in partial],
             "partial": partial, "failed": failed, "skipped": skipped, "results": results}
+
+
+# --- calls with no prep file (a call could be minutes away with no prep) -----------------
+
+PREP_MAX_AGE_DAYS = 14      # an older prep file belongs to an earlier process
+_CLAUSE_RE = re.compile(r";|\.\s|\n")
+# "/prep-interview", "data/notes/interview.md" and "[ws:interview-x]" name no interview, and
+# todo_write's '[rev DATE: task was "..."]' keeps the old time of a call that moved.
+_NAME_RE = re.compile(r"\[rev .*?\"\]|(?<!\w)/[a-z][\w-]*|\b[a-z][\w.-]*/[\w.-]+/\S+|\[ws:[^\]]*\]", re.I)
+_DATE_RE = re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2})\b")
+_TIME_RE = re.compile(
+    r"\b(?P<h>\d{1,2})(?::(?P<m>\d{2})(?:\s*(?P<ap>[ap]m)\b)?|\s*(?P<ap2>[ap]m)\b"
+    r"|(?=\s*[-\u2013]\s*\d{1,2}(?::\d{2})?\s*[ap]m\b))"
+    r"(?:\s*[-\u2013]\s*(?P<eh>\d{1,2})(?::\d{2})?(?:\s*(?P<eap>[ap]m)\b)?)?"
+    r"(?:\s*[PMCE][SD]?T\b)?", re.I)
+# A date right after one of these is a deadline or a past action, not a call.
+_NOT_A_CALL_DATE_RE = re.compile(
+    r"(?:\b(?:by|before|until|after|since|from|sent|done|held)|~)\s*(?:on\s+)?"
+    r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*)?$", re.I)
+# One of these between the call word and the date gives the date to something else.
+_OTHER_ACTION_RE = re.compile(
+    r"\b(?:done|held|completed|sent|nudge|follow[- ]?up|check|reply)\b", re.I)
+# These name a call only in a clause that also has a clock time: "round 1/9" is often a note.
+_TIMED_CALL_RE = re.compile(r"\b(?:round|chat|coffee|zoom|video)\b", re.I)
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+_MONTH_DATE_RE = re.compile(
+    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?"
+    r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?![\d:])")
+
+
+def _event_ends(text: str) -> list[int]:
+    """Where each call word of `text` ends. "debrief" is the shared list's one non-call."""
+    return [m.end() for m in tdm.SCHEDULED_EVENT_RE.finditer(text)
+            if m.group(0).lower() != "debrief"]
+
+
+def _start_minutes(m: re.Match) -> int:
+    """The start of a clock time in minutes after midnight, for sorting and comparing."""
+    hour, end = int(m["h"]) % 12, m["eap"]
+    half = (m["ap"] or m["ap2"] or "").lower()
+    if not half and end:
+        half = end.lower()
+        if hour > int(m["eh"]) % 12:            # 11:45-12:15 PM starts in the morning
+            half = "am" if half == "pm" else "pm"
+    if not half:                                # "2:30": a call is in working hours
+        half = "pm" if hour < 7 else "am"
+    return hour * 60 + int(m["m"] or 0) + (720 if half == "pm" else 0)
+
+
+def _calls_in(text: str, days: list[date]) -> list[dict]:
+    """Every call that `text` places on one of `days`: {date, time, minutes}.
+
+    A date is a call's when its clause also has a call word, or when it has a clock time and
+    the text has a call word elsewhere or the clause has one of _TIMED_CALL_RE."""
+    text = _MONTH_DATE_RE.sub(lambda m: str(_MONTHS.index(m[1][:3]) + 1) + "/" + m[2],
+                              _NAME_RE.sub(" ", text))
+    found = []
+    for clause in _CLAUSE_RE.split(text):
+        if re.search(r"\bcancel", clause, re.I):
+            continue
+        dates = list(_DATE_RE.finditer(clause))
+        for i, m in enumerate(dates):
+            day = next((d for d in tdm._extract_dates(m.group(0), days[0]) if d in days), None)
+            before = clause[:m.start()]
+            if day is None or _NOT_A_CALL_DATE_RE.search(before):
+                continue
+            stop = dates[i + 1].start() if i + 1 < len(dates) else len(clause)
+            clock = _TIME_RE.search(clause, m.end(), stop) or (
+                _TIME_RE.search(before) if i == 0 else None)
+            ends = _event_ends(before)
+            if ends and _OTHER_ACTION_RE.search(before, ends[-1]):
+                continue
+            if _event_ends(clause) or (clock and (_event_ends(text) or _TIMED_CALL_RE.search(clause))):
+                found.append({"date": day, "time": clock.group(0).strip() if clock else None,
+                              "minutes": _start_minutes(clock) if clock else None})
+    return found
+
+
+def _name_slugs(name: str) -> set[str]:
+    """The output/ folder names a company or person may have: the name without its bracketed
+    part, and each bracketed alias ("Acme (formerly Beta)" is acme or beta)."""
+    parts = [re.sub(r"\([^()]*\)", " ", name)]
+    parts += [re.sub(r"^\s*(?:formerly|aka|dba|via)\s+", "", a, flags=re.I)
+              for a in re.findall(r"\(([^()]*)\)", name)]
+    return {s for s in map(slugify, parts) if len(s) > 2}
+
+
+def _prep_file(root: Path, slugs: set[str], call_day: date) -> tuple[bool, str | None]:
+    """(is there a prep file for a call on call_day, the newest prep file found).
+
+    It is for this call when its name is dated at most PREP_MAX_AGE_DAYS before it, and after
+    the last call held with that company (coaching/progress/), whose prep it would be."""
+    newest = None
+    for slug in sorted(slugs):
+        doc = find_prep_doc(slug, root)
+        if doc is None:
+            continue
+        newest = newest or doc
+        try:
+            made = datetime.strptime(Path(doc).name[:6], "%m%d%y").date()
+        except ValueError:
+            continue
+        held = [p.name[:10] for p in (root / "coaching" / "progress").glob("*.md")
+                if f"-{slug}-" in f"-{p.stem}-" and not p.stem.endswith("-outcome")
+                and p.name[:10] < call_day.isoformat()]
+        if (call_day - made).days <= PREP_MAX_AGE_DAYS and made.isoformat() > max(held, default=""):
+            return True, doc
+    return False, newest
+
+
+def _pipeline_rows(text: str, today: date) -> list[dict]:
+    assert_schema(find_header_line(text, "| Company |"), tdm.PIPELINE_EXPECTED_COLUMNS)
+    return parse_all_rows(text, today)
+
+
+# Each source: its file, the start of its table's header, its shared reader. The readers
+# return no rows for a file with no table, so the header is checked first.
+_CALL_SOURCES = (
+    ("data/job-pipeline.md", "| Company |", _pipeline_rows),
+    ("data/job-todos.md", "| Task |", lambda text, _: todo_read.open_rows(text)),
+    ("data/networking.md", "| Name |",
+     lambda text, _: networking_followup.parse_contacts_table(text)),
+)
+
+
+def calls_without_prep(root: Path, target_date: str) -> dict:
+    """The calls of target_date and the day after, split by whether a prep file exists.
+
+    Sources: the pipeline's Next Action and Stage, open to-dos, and each contact's newest
+    follow-up line. A source that cannot be read is named in `unreadable`, so an empty list is
+    never taken for "no calls". A call whose company is not known counts as having no prep."""
+    today = datetime.strptime(target_date, "%Y-%m-%d").date()
+    days = [today, today + timedelta(days=1)]
+    text, rows, unreadable = {}, {}, {}
+    for name, header, parse in _CALL_SOURCES:
+        rows[name] = []
+        try:
+            text[name] = (root / name).read_text(encoding="utf-8")
+            if not find_header_line(text[name], header):
+                raise ValueError(f"no table that starts with '{header}'")
+            rows[name] = parse(text[name], today)
+        except Exception as e:  # noqa: BLE001 -- one bad file must not hide the other two
+            unreadable[name] = f"{type(e).__name__}: {e}"
+
+    pipeline, todos, contacts = rows.values()
+    known = [_name_slugs(r["company"]) for r in pipeline]
+    known += [_name_slugs(c["company"]) | _name_slugs(c["name"]) for c in contacts]
+
+    def slugs_in(task: str) -> set[str]:
+        hay = f"-{slugify(task)}-"
+        return set().union(*(k for k in known if any(f"-{s}-" in hay for s in k)))
+
+    found = []      # (who, slugs, source, calls)
+    for r in pipeline:
+        if not (r["archived"] or is_terminal_stage(r["stage"])):
+            found.append((r["company"], _name_slugs(r["company"]), "data/job-pipeline.md",
+                          _calls_in(r["next_action"], days) + _calls_in(r["stage"], days)))
+    for t in todos:
+        # Notes are a log, so a date there is a call's only when it has a clock time.
+        calls = _calls_in(t["task"], days) + [c for c in _calls_in(t["notes"], days) if c["time"]]
+        found.append((t["task"], slugs_in(t["task"]), "data/job-todos.md", calls))
+    for c in contacts:
+        line, _ = networking_followup.extract_followup_from_interaction_log(
+            text["data/networking.md"], c["name"])
+        found.append((f"{c['name']} ({c['company']})",
+                      _name_slugs(c["company"]) | _name_slugs(c["name"]),
+                      "data/networking.md", _calls_in(line, days)))
+
+    merged: list[dict] = []
+    for who, slugs, source, calls in found:
+        slugs = slugs or {slugify(who)}
+        for call in calls:
+            same = next((m for m in merged if m["date"] == call["date"] and m["slugs"] & slugs
+                         and (None in (m["minutes"], call["minutes"])
+                              or m["minutes"] == call["minutes"])), None)
+            if same is None:
+                merged.append({"who": who, "slugs": set(slugs), "source": source, **call})
+                continue
+            same["slugs"] |= slugs
+            if same["minutes"] is None:
+                same.update(time=call["time"], minutes=call["minutes"])
+
+    out: dict = {"calls": [], "prepared": [], "unreadable": unreadable}
+    for m in sorted(merged, key=lambda m: (m["date"], m["minutes"] is None, m["minutes"] or 0)):
+        ready, doc = _prep_file(root, m["slugs"], m["date"])
+        out["prepared" if ready else "calls"].append({
+            "who": m["who"], "date": m["date"].isoformat(),
+            "day": "today" if m["date"] == today else "tomorrow", "time": m["time"],
+            "source": m["source"], "newest_prep": doc})
+    return out
 
 
 def exit_code(out: dict) -> int:
@@ -191,7 +401,6 @@ def main(argv=None) -> int:
     ap.add_argument("--read-only", action="store_true",
                     help="write nothing: no STATE-BLOCK render, no sent-check state update")
     args = ap.parse_args(argv)
-    import todo_read
     target = args.target_date or todo_read.logical_today().isoformat()
     out = collect(Path(args.repo_root).resolve(), target, args.read_only)
     print(json.dumps(out, indent=1, ensure_ascii=False))

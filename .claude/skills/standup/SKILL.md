@@ -42,6 +42,13 @@ failure and its section of the brief is left out. Show one line, only when `skip
 non-empty: `Not set up (skipped): <name> (<note>); ...`. A new user sees this on day one; it
 tells them what exists to set up later, not that something broke.
 
+**Calls with no prep file (from `calls_without_prep`, the first key of the JSON): the first lines of
+the brief, above automation health, the checkout nudge and the date header.** The script finds every
+call of today and tomorrow in the pipeline, the open to-dos and the follow-up lines, and looks for
+its prep file. Do not rebuild the list yourself. One line per entry of `calls`, in its order; a
+`newest_prep` that is not null is a file of an earlier call, so name it as old. One line per entry of
+`unreadable`: an unread source is not "no calls". When both are empty, print nothing.
+
 **On `workstream_state.py` — the registry, and the one rule that makes it honest.**
 
 It runs each workstream's declared probe and rewrites that file's `STATE-BLOCK`. Read
@@ -727,6 +734,9 @@ to mark tomorrow's Top 3, so the heading text must stay exactly as above.
 Output the brief in this exact format:
 
 ```markdown
+[Per entry of calls_without_prep.calls: 🚨 **No prep file:** [who], [day] [time, or "time not given"] → `/prep-interview [company]` [If newest_prep: (newest is [newest_prep], from an earlier call)]]
+[Per entry of calls_without_prep.unreadable: ⚠️ Calls not checked in [file]: [reason]]
+
 ## Morning Brief — [Today's date, spelled out: e.g., Tuesday, February 25]
 
 **Search thesis:** [one sentence from goals.md, or "— not set" if missing]

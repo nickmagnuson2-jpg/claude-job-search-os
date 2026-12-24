@@ -357,6 +357,9 @@ REGISTRY: dict[tuple[str, str, str | None], object] = {
         Text(STANDUP, r"`complete: false` is surfaced, always")],
     ("attention.py", "partial", None): [
         Text(STANDUP, r"`partial` is called out separately")],
+    ("standup_collect.py", "unreadable", None): [
+        # calls_without_prep: an unread file is shown in the brief, never as "no calls"
+        Text(STANDUP, r"Per entry of calls_without_prep\.unreadable: .*Calls not checked in")],
     ("standup_collect.py", "partial", None): [
         Text(STANDUP, r"`partial` names any that exited nonzero but still printed data")],
     ("conversations_metric.py", "complete", None): [

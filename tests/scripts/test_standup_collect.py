@@ -271,3 +271,237 @@ def test_a_launch_agent_from_another_repo_does_not_count_as_installed(tmp_path, 
     (tmp_path / "LaunchAgents").mkdir()
     (tmp_path / "LaunchAgents" / "com.other.thing.plist").write_text("<plist/>")
     assert "automation_health" in sc.collect(root, "2026-01-02")["skipped"]
+
+
+# --- codify-1223: calls of today and tomorrow with no prep file, above everything else ---
+
+PIPE = ("# Pipeline\n\n## Active\n\n"
+        "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |\n"
+        "|---|---|---|---|---|---|---|---|\n")
+TODO = ("# To-Dos\n\n## Active\n\n| Task | Priority | Due | Status | Notes |\n|---|---|---|---|---|\n")
+NETW = ("# Networking\n\n## Contacts\n\n"
+        "| Name | Company | Role | Relationship | Added | Last Interaction | Email |\n"
+        "|---|---|---|---|---|---|---|\n")
+
+
+def _calls_repo(tmp_path, pipe="", todo="", contacts="", log="", files=()):
+    d = tmp_path / "data"
+    d.mkdir()
+    (d / "job-pipeline.md").write_text(PIPE + pipe, encoding="utf-8")
+    (d / "job-todos.md").write_text(TODO + todo + "\n## Completed\n", encoding="utf-8")
+    (d / "networking.md").write_text(NETW + contacts + "\n## Interaction Log\n\n" + log,
+                                     encoding="utf-8")
+    for f in files:
+        p = tmp_path / f
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x", encoding="utf-8")
+    return tmp_path
+
+
+def _pipe_row(company, stage="Applied", action="—"):
+    return f"| {company} | PM | {stage} | 2026-01-05 | {action} | — | — | — |\n"
+
+
+def _todo_row(task, notes="", status="Pending"):
+    return f"| {task} | High | 2026-01-08 | {status} | {notes} |\n"
+
+
+def _listed(root, day="2026-01-08"):
+    out = sc.calls_without_prep(root, day)
+    assert out["unreadable"] == {}
+    return [(c["who"], c["date"], c["time"]) for c in out["calls"]]
+
+
+def test_a_call_tomorrow_with_no_prep_file_is_listed_with_its_time_and_a_prepared_one_is_not(tmp_path):
+    root = _calls_repo(tmp_path, pipe=(
+        _pipe_row("Acme", action="Interview with Sam Fri 1/9 2:30 PM PT")
+        + _pipe_row("Beta Labs", action="Call Fri 1/9 11:00 AM PT")),
+        files=["output/beta-labs/010826-prep.md"])
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [(c["who"], c["date"], c["day"], c["time"], c["newest_prep"]) for c in out["calls"]] == [
+        ("Acme", "2026-01-09", "tomorrow", "2:30 PM PT", None)]
+    assert out["calls"][0]["source"] == "data/job-pipeline.md"
+    assert [c["who"] for c in out["prepared"]] == ["Beta Labs"]
+
+
+def test_today_and_tomorrow_only_soonest_first(tmp_path):
+    root = _calls_repo(tmp_path, pipe=(
+        _pipe_row("Later", action="Call Sat 1/10 9:00 AM PT")
+        + _pipe_row("Yesterday", action="Call Wed 1/7 9:00 AM PT")
+        + _pipe_row("Untimed", action="Call 1/8")
+        + _pipe_row("Tomorrow", action="Call Fri 1/9 9:00 AM PT")
+        + _pipe_row("Noon", action="Call Thu 1/8 12:15 PM PT")
+        + _pipe_row("Afternoon", action="Call Thu 1/8 1pm")
+        + _pipe_row("Midnight", action="Call Thu 1/8 12:05 AM")
+        + _pipe_row("Morning", stage="Screen set 2026-01-08 9:30-10:00 AM PT")))
+    assert _listed(root) == [
+        ("Midnight", "2026-01-08", "12:05 AM"), ("Morning", "2026-01-08", "9:30-10:00 AM PT"),
+        ("Noon", "2026-01-08", "12:15 PM PT"), ("Afternoon", "2026-01-08", "1pm"),
+        ("Untimed", "2026-01-08", None), ("Tomorrow", "2026-01-09", "9:00 AM PT")]
+
+
+def test_calls_written_only_in_a_todo_or_a_follow_up_are_found(tmp_path):
+    """A call booked through an intro never gets a pipeline row; the collector reads both other files."""
+    root = _calls_repo(
+        tmp_path,
+        todo=(_todo_row("Sam Example (Gamma) call, Fri 1/9 12:30 PM PT")
+              + _todo_row("Debrief after the Delta round", "Call Fri 1/9 3:30-3:45 PM PT, video")
+              + _todo_row("Old call Fri 1/9 8:00 AM", status="Done")),
+        contacts="| Lee Sample | Echo | PM | peer | 2026-01-01 | 2026-01-06 | — |\n",
+        log="### Lee Sample — Echo\n\n#### 2026-01-06 | email | booked\n"
+            "**Follow-up:** Call Thu 1/8 4:00 PM PT\n")
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [(c["who"], c["time"], c["source"]) for c in out["calls"]] == [
+        ("Lee Sample (Echo)", "4:00 PM PT", "data/networking.md"),
+        ("Sam Example (Gamma) call, Fri 1/9 12:30 PM PT", "12:30 PM PT", "data/job-todos.md"),
+        ("Debrief after the Delta round", "3:30-3:45 PM PT", "data/job-todos.md")]
+
+
+def test_one_call_in_two_files_is_one_line(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Call Fri 1/9 2:30 PM PT"),
+                       todo=_todo_row("Acme intro call Fri 1/9 2:30 PM PT")
+                       + _todo_row("Acme call Fri 1/9"))
+    assert _listed(root) == [("Acme", "2026-01-09", "2:30 PM PT")]
+
+
+def test_two_calls_with_one_company_at_two_times_are_two_lines(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Call Fri 1/9 2:30 PM PT"),
+                       todo=_todo_row("Acme panel Fri 1/9 4:00 PM PT"))
+    assert [t for _, _, t in _listed(root)] == ["2:30 PM PT", "4:00 PM PT"]
+
+
+@pytest.mark.parametrize("text", [
+    "Thank-you for the call; nudge 1/9",                 # the date belongs to the nudge
+    "No reply about the call by Fri 1/9: one nudge",     # a deadline, not a call
+    "Intro call done 1/8",                               # already held
+    "Asked for a 15 min call, sent 1/8",
+    "Debrief 1/9",                                       # writing a debrief is not a call
+    "Run /prep-interview Acme 1/9",                      # the skill's name is not an interview
+    "Ship the deck 1/9 2:00 PM",                         # a time, no call
+    "Spec in data/notes/interview.md, 1/9",              # a file's name
+    "Read the notes 1/9 [ws:interview-x]",               # a workstream's name
+    "Sam cancelled the 1/9 call",
+    'Rebook the call [rev 2026-01-07: task was "Call Fri 1/9 9:00 AM"]',  # its old time
+    "Log the call from 2026-01-08 10:00am",
+    "Send notes from the round 1/9",                     # "round" and "chat" need a clock time
+    "Prepare the chat 1/9",
+    "You may 9 times out of ten skip the call",          # not the month
+    "Interview with Janet 9 slides",                     # a name that starts like a month
+])
+def test_a_date_that_is_not_a_call_is_not_listed(tmp_path, text):
+    assert _listed(_calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text))) == []
+
+
+@pytest.mark.parametrize("text, clock", [
+    ("Round 2 Fri 1/9 10:00 AM PT", "10:00 AM PT"),
+    ("Coffee with Sam Fri 1/9 10am", "10am"),
+    ("Intro chat 1/9 11:30 AM", "11:30 AM"),
+    ("Fri 1/9 11:00-11:30am PT Zoom with Sam", "11:00-11:30am PT"),
+    ("Next: video with Sam, Fri 1/9 8:00 AM PT", "8:00 AM PT"),
+    ("Call with Sam Fri Jan 9 at 2:30 PM PT", "2:30 PM PT"),
+    ("Interview January 9, 2pm", "2pm"),
+])
+def test_other_words_for_a_call_and_a_written_month_are_read(tmp_path, text, clock):
+    assert _listed(_calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text))) == [
+        ("Acme", "2026-01-09", clock)]
+
+
+def test_a_deadline_in_front_does_not_hide_the_call_in_the_same_text(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row(
+        "Acme", action="Resume sent 1/8, reply by 1/8; screen Fri 1/9 10am PT"))
+    assert _listed(root) == [("Acme", "2026-01-09", "10am PT")]
+
+
+def test_a_moved_call_is_listed_at_its_new_time_only(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row(
+        "Acme", action="Thu 1/8 9 AM cancelled; call Fri 1/9 2:00 PM PT (moved from Thu 1/8 12:30)"))
+    assert _listed(root) == [("Acme", "2026-01-09", "2:00 PM PT")]
+
+
+@pytest.mark.parametrize("clock, order", [
+    ("11:45 AM-12:00 PM PT", 705), ("11:45-12:15 PM", 705), ("1:00-1:20 PM PT", 780),
+    ("9-10 AM", 540), ("2:30", 870), ("9:30", 570), ("12:00 PM", 720)])
+def test_a_clock_time_is_read_whole_and_sorts_by_its_start(clock, order):
+    day = sc.date(2026, 1, 9)
+    assert sc._calls_in(f"Call Fri 1/9 {clock}, video", [day]) == [
+        {"date": day, "time": clock, "minutes": order}]
+
+
+def test_a_closed_pipeline_row_is_not_listed(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", stage="Rejected",
+                                                action="Call Fri 1/9 2:30 PM PT"))
+    assert _listed(root) == []
+
+
+@pytest.mark.parametrize("files, listed", [
+    (["output/acme/010626-prep.md"], False),
+    (["output/acme/010626-prep.md", "coaching/progress/2026-01-05-0900-acme-sam.md"], False),
+    # the prep of an earlier round: a call was held on or after the day it is dated
+    (["output/acme/010626-prep.md", "coaching/progress/2026-01-06-0900-acme-sam.md"], True),
+    # an outcome note is not a call
+    (["output/acme/010626-prep.md", "coaching/progress/2026-01-07-acme-outcome.md"], False),
+    # another company whose name starts the same
+    (["output/acme/010626-prep.md", "coaching/progress/2026-01-07-0900-acmeco-sam.md"], False),
+    (["output/acme/122625-prep.md"], False),             # 14 days before the call
+    (["output/acme/122525-prep.md"], True),              # 15: another process
+    (["output/acme/prep-notes.md"], True),               # no date: cannot be this call's
+    (["output/acme/139926-prep.md"], True),              # an impossible date
+])
+def test_only_a_prep_file_for_this_call_counts(tmp_path, files, listed):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Call Fri 1/9 2:30 PM PT"),
+                       files=files)
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert bool(out["calls"]) is listed
+    if listed:
+        assert out["calls"][0]["newest_prep"] == files[0], "an old prep file is named"
+
+
+def test_a_todo_finds_the_prep_file_through_a_known_company_or_contact(tmp_path):
+    root = _calls_repo(
+        tmp_path, pipe=_pipe_row("Beta Labs (formerly Zeta)"),
+        todo=(_todo_row("Zeta call Fri 1/9 9:00 AM") + _todo_row("Lee Sample call Fri 1/9 10:00 AM")
+              + _todo_row("Nobody Known call Fri 1/9 11:00 AM")),
+        contacts="| Lee Sample | Echo | PM | peer | 2026-01-01 | 2026-01-06 | — |\n",
+        files=["output/beta-labs/010826-prep.md", "output/echo/010826-prep.md"])
+    assert [t for _, _, t in _listed(root)] == ["11:00 AM"]
+
+
+@pytest.mark.parametrize("name", ["job-pipeline.md", "job-todos.md", "networking.md"])
+@pytest.mark.parametrize("fault", ["missing", "not-utf8", "no-table"])
+def test_a_source_that_cannot_be_read_is_named_and_the_others_still_count(tmp_path, name, fault):
+    call = "call Fri 1/9 2:30 PM PT"
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action=call), todo=_todo_row(f"Gamma {call}"))
+    path = root / "data" / name
+    if fault == "missing":
+        path.unlink()
+    else:
+        path.write_bytes(b"\xff\xfe bad" if fault == "not-utf8" else b"# only a title\n")
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert list(out["unreadable"]) == [f"data/{name}"] and out["unreadable"][f"data/{name}"]
+    assert len(out["calls"]) == {"job-pipeline.md": 1, "job-todos.md": 1, "networking.md": 2}[name]
+
+
+def test_the_collector_puts_the_list_in_its_output_and_a_crash_is_named(tmp_path, monkeypatch):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Call Fri 1/9 2:30 PM PT"))
+    (root / "tools").mkdir()
+    (root / "tools" / "a.py").write_text("print('{}')", encoding="utf-8")
+    monkeypatch.setattr(sc, "commands", lambda d, read_only=False, root=None: {"a": ["tools/a.py"]})
+    out = sc.collect(root, "2026-01-08")
+    assert [c["who"] for c in out["calls_without_prep"]["calls"]] == ["Acme"]
+    assert list(out)[0] == "calls_without_prep", "first in the output, first in the brief"
+
+    def boom(*a):
+        raise RuntimeError("broken")
+    monkeypatch.setattr(sc, "calls_without_prep", boom)
+    out = sc.collect(root, "2026-01-08")
+    assert out["calls_without_prep"] == {
+        "calls": [], "prepared": [], "unreadable": {"calls_without_prep": "RuntimeError: broken"}}
+    assert out["ok"] == ["a"]
+
+
+def test_the_standup_skill_shows_the_list_above_everything_else():
+    skill = (REPO_ROOT / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
+    template = skill[skill.index("Output the brief in this exact format:"):]
+    first = template[template.index("```markdown\n") + len("```markdown\n"):].splitlines()[0]
+    assert "calls_without_prep" in first
+    assert template.index("calls_without_prep") < template.index("## Morning Brief")
