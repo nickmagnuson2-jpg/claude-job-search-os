@@ -187,6 +187,91 @@ def test_no_positive_marker_is_not_a_send():
     assert av.find_transmitted_in_text("the resume thread") == []
 
 
+# A denied send is not a send, whichever verb is denied and however the denial is spelled.
+NEGATED_VERBS = ("sent", "attached", "enclosed", "shared", "included")
+
+
+@pytest.mark.parametrize("verb", NEGATED_VERBS)
+@pytest.mark.parametrize("shape", [
+    "CV not {v}",
+    "CV never {v}",
+    "CV not yet {v}",
+    "CV has not been {v}",
+    "CV was never actually {v}",
+    "CV wasn't {v}",
+    "CV wasn\u2019t {v}",
+    "CV hasnt been {v}",
+    "CV cannot be {v}",
+    "CV no longer {v}",
+    "no resume {v}",
+    "NO CV {v} (on purpose)",
+    "no tailored resume was {v}",
+    "no resume or cover letter {v}",
+    "neither CV nor cover letter {v}",
+    "there wasn't a resume {v}",
+    "CV ready, nothing {v}",
+    "CV ready, no attachment {v}",
+])
+def test_a_negated_verb_is_not_a_send(shape, verb):
+    assert av.find_transmitted_in_text(shape.format(v=verb)) == []
+
+
+@pytest.mark.parametrize("text", [
+    "emailed them without attaching the CV",
+    "replied without sharing the CV",
+    "replied without attaching or sending a CV",
+    "did not attach the CV",
+    "sent without a resume",
+    "Sent the letter alone, no CV",
+    "sent the intro, not the CV",
+    "sent the intro with no CV or cover letter",
+    "CV, deck not sent",
+    "CV and deck not sent",
+])
+def test_an_artifact_named_as_left_out_is_not_a_send(text):
+    assert av.find_transmitted_in_text(text) == []
+
+
+def test_a_long_list_of_denied_artifacts_is_read_in_time():
+    """A pattern that listed "resume" twice took exponential time: 30 items did not finish."""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import artifact_vocab as av; "
+            "assert av.find_transmitted_in_text('no ' + 'resume or ' * 450) == []")
+    tools = str(Path(av.__file__).resolve().parent)
+    subprocess.run([sys.executable, "-c", code, tools], check=True, timeout=20)
+
+
+@pytest.mark.parametrize("text,want", [
+    ("CV sent, no cover letter needed", ["cv"]),
+    ("CV attached, cover letter not sent", ["cv"]),
+    ("CV not sent, deck attached", ["deck"]),
+    ("CV, deck not sent, portfolio attached", ["portfolio"]),
+    ("sent the deck, no CV attached", ["deck"]),
+    ("sent the deck, CV not shared", ["deck"]),
+    ("sent over my long tailored CV but deck not attached", ["cv"]),
+    ("attached the deck, not the CV", ["deck"]),
+    ("CV attached (an exception to the no-CV rule)", ["cv"]),
+    ("resume attached (the Acme CV, not the Northwind CV)", ["cv"]),
+])
+def test_a_negation_binds_to_its_own_artifact(text, want):
+    assert av.find_transmitted_in_text(text) == want
+
+
+@pytest.mark.parametrize("text", [
+    "no reply so sent the CV",
+    "no reply since the CV was sent",
+    "Never heard back and sent the CV",
+    "No changes. CV attached",
+    "Not a fit for the first role, CV sent for the second",
+    "No, CV attached",
+    "not only sent the CV",
+    "CV sent, not yet answered",
+    "CV sent; no reply",
+    "client sent the CV",
+])
+def test_a_negation_of_something_else_keeps_the_send(text):
+    assert av.find_transmitted_in_text(text) == ["cv"]
+
+
 # ------------------------------------------------------------ main() return codes in process
 #
 # Added 2026-12-03 (swarm-120326 L6). The first whole-file mutation run left main()'s
@@ -210,3 +295,38 @@ def test_main_returns_4_for_an_unknown_token(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["artifact_vocab.py", "--canonicalize", "zzz-not-a-token"])
     assert av.main() == 4
     assert "unknown artifact token" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text,sent", [
+    ("I did not attach the CV, sent the deck", ["deck"]),
+    ("Did not include the CV, shared the deck", ["deck"]),
+    ("Never attached the CV. Sent the deck.", ["deck"]),
+    ("Sent the deck, did not attach the CV", ["deck"]),
+    ("Did not attach the CV at first, attached the CV later", ["cv"]),
+])
+def test_a_denied_artifact_does_not_borrow_the_send_of_the_next_clause(text, sent):
+    assert av.find_transmitted_in_text(text) == sent
+
+
+@pytest.mark.parametrize("text,sent", [
+    ("CV not properly attached", []),
+    ("didn't really attach the CV", []),
+    ("CV is not going to be sent", []),
+    ("CV is unlikely to be sent", []),
+    ("forgot to attach the CV", []),
+    ("not sure if the CV was sent", []),
+    ("no CV and cover letter attached", []),
+    ("CV attached, but not sent", []),
+    ("CV attached and not sent", []),
+    ("CV was attached but was never sent", []),
+    ("CV attached, but it was never sent", []),
+    ("CV attached, the old printer that never sent pages works", ["cv"]),
+    ("deck attached, CV not yet", ["deck"]),
+    ("deck sent but CV wasn't", ["deck"]),
+    ("didn't attach the CV so sent the deck", ["deck"]),
+    ("did not attach the updated CV and sent the deck", ["deck"]),
+    ("CV sent without a cover letter", ["cv"]),
+    ("no reply after the CV was sent", ["cv"]),
+])
+def test_a_negation_reaches_to_the_end_of_its_clause(text, sent):
+    assert av.find_transmitted_in_text(text) == sent

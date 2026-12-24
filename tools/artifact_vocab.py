@@ -152,6 +152,7 @@ def find_in_text(text: str) -> list[str]:
 # NEAREST-MARKER-WINS. Within a 70-char window of the artifact mention, find the closest
 # transmission marker and the closest non-transmission marker; the artifact counts as
 # transmitted only if a positive marker exists and is strictly closer than any negative.
+# A negation is read first: see _denials below. An artifact it reaches is never a send.
 # Proximity (not mere presence) is what separates "request for a current resume,
 # attached 010226-placeholder.pdf" (sent) from "a CV could follow" (not sent).
 #
@@ -160,33 +161,81 @@ def find_in_text(text: str) -> list[str]:
 # `delivered: true`, which unlocks suppression. When in doubt this returns nothing.
 #
 # Both lists are versioned; extend them only together with a test case.
-TRANSMISSION_MARKERS_VERSION = 1
+TRANSMISSION_MARKERS_VERSION = 2
 
 _POSITIVE_MARKERS = re.compile(
     r"\b(attach(?:ed|ing|es)?|enclos(?:ed|ing)|sent|sending|shared|included)\b"
     r"|\b\d{6}-[a-z]+\.pdf\b"
 )
 _NEGATIVE_MARKERS = re.compile(
-    r"\bnot\s+attached\b"
-    r"|\b(offer(?:ed|ing|s)?|promis(?:ed|es|ing)|will\s+send"
+    r"\b(offer(?:ed|ing|s)?|promis(?:ed|es|ing)|will\s+send"
     r"|ask(?:ed|ing|s)?\s+for|request(?:ed|ing|s)?(?:\s+for)?)\b"
     r"|send-"
 )
 
+# A negation reaches to the end of its clause, whatever words stand in between. A list of the
+# words that may stand there would read each unlisted one ("not properly attached") as a send.
+_NEGATOR = re.compile(
+    r"\b(?:not|never|no|none|nothing|without|cannot|neither|nor"
+    r"|unlikely|unable|forgot|forgotten|failed"
+    r"|(?:did|do|does|has|have|had|was|were|is|are|wo|ca|could|would|should)n['\u2019]?t)\b")
+_CLAUSE_BREAK = re.compile(r"[,;()\n\u2013\u2014]|[.:?!](?=\s|$)|\bbut\b")
+# These start another statement inside the clause ("no reply since the CV was sent", "never
+# heard back and sent the CV") or lift the negation ("not only the CV").
+_RESTART = re.compile(
+    r"\b(?:so|then|since|because|after|only|just|merely)\b"
+    r"|\band(?=\s+(?:(?:i|we|also)\s+)*(?:sent|shared|attached|included|enclosed)\b)")
+
 _WINDOW = 70
 
 
-def _nearest(folded: str, start: int, end: int, pattern: re.Pattern) -> int | None:
-    """Distance from the [start,end) span to the closest match, or None beyond _WINDOW."""
-    best = None
-    for m in pattern.finditer(folded):
-        if m.start() < end and m.end() > start:
-            distance = 0
-        else:
-            distance = min(abs(m.start() - end), abs(start - m.end()))
-        if distance <= _WINDOW and (best is None or distance < best):
-            best = distance
-    return best
+def _distance(start: int, end: int, span: tuple[int, int]) -> int:
+    """Characters between the [start,end) mention and a marker span; 0 when they overlap."""
+    if span[0] < end and span[1] > start:
+        return 0
+    return min(abs(span[0] - end), abs(start - span[1]))
+
+
+def _nearest(start: int, end: int, spans: list[tuple[int, int]]) -> int | None:
+    """Distance from the [start,end) mention to the closest span, or None beyond _WINDOW."""
+    near = [d for d in (_distance(start, end, s) for s in spans) if d <= _WINDOW]
+    return min(near, default=None)
+
+
+def _same_clause(folded: str, start: int, end: int, span: tuple[int, int]) -> bool:
+    """True when no clause break stands between the mention and the marker span."""
+    return not _CLAUSE_BREAK.search(folded, min(end, span[1]), max(start, span[0]))
+
+
+def _denials(folded: str, names: list[tuple[int, int]], sends: list[tuple[int, int]]
+             ) -> tuple[set[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
+    """(artifact mentions denied, sends denied, reach of each negation that denies a send)."""
+    denied: set[tuple[int, int]] = set()
+    denied_sends: list[tuple[int, int]] = []
+    reaches: list[tuple[int, int]] = []
+    named_before: list[tuple[int, int]] = []
+    breaks = [m.span() for m in _CLAUSE_BREAK.finditer(folded)]
+    for a, b in zip([0] + [e for _, e in breaks], [s for s, _ in breaks] + [len(folded)]):
+        here = [n for n in names if a <= n[0] < b]
+        for negation in _NEGATOR.finditer(folded, a, b):
+            start = negation.start()
+            restart = _RESTART.search(folded, negation.end(), b)
+            end = restart.start() if restart else b
+            verbs = [s for s in sends if start <= s[0] < end]
+            denied.update(n for n in here if start <= n[0] < end)
+            # "CV not sent", "CV attached and not sent", "CV not yet"; but "CV sent without
+            # a cover letter" keeps the CV.
+            if verbs or not any(a <= s[0] < start for s in sends):
+                denied.update(n for n in here if n[0] < start)
+            if verbs:
+                denied_sends += verbs
+                reaches.append((start, end))
+                # "CV attached, but it was never sent": a clause that opens with its negation
+                # speaks of the artifact before it, "the old printer that never sent" does not.
+                if not here and len(folded[a:start].split()) <= 3:
+                    denied.update(named_before)
+        named_before = here or named_before
+    return denied, denied_sends, reaches
 
 
 def find_transmitted_in_text(text: str) -> list[str]:
@@ -196,17 +245,24 @@ def find_transmitted_in_text(text: str) -> list[str]:
     use find_in_text() when you only need to know which artifact is being discussed.
     """
     folded = _fold(text)
+    mentions = [(m.span(), canon) for pattern, canon in _ALIAS_PATTERNS
+                for m in pattern.finditer(folded)]
+    positives = [m.span() for m in _POSITIVE_MARKERS.finditer(folded)]
+    denied, denied_sends, reaches = _denials(folded, [span for span, _ in mentions], positives)
+    sends = [s for s in positives if s not in denied_sends]
+    withheld = [m.span() for m in _NEGATIVE_MARKERS.finditer(folded)]
     found = set()
-    for pattern, canon in _ALIAS_PATTERNS:
-        if canon in found:
+    for (start, end), canon in mentions:
+        if (start, end) in denied:
             continue
-        for match in pattern.finditer(folded):
-            start, end = match.span()
-            positive = _nearest(folded, start, end, _POSITIVE_MARKERS)
-            negative = _nearest(folded, start, end, _NEGATIVE_MARKERS)
-            if positive is not None and (negative is None or positive < negative):
-                found.add(canon)
-                break
+        # "sent the deck, CV not shared": the deck has its own send in its own clause, so a
+        # denial in another clause is about something else.
+        own_send = any(_distance(start, end, s) <= _WINDOW
+                       and _same_clause(folded, start, end, s) for s in sends)
+        positive = _nearest(start, end, sends)
+        negative = _nearest(start, end, withheld if own_send else withheld + reaches)
+        if positive is not None and (negative is None or positive < negative):
+            found.add(canon)
     return [tok for tok in CANONICAL if tok in found]
 
 
