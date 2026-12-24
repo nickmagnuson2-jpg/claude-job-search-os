@@ -1,8 +1,11 @@
 """
-Convert PDF files in the files folder to text files.
+Convert PDF files in the repo-root files/ folder to text files.
 Extracts text content only, ignoring images.
+
+Exit codes: 0 ok (also when files/ holds no PDF), 1 files/ is missing or a PDF failed.
 """
 import os
+import sys
 from pathlib import Path
 
 try:
@@ -41,18 +44,18 @@ def convert_pdf_to_text(pdf_path, output_path):
 
 def main():
     # Setup paths
-    files_dir = Path(__file__).parent / "files"
+    files_dir = Path(__file__).resolve().parent.parent / "files"
 
     if not files_dir.exists():
         print(f"Error: {files_dir} not found")
-        return
+        return 1
 
     # Find all PDF files
     pdf_files = list(files_dir.glob("*.pdf"))
 
     if not pdf_files:
         print("No PDF files found in files folder")
-        return
+        return 0
 
     print(f"Found {len(pdf_files)} PDF files\n")
     print("=" * 60)
@@ -66,7 +69,8 @@ def main():
 
     print("=" * 60)
     print(f"Conversion complete: {success_count}/{len(pdf_files)} files converted")
+    return 0 if success_count == len(pdf_files) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
