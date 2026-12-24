@@ -12,6 +12,7 @@ holds the live logs, is redirected to tmp_path.
 import importlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -187,6 +188,9 @@ def _own_term_handler():
     before = signal.signal(signal.SIGTERM, lambda *a: None)
     yield
     signal.signal(signal.SIGTERM, before)
+    mod = sys.modules.get("suite_record")
+    if mod is not None:         # a TERM noted by a run would be raised in a later test
+        mod._TERM.held = mod._TERM.noted = False
 
 
 def _send_term():
@@ -247,12 +251,26 @@ def test_a_term_while_a_failure_is_recorded_adds_no_second_row(sr, repo, tmp_par
 
 
 def test_a_second_term_does_not_interrupt_the_cleanup(sr, repo, tmp_parent, capsys, monkeypatch):
-    _branch(repo, "feat", {"tests/test_feat.py": PASSING})
-    monkeypatch.setattr(sr, "merged_tree", lambda *a: _send_term())
-    real = sr.append_row
-    monkeypatch.setattr(sr, "append_row", lambda *a: (_send_term(), real(*a)))
+    """The first TERM arrives while pytest runs, sent by the suite itself; the second when the
+    temp worktree is about to be removed."""
+    _branch(repo, "feat", {"tests/test_feat.py": (
+        "import os, time\n"
+        "def test_term():\n"
+        f"    os.kill({os.getpid()}, {int(signal.SIGTERM)})\n"
+        "    time.sleep(120)\n")})
+    real, sent = shutil.rmtree, []
+
+    def rmtree(path, **kw):
+        if not sent:
+            sent.append(path)
+            _send_term()
+        return real(path, **kw)
+    monkeypatch.setattr(sr.shutil, "rmtree", rmtree)
     code, out = _run(sr, repo, capsys, "feat")
     assert code == 1 and out["code"] == "interrupted" and len(_rows(repo)) == 1
+    assert len(sent) == 1
+    assert list(tmp_parent.iterdir()) == []
+    assert _git(repo, "worktree", "list").count("\n") == 1
 
 
 def test_run_puts_the_callers_term_handler_back(sr, repo, tmp_parent, capsys):
@@ -403,6 +421,19 @@ def test_refused_runs_leave_a_row_that_names_why(sr, repo, tmp_parent, capsys, m
                    ("refused", "gate_would_refuse", "c")]
     assert _rows(repo)[2]["message"] == "x" * 500 and _rows(repo)[2]["tree"]
     assert not any("log" in r or "failing_from" in r for r in _rows(repo))
+
+
+def test_a_branch_stacked_on_an_older_parent_is_refused_with_a_row(sr, repo, tmp_parent, capsys):
+    _branch(repo, "parent", {"tests/test_p.py": PASSING})
+    _git(repo, "checkout", "-q", "-b", "child", "parent")
+    _commit(repo, {"tests/test_c.py": PASSING}, "on child")
+    _git(repo, "checkout", "-q", "parent")
+    _commit(repo, {"tests/test_p2.py": PASSING}, "the parent moves on")
+    _git(repo, "checkout", "-q", "main")
+    code, out = _run(sr, repo, capsys, "child")
+    assert code == 1 and out["code"] == "stale_stack" and out["parents"] == ["parent"]
+    row, = _rows(repo)
+    assert (row["verdict"], row["code"], row["branch"]) == ("refused", "stale_stack", "child")
 
 
 def test_a_run_refused_by_the_lock_leaves_a_row(sr, repo, lockdir, running, capsys):

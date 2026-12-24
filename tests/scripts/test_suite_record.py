@@ -29,7 +29,9 @@ FAILING = "def test_bad():\n    assert False\n"
 
 
 @pytest.fixture
-def sr():
+def sr(tmp_path, monkeypatch):
+    # The lock folder also holds the logs of runs that did not pass.
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(tmp_path / "locks"))
     sys.path.insert(0, str(ROOT / "tools"))
     try:
         mod = importlib.import_module("suite_record")
@@ -63,7 +65,8 @@ def repo(tmp_path):
     _git(r, "config", "user.email", "t@example.com")
     _git(r, "config", "user.name", "T")
     _git(r, "config", "commit.gpgsign", "false")
-    _commit(r, {"tests/test_base.py": PASSING, "README": "base\n"}, "base")
+    _commit(r, {"tests/test_base.py": PASSING, "README": "base\n",
+                ".gitignore": f"{LEDGER}\n"}, "base")
     return r
 
 
@@ -242,11 +245,16 @@ def test_check_on_a_different_tree_exits_1(sr, repo, tmp_parent, capsys):
     _git(repo, "checkout", "-q", "feat")
     _commit(repo, {"tests/test_more.py": PASSING}, "more")
     _git(repo, "checkout", "-q", "main")
+    # Each check reads a ledger that holds the pass: only its tree is another one.
+    row, = _passes(repo)
+    assert row["tree"] != _merged_tree(repo, "main", "feat")
     code, out = _check(sr, repo, capsys, "feat")
     assert code == 1 and out["recorded"] is False
+    _git(repo, "branch", "-f", "old", "feat~1")
+    assert _check(sr, repo, capsys, "old")[0] == 0
     # Base moving also changes the merged tree.
     _commit(repo, {"OTHER": "o\n"}, "base moves")
-    _git(repo, "branch", "-f", "old", "feat~1")
+    assert _passes(repo) == [row]
     code, out = _check(sr, repo, capsys, "old")
     assert code == 1 and out["recorded"] is False
 
