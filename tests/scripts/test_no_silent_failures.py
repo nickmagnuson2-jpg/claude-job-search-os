@@ -627,14 +627,68 @@ def test_launchd_script_ref_parser_sees_every_plist():
                           "unchecked by the test above):\n  " + "\n  ".join(unparsed))
 
 
+# Jobs whose only trigger is login. An entry holds only while its plist has RunAtLoad true and
+# no schedule, so a job that lost its schedule by mistake cannot pass by having RunAtLoad.
+LOGIN_ONLY_JOBS = {
+    "com.nickmagnuson.jobsearch.swarm-login.plist": (
+        "Reports a swarm whose organizer stopped in a restart, so login is the moment it has "
+        "something to say. Owner ruling 2026-12-23: a notice at login only, no timer."),
+}
+
+
+def _schedule_problems(plists, login_only):
+    """One line per plist that would never fire, and per login_only entry that no longer holds."""
+    problems, names = [], set()
+    for p in sorted(plists):
+        names.add(p.name)
+        data = plistlib.loads(p.read_bytes())
+        scheduled = bool({"StartInterval", "StartCalendarInterval"} & set(data))
+        if p.name not in login_only:
+            if not scheduled:
+                problems.append(f"  {p.name}: no schedule")
+        elif scheduled:
+            problems.append(f"  {p.name}: has a schedule, so it is not login-only: drop its entry")
+        elif data.get("RunAtLoad") is not True:
+            problems.append(f"  {p.name}: login-only, but RunAtLoad is not true")
+    problems += [f"  {n}: listed as login-only, but there is no such plist"
+                 for n in sorted(set(login_only) - names)]
+    problems += [f"  {n}: listed as login-only with no reason"
+                 for n, why in sorted(login_only.items()) if not why.strip()]
+    return problems
+
+
 def test_every_launchd_plist_has_a_schedule():
-    """A plist with neither StartInterval nor StartCalendarInterval never fires."""
-    unscheduled = []
-    for plist in sorted(_all_plists()):
-        data = plistlib.loads(plist.read_bytes())
-        if "StartInterval" not in data and "StartCalendarInterval" not in data:
-            unscheduled.append(f"  {plist.name}")
-    assert not unscheduled, "launchd plists have no schedule:\n" + "\n".join(unscheduled)
+    """A plist with neither StartInterval nor StartCalendarInterval never fires, unless it is a
+    login-only job (LOGIN_ONLY_JOBS)."""
+    problems = _schedule_problems(_all_plists(), LOGIN_ONLY_JOBS)
+    assert not problems, "launchd plists with a trigger problem:\n" + "\n".join(problems)
+
+
+_AT_LOGIN = {"RunAtLoad": True}
+_WHY = {"job.plist": "a reason"}
+
+
+@pytest.mark.parametrize("data,login_only,problem", [
+    ({"StartInterval": 900}, {}, None),
+    ({"StartCalendarInterval": {"Hour": 8}}, {}, None),
+    ({"StartInterval": 900, "RunAtLoad": True}, {}, None),
+    ({}, {}, "job.plist: no schedule"),
+    (_AT_LOGIN, {}, "job.plist: no schedule"),
+    (_AT_LOGIN, _WHY, None),
+    ({}, _WHY, "RunAtLoad is not true"),
+    ({"RunAtLoad": False}, _WHY, "RunAtLoad is not true"),
+    ({"RunAtLoad": True, "StartInterval": 900}, _WHY, "has a schedule"),
+    ({"RunAtLoad": True, "StartCalendarInterval": {"Hour": 8}}, _WHY, "has a schedule"),
+    (None, _WHY, "there is no such plist"),
+    (_AT_LOGIN, {"job.plist": " "}, "with no reason"),
+])
+def test_a_plist_needs_a_schedule_or_a_login_only_entry_that_holds(tmp_path, data, login_only, problem):
+    """`data` None: the plist is gone."""
+    plist = tmp_path / "job.plist"
+    if data is not None:
+        plist.write_bytes(plistlib.dumps({"Label": "job", **data}))
+    found = _schedule_problems([plist] if data is not None else [], login_only)
+    assert ([] if problem is None else [True]) == [problem in f for f in found], found
 
 
 # An unattended job runs with nobody reading the output, so a write flag there is a

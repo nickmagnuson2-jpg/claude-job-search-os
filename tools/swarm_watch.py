@@ -16,9 +16,22 @@ Usage:
       --since "2026-11-28 12:00" [--org "ORG 9f"] [--live S1 S2 ...] \
       [--stale-min 30] [--org-stale-min 45] [--capacity output/<run>/lane-capacity.tsv] [--json]
 
-Flags per label: ok / STALE (live, newest heading at or past its threshold, or none at all) /
-idle (not live, has a heading) / idle-none (not live, no heading). --live defaults to every
-section in the brief. --org labels are always live.
+Flags per label: ok / STALE (live, newest heading or launch at or past its threshold, or neither) /
+parked (the org parked it and it was not relaunched since) / idle (not live, has a heading) /
+idle-none (not live, no heading). --live defaults to every section with a launch row for this
+swarm, or to every section when the swarm has no launch row. --org labels are always live.
+
+A clean tick (exit 0) prints nothing; --all, --json and --closeout print on exit 0 too, and
+--write-state always holds the table (swarm 122326 S7).
+
+--brief B --park SECTION --reason-file F appends a park record to parked.jsonl beside the brief.
+It ends when the section is relaunched.
+
+--org-check [--brief B] [--notify] reads the organizer heartbeat of every swarm that has not
+ended (or of B's) and prints each stale one with the command that reopens the organizer, else
+nothing. It starts no session. --notify also sends one macOS notification; the login job
+(tools/launchd/com.nickmagnuson.jobsearch.swarm-login.plist) runs it. Exit 0 nothing stale, or
+with --notify every notification went out; 1 a stale one, or a notification that failed.
 
 --heartbeat PATH (repeatable) with --org-id TEXT writes '<YYYY-MM-DD HH:MM:SS TZ> TEXT' to each
 PATH from the real clock, before the watch runs, so the org's tick is one call (swarm-120126 L7c).
@@ -41,7 +54,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workstream_write as _ww  # noqa: E402  (HEADING_FMT / STAMP_FMT: the writer's format)
+import inbox_lock  # noqa: E402
 import launch_swarm as _ls  # noqa: E402  (parse_brief: the launcher's own section parser)
+import outside_text as _ot  # noqa: E402  (osascript_argv, render_command)
+import swarm_events as _se  # noqa: E402  (launch rows and the swarm's end)
 import vault_paths as _vp  # noqa: E402  (main_checkout: the one resolver)
 
 # strftime directives the writer's STAMP_FMT may use, as regex pieces.
@@ -137,22 +153,224 @@ def finished_labels(latest: dict[str, Heading], sections: list[str], done: list[
 
 
 def classify(latest: dict[str, Heading], sections: list[str], live: set[str], org_labels: list[str],
-             now: datetime, stale_min: float, org_stale_min: float) -> list[dict]:
+             now: datetime, stale_min: float, org_stale_min: float,
+             launched: dict[str, datetime] | None = None, parked: dict[str, str] | None = None) -> list[dict]:
+    """One row per label. `launched` (label -> launch time) starts a section's clock at its launch,
+    so one opened a minute ago is not STALE; `parked` (label -> reason) is never STALE."""
+    launched, parked = launched or {}, parked or {}
     rows = []
     for lab in list(sections) + list(org_labels):
         is_org = lab in org_labels
         is_live = is_org or lab in live
         limit = org_stale_min if is_org else stale_min
         h = latest.get(lab)
-        if h is None:
-            rows.append({"label": lab, "flag": "STALE" if is_live else "idle-none", "ts": None,
-                         "age_min": None, "file": None, "title": None, "limit_min": limit})
-            continue
-        age = (now - h.ts).total_seconds() / 60
-        flag = ("STALE" if age >= limit else "ok") if is_live else "idle"
-        rows.append({"label": lab, "flag": flag, "ts": h.ts.strftime(_ww.STAMP_FMT),
-                     "age_min": age, "file": h.file, "title": h.title, "limit_min": limit})
+        signs = [t for t in (h.ts if h else None, launched.get(lab)) if t is not None]
+        silent = (now - max(signs)).total_seconds() / 60 if signs else None
+        if lab in parked:
+            flag = "parked"
+        elif is_live:
+            flag = "STALE" if silent is None or silent >= limit else "ok"
+        else:
+            flag = "idle" if h else "idle-none"
+        row = {"label": lab, "flag": flag, "ts": h.ts.strftime(_ww.STAMP_FMT) if h else None,
+               "age_min": (now - h.ts).total_seconds() / 60 if h else None,
+               "file": h.file if h else None, "title": h.title if h else None, "limit_min": limit}
+        if lab in parked:
+            row["parked"] = parked[lab]
+        rows.append(row)
     return rows
+
+
+# ---------------------------------------------------------------- launch rows and the park record
+PARKED = "parked.jsonl"
+
+
+def _local(iso) -> datetime | None:
+    """An ISO time with an offset as naive local time (the headings' clock), else None."""
+    try:
+        t = datetime.fromisoformat(str(iso))
+    except ValueError:
+        return None
+    return t.astimezone().replace(tzinfo=None) if t.tzinfo else None
+
+
+def launch_times(launches: list[dict]) -> dict[str, datetime]:
+    """Newest launch per section, from a swarm's source-launch rows whose window opened."""
+    out: dict[str, datetime] = {}
+    for r in launches:
+        at = _local(r.get("at"))
+        if at is None or r.get("opened") is False:
+            continue
+        out[r["section"]] = max(at, out.get(r["section"], at))
+    return out
+
+
+def parked_sections(run_dir: Path, launched: dict[str, datetime]) -> dict[str, str]:
+    """{section: reason} of the park records no later launch has ended. A line that does not
+    parse parks nothing, so the section still raises its alarm."""
+    try:
+        lines = (run_dir / PARKED).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in lines:
+        try:
+            row = json.loads(line)
+            sec, at, reason = row["section"], _local(row["at"]), row["reason"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if at is not None and (sec not in launched or launched[sec] < at):
+            out[sec] = reason
+    return out
+
+
+def park(run_dir: Path, section: str, reason: str) -> None:
+    row = {"section": section, "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+           "reason": reason}
+    path = run_dir / PARKED
+    with inbox_lock.file_lock(path):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+# ---------------------------------------------------------------- the organizer check
+# The age at which the brief's Handover line lets a standby take over.
+HEARTBEAT_STALE_MIN = 60
+HEARTBEAT_FMT = "%Y-%m-%d %H:%M:%S"
+HEARTBEAT = "org-heartbeat.txt"
+REOPEN = "reopen-org.sh"
+
+
+def read_heartbeat(path: Path) -> datetime | None:
+    """The local time write_heartbeat put in `path`; None when it holds none."""
+    try:
+        return datetime.strptime(" ".join(path.read_text(encoding="utf-8").split()[:2]), HEARTBEAT_FMT)
+    except (OSError, ValueError):
+        return None
+
+
+def last_boot() -> datetime | None:
+    """When this Mac started, or None. sysctl by full path: a launchd job's PATH lacks /usr/sbin."""
+    try:
+        r = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True)
+    except OSError:
+        return None
+    m = re.search(r"\bsec = (\d+)", r.stdout) if r.returncode == 0 else None
+    return datetime.fromtimestamp(int(m.group(1))) if m else None
+
+
+def heartbeat_problem(path: Path, now: datetime, boot: datetime | None) -> str | None:
+    """Why the organizer that writes `path` counts as stopped, else None. A heartbeat from before
+    the last boot is stale at any age: the restart ended every session."""
+    beat = read_heartbeat(path)
+    if beat is None:
+        return f"its heartbeat cannot be read: {path}" if path.exists() else f"it has no heartbeat file: {path}"
+    age = (now - beat).total_seconds() / 60
+    if boot is not None and beat < boot:
+        return f"last heartbeat {beat:%Y-%m-%d %H:%M}, before the restart at {boot:%H:%M}"
+    if age >= HEARTBEAT_STALE_MIN:
+        return f"last heartbeat {beat:%Y-%m-%d %H:%M}, {age:.0f} min ago"
+    return None
+
+
+def run_dir_of(root: Path, brief_path) -> Path | None:
+    """The output/<run>/ folder a launch row's brief sits in; None for a brief anywhere else (a
+    test's temporary folder reached the live event file on 2026-12-23)."""
+    out = Path(os.path.normpath(root / "output"))
+    try:
+        parts = Path(os.path.normpath(root / str(brief_path))).relative_to(out).parts
+    except ValueError:
+        return None
+    return out / parts[0] if len(parts) > 1 else None
+
+
+def swarm_end(launches: list[dict]) -> tuple[bool, datetime | None]:
+    """(an end is recorded, that end or None when it does not parse): the newest ends_at of the
+    swarm's rows, the rule of swarm_events.ended, which answers for one session and not for a
+    swarm (parity test: test_the_newest_recorded_end_counts_as_swarm_events_reads_it)."""
+    ends = [r["ends_at"] for r in launches if r.get("ends_at") is not None]
+    if not ends:
+        return False, None
+    try:
+        return True, _se.parse_end(ends[-1])
+    except _se.EventError:
+        return True, None
+
+
+def stopped_swarms(root: Path, now: datetime, boot: datetime | None, stem: str | None = None) -> list[dict]:
+    """[{run, why}] for each swarm (or only `stem`) that has not ended and whose organizer
+    heartbeat is stale. An end that does not parse is not a passed end: the swarm is reported and
+    `why` says so. A swarm with a RETRO.md is closed, whatever end its launch recorded."""
+    import swarm_retro  # here: the tick does not need it
+    by: dict[str, list[dict]] = {}
+    for r in _se.read(root, "launch", stem):
+        if r.get("source") == "launch" and run_dir_of(root, r.get("brief_path")):
+            by.setdefault(r["stem"], []).append(r)
+    out = []
+    for st, launches in by.items():
+        run = run_dir_of(root, launches[-1]["brief_path"])
+        recorded, end = swarm_end(launches)
+        if not recorded or (end is not None and now.astimezone() >= end):
+            continue
+        key = _se.parse_stem(st)    # None for a run folder with no date in its name
+        if (run / swarm_retro.RETRO_FILE).is_file() or (key and swarm_retro.retro_path(root, key)):
+            continue
+        why = heartbeat_problem(run / HEARTBEAT, now, boot)
+        if why:
+            out.append({"stem": st, "run": run,
+                        "why": why + ("" if end else "; its recorded end cannot be read")})
+    return out
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write `path` whole through a temp file in its folder, so a reader never sees half of it."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def reopen_step(root: Path, run: Path, stem: str, now: datetime) -> str:
+    """What reopens the organizer: a short command that fits a notification. The script it names
+    is rewritten here from the current successor prompt, and only Nick runs it."""
+    prompt = run / "prompts" / "ORG-successor-current.txt"
+    if not prompt.is_file():
+        return f"{prompt.name} is missing: open a session and give it the Handover line of {run / 'brief.md'}"
+    script = run / REOPEN
+    _replace(script, "#!/bin/bash\n" + _ls.window_command(root, prompt, name=f"org-{stem}-{now:%H%M}") + "\n")
+    return "To reopen it: " + _ot.render_command(["bash", script])
+
+
+def notify(title: str, body: str) -> bool:
+    """One macOS notification; True when osascript accepted it."""
+    argv = _ot.osascript_argv(
+        ['display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"'], title, body)
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def org_check(root: Path, now: datetime, stem: str | None = None, send: bool = False) -> int:
+    boot = last_boot()
+    if boot is None:
+        print("boot time cannot be read: heartbeats are judged by age alone", file=sys.stderr)
+    stopped = stopped_swarms(root, now, boot, stem)
+    unsent = False
+    for s in stopped:
+        title = f"{s['run'].name}: the organizer has stopped"
+        step = reopen_step(root, s["run"], s["stem"], now)
+        print(f"{title}\n  {s['why']}\n  {step}")
+        if send and not notify(title, step):
+            unsent = True
+            print(f"notification not sent for {s['run'].name}", file=sys.stderr)
+    return int(unsent if send else bool(stopped))
 
 
 def capacity_last_row(path: Path) -> dict | None:
@@ -340,19 +558,13 @@ def write_heartbeat(paths: list[Path], org_id: str) -> list[str]:
     decides a takeover). The stamp is the real clock, never --now. Each file is replaced
     atomically (temp file in the same folder, then os.replace), so a reader never sees half a
     line. Returns the paths that could not be written."""
-    line = f"{datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')} {org_id}\n"
+    line = f"{datetime.now().astimezone().strftime(HEARTBEAT_FMT + ' %Z')} {org_id}\n"
     failed = []
     for p in paths:
-        tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
         try:
-            tmp.write_text(line, encoding="utf-8")
-            os.replace(tmp, p)
+            _replace(p, line)
         except OSError:
             failed.append(str(p))
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
     return failed
 
 
@@ -361,7 +573,9 @@ def text_lines(rows, finished, show_all, suite, procs, cap_path, cap, bad, since
     """The tick's text view: printed to stdout, and the body of --write-state."""
     out = []
     for r in rows:
-        if r["ts"] is None:
+        if "parked" in r:
+            out.append(f"{r['label']:7} {r['ts'][11:] if r['ts'] else 'NONE ':5} {'':10}{r['flag']:9} {r['parked'][:110]}")
+        elif r["ts"] is None:
             out.append(f"{r['label']:7} NONE {'':>11} {r['flag']}")
         else:
             out.append(f"{r['label']:7} {r['ts'][11:]} {r['age_min']:5.0f} min {r['flag']:9} {r['file']}  "
@@ -398,15 +612,9 @@ def write_state(path: Path, lines: list[str]) -> str | None:
     """Replace `path` atomically with the banner, a heading and the tick's text view in a code
     block. Returns an error string, or None when written."""
     body = "\n".join([STATE_BANNER, "", "# Org watch", "", "```", *lines, "```", ""])
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        tmp.write_text(body, encoding="utf-8")
-        os.replace(tmp, path)
+        _replace(path, body)
     except OSError as e:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
         return f"{path}: {e.strerror or e}"
     return None
 
@@ -426,11 +634,18 @@ def _time(s: str) -> datetime:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--brief", required=True, type=Path, help="run brief; labels from its ### S<n>: headings")
-    ap.add_argument("--since", required=True, type=_time,
-                    help="run start 'YYYY-MM-DD HH:MM'; earlier headings do not count")
+    ap.add_argument("--brief", type=Path, default=None,
+                    help="run brief; labels from its ### S<n>: headings (optional only with --org-check)")
+    ap.add_argument("--since", type=_time, default=None,
+                    help="run start 'YYYY-MM-DD HH:MM'; earlier headings do not count (required for a tick)")
+    ap.add_argument("--org-check", action="store_true",
+                    help="report each running swarm (or --brief's) whose organizer heartbeat is stale; no tick")
+    ap.add_argument("--notify", action="store_true", help="with --org-check: also send a macOS notification")
+    ap.add_argument("--park", default=None, metavar="SECTION",
+                    help="record that the org parked this section, until its next launch; no tick")
+    ap.add_argument("--reason-file", type=Path, default=None, help="with --park: file holding the reason")
     ap.add_argument("--live", nargs="+", default=None,
-                    help="live section ids, at least one (omit the flag for every section)")
+                    help="live section ids, at least one (omit the flag for every launched section)")
     ap.add_argument("--org", action="append", default=[], help="org label, e.g. 'ORG 9f' (always live)")
     ap.add_argument("--stale-min", type=float, default=30.0)
     ap.add_argument("--org-stale-min", type=float, default=45.0)
@@ -441,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--done", nargs="+", default=[],
                     help="sections the org has closed, whatever their newest heading says")
-    ap.add_argument("--all", action="store_true", help="show finished sections too (flag 'done')")
+    ap.add_argument("--all", action="store_true", help="show finished sections too (flag 'done'), and the table on a clean tick")
     ap.add_argument("--processes", action="store_true",
                     help="list running mutation_check / suite_record / codex_verify processes (display only)")
     ap.add_argument("--write-state", type=Path, default=None,
@@ -456,6 +671,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--org-id", default=None,
                     help="text after the stamp in the heartbeat, e.g. 'proj-org [abc123] ORG <run>'")
     a = ap.parse_args(argv)
+    now = a.now or datetime.now()
+    if a.org_check:
+        stem = _se.stem_of_brief(a.brief.resolve()) if a.brief else None
+        if a.brief and stem is None:
+            ap.error(f"--brief is not in a swarm folder: {a.brief}")
+        return org_check(main_checkout(), now, stem, a.notify)
+    if a.brief is None:
+        ap.error("--brief is required (only --org-check runs without it)")
+    if a.since is None and a.park is None:
+        ap.error("--since is required for a tick")
     # casefold: APFS is case-insensitive, so Org-State.md IS org-state.md (Fable 2171.F9)
     if a.write_state is not None and a.write_state.name.casefold() == "org-state.md":
         ap.error("--write-state never writes org-state.md (the org's own notes); use org-watch.md")
@@ -471,7 +696,24 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"cannot read brief: {e}")
     if not sections:
         ap.error(f"no sections in the '## Sections' block of {a.brief}")
-    live = set(sections if a.live is None else a.live)
+    run_dir = a.brief.resolve().parent
+    if a.park is not None:
+        if a.park not in sections:
+            ap.error(f"--park names a label not in the brief: {a.park}")
+        try:
+            reason = " ".join(a.reason_file.read_text(encoding="utf-8").split()) if a.reason_file else ""
+        except (OSError, UnicodeDecodeError) as e:
+            ap.error(f"cannot read --reason-file: {e}")
+        if not reason:
+            ap.error("--park needs --reason-file with the reason in it")
+        park(run_dir, a.park, reason)
+        print(f"parked {a.park} until its next launch: {reason}")
+        return 0
+    root = main_checkout()
+    stem = _se.stem_of_brief(a.brief.resolve())
+    launches = [r for r in _se.read(root, "launch", stem) if r.get("source") == "launch"] if stem else []
+    launched = launch_times(launches)
+    live = set(a.live if a.live is not None else [s for s in sections if s in launched or not launches])
     unknown = sorted(live - set(sections))
     if unknown:
         ap.error(f"--live names labels not in the brief: {', '.join(unknown)}")
@@ -482,15 +724,14 @@ def main(argv: list[str] | None = None) -> int:
     # The heartbeat goes first: it says the org's tick ran, whatever the watch then finds.
     hb_failed = write_heartbeat(a.heartbeat, a.org_id) if a.heartbeat else []
 
-    root = main_checkout()
     wsdir = a.workstreams or root / "data" / "workstreams"
     if not wsdir.is_dir():  # a file or a missing path read as "no headings": every section STALE (Grok r2 F1)
         ap.error(f"--workstreams is not a directory: {wsdir}")
-    now = a.now or datetime.now()
     bad: list[str] = []
     latest = latest_headings(sorted(wsdir.glob("*.md")), sections + a.org, a.since, bad=bad)
     finished = finished_labels(latest, sections, a.done)
-    rows = classify(latest, sections, live - set(finished), a.org, now, a.stale_min, a.org_stale_min)
+    rows = classify(latest, sections, live - set(finished), a.org, now, a.stale_min, a.org_stale_min,
+                    launched=launched, parked=parked_sections(run_dir, launched))
     for r in rows:
         if r["label"] in finished:
             r["flag"] = "done"
@@ -503,7 +744,6 @@ def main(argv: list[str] | None = None) -> int:
     procs = heavy_processes(ps_text) if (a.processes and ps_text is not None) else None
     co = None
     if a.closeout:
-        run_dir = a.brief.resolve().parent
         lock = (suite if suite is not None else suite_status(root))["state"]
         co = closeout(run_dir, a.lessons or default_lessons_path(run_dir), a.closeout, ps_text, lock)
 
@@ -526,16 +766,18 @@ def main(argv: list[str] | None = None) -> int:
         if co["suite_lock"] != "free":
             lines.append(f"closeout: suite lock {co['suite_lock']}")
         lines.append(f"closeout: {'OK' if co['ok'] else 'FAIL'} (lessons from {co['lessons_file']})")
-    if not a.json:
-        print("\n".join(lines))
+    rc = 1 if stale or (co is not None and not co["ok"]) else 0
     state_failed = write_state(a.write_state, lines) if a.write_state else None
     if state_failed:
         print(f"state not written: {state_failed}", file=sys.stderr)
-        return 2
+        rc = 2
     if hb_failed:
         print("heartbeat not written: " + ", ".join(hb_failed), file=sys.stderr)
-        return 2
-    return 1 if stale or (co is not None and not co["ok"]) else 0
+        rc = 2
+    # A clean tick puts nothing in front of the org's model; --all and --closeout are questions.
+    if not a.json and (rc or a.all or co is not None):
+        print("\n".join(lines))
+    return rc
 
 
 if __name__ == "__main__":

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  swarm-login: at login, report each running swarm whose organizer stopped, in one notification
+  with the command that reopens it. It starts no session (owner ruling, 2026-12-23).
+
+  WHY: a restart ends every session, and with them the crons and standby windows that would
+  notice. On 2026-12-23 a swarm stood still from the restart until its owner opened a session.
+
+  OPTIONAL, NOT DEFAULT: arm it with `bash tools/launchd/install.sh arm swarm-login`.
+
+  WRITES ONLY output/<run>/reopen-org.sh (gitignored), the script the notification names.
+
+  LOG FILES: never create, touch, or truncate anything in tools/launchd/logs/ from a Claude
+  Code Bash call (com.apple.provenance xattr, EX_CONFIG 78).
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.nickmagnuson.jobsearch.swarm-login</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-c</string>
+        <string>__PYTHON__ "__REPO_ROOT__/tools/swarm_watch.py" --org-check --notify</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONIOENCODING</key>
+        <string>utf-8</string>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/bin:/bin</string>
+    </dict>
+    <!-- /tmp, not the repo: bash calls getcwd() at startup (see automation-health.plist). -->
+    <key>WorkingDirectory</key>
+    <string>/tmp</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>__REPO_ROOT__/tools/launchd/logs/swarm-login.log</string>
+    <key>StandardErrorPath</key>
+    <string>__REPO_ROOT__/tools/launchd/logs/swarm-login.err</string>
+</dict>
+</plist>
