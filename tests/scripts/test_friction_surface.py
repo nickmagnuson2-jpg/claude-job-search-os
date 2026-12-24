@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
 
+import pytest  # noqa: E402
 import friction_surface as fs  # noqa: E402
 
 
@@ -517,3 +518,63 @@ def test_c4_no_error_line_falls_back_to_the_first_line():
 def test_c4_footer_lines_are_not_the_nature():
     text = "Exit code 2\nShell cwd was reset to /x\n"
     assert "Shell cwd" not in fs.derive_nature(text)
+
+
+# --- G150: a script in a folder under tools/ is a surface, named by its repo path ---
+
+_NESTED = "tools/career_scanner/cli.py"
+
+
+def _tb(*frames):
+    return ("Traceback (most recent call last):\n"
+            + "".join(f'  File "{f}", line 10, in <module>\n' for f in frames)
+            + "ValueError: boom\n")
+
+
+@pytest.mark.parametrize("cmd, err, surface", [
+    # nested, with and without a traceback, in each way a command is written
+    (f"python3 {_NESTED} --repo-root .", _tb(_NESTED), _NESTED),
+    (f"PYTHONIOENCODING=utf-8 python3 {_NESTED} --repo-root .", "error: bad flag", _NESTED),
+    (f"cd ~/proj && python3 {_NESTED}", _tb(f"/repo/{_NESTED}"), _NESTED),
+    (f"python3 /repo/{_NESTED}", "", _NESTED),
+    ("python3 tools/a/b-c/deep.py", "", "tools/a/b-c/deep.py"),
+    # the named script called a nested module that raised: the named script keeps the blame
+    ("python3 tools/scan_jobs.py", _tb("/repo/tools/scan_jobs.py",
+                                       "/repo/tools/career_scanner/ashby.py"), "scan_jobs.py"),
+    # the caller's own code imported a nested module, which raised
+    ('python3 tools/pipe_write.py x | python3 -c "import career_scanner"',
+     _tb("<string>", "/repo/tools/career_scanner/ashby.py"), "tools/career_scanner/ashby.py"),
+    ('python3 -c "from career_scanner import ashby"',
+     _tb("<string>", "/repo/tools/career_scanner/ashby.py"), "tools/career_scanner/ashby.py"),
+    # a nested script and a top-level script of the same file name stay apart, both ways
+    ("python3 tools/dedup.py", "", "dedup.py"),
+    ("python3 tools/career_scanner/dedup.py", "", "tools/career_scanner/dedup.py"),
+    ("python3 tools/dedup.py; python3 tools/career_scanner/dedup.py",
+     _tb("/repo/tools/career_scanner/dedup.py"), "tools/career_scanner/dedup.py"),
+    ("python3 tools/career_scanner/dedup.py; python3 tools/dedup.py",
+     _tb("/repo/tools/dedup.py"), "dedup.py"),
+    # a nested name that equals a capture script's is not that capture script
+    ("python3 tools/extra/friction_log.py", "", "tools/extra/friction_log.py"),
+    # unchanged: top-level scripts, also when the checkout sits under a folder named tools
+    ("python3 tools/pipe_write.py x", "", "pipe_write.py"),
+    ("python3 /home/tools/repo/tools/pipe_write.py x", "", "pipe_write.py"),
+    ("python3 tools/pipe_write.py x", _tb("/home/tools/repo/tools/pipe_write.py"),
+     "pipe_write.py"),
+    ("python3 tools/career_scanner/data.json tools/pipe_write.py", "", "pipe_write.py"),
+    ("grep -n x tools/career_scanner/cli.py", "", "bash:grep"),
+    # unchanged: library code installed below a folder named tools is not a tool
+    ("python3 tools/pipe_write.py | python3 -c 'import json'",
+     _tb("<string>", "/home/tools/env/lib/python3.12/json/decoder.py"),
+     "inline python3 (with pipe_write.py)"),
+])
+def test_nested_tool_surface(cmd, err, surface):
+    assert fs.derive_surface("Bash", cmd, err) == surface
+
+
+@pytest.mark.parametrize("cmd, excluded", [
+    ("python3 tools/friction_log.py list", True),
+    ("python3 tools/friction_log.py list && python3 tools/career_scanner/cli.py", False),
+    ("python3 tools/extra/friction_log.py list", False),
+])
+def test_only_the_top_level_capture_scripts_are_excluded(cmd, excluded):
+    assert fs.is_excluded_bash({"input": {"command": cmd}}) is excluded

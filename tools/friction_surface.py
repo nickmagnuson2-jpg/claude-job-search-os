@@ -26,9 +26,12 @@ Pure functions, stdlib only. No I/O.
 import re
 import sys
 
-# tools/*.py actually invoked by python (not embedded in echo'd JSON/strings).
+# tools/*.py actually invoked by python (not embedded in echo'd JSON/strings). The group is
+# the path below tools/ without .py: "pipe_write", or "career_scanner/cli" for a script in a
+# folder. It starts at the last tools/ of a path, so a checkout under a folder named tools
+# still reads as a top-level script.
 SCRIPT_RE = re.compile(
-    r"\bpython3?\b[^\n]*?\btools/([a-z0-9_]+)\.py\b", re.IGNORECASE
+    r"\bpython3?\b[^\n]*?\btools/((?:(?!tools/)[a-z0-9_-]+/)*[a-z0-9_]+)\.py\b", re.IGNORECASE
 )
 
 # Infrastructure scripts that must never be logged as their own friction surface.
@@ -39,6 +42,22 @@ EXCLUDE_SCRIPTS = {
     "backfill_transcript_failures.py",
     "check_script_error_logged.py",
 }
+
+# The part of a .py path below its last tools/ folder.
+_BELOW_TOOLS_RE = re.compile(r"(?:^|.*/)tools/((?:[^/]+/)*[^/]+\.py)$")
+
+
+def script_surface(path: str) -> str:
+    """The surface name of a .py path, lowercased. A script in a folder under tools/ is named
+    by its repo path (tools/career_scanner/cli.py), so it cannot share a row with a top-level
+    tool of the same file name, and learning_ledger's close check takes it as the file to look
+    for. Anything else is its file name, as every existing row has it."""
+    path = path.replace("\\", "/")
+    m = _BELOW_TOOLS_RE.match(path)
+    if m and "/" in m.group(1) and not _STDLIB_FRAME_RE.search(path):
+        return f"tools/{m.group(1)}".lower()
+    return path.rsplit("/", 1)[-1].lower()
+
 
 # PreToolUse block message: "... BLOCKED: <operand>.py invoked ..." — the operand
 # is the script being mis-called (the useful surface).
@@ -194,7 +213,7 @@ _STDLIB_FRAME_RE = re.compile(r"/lib/python\d+(?:\.\d+)?/|/site-packages/|/dist-
 
 
 def user_frame(files: list) -> "str | None":
-    """Deepest traceback frame that is the user's code, as a lowercased basename, else None.
+    """Deepest traceback frame that is the user's code, as its script_surface name, else None.
 
     Drops frames under a Python lib directory (stdlib), any site-packages/dist-packages, a
     <frozen ...> or <string>/<stdin> pseudo-file, and the capture scripts in EXCLUDE_SCRIPTS.
@@ -204,7 +223,7 @@ def user_frame(files: list) -> "str | None":
         path = f.replace("\\", "/")
         if path.startswith("<") or _STDLIB_FRAME_RE.search(path):
             continue
-        name = path.rsplit("/", 1)[-1].lower()
+        name = script_surface(path)
         if name in EXCLUDE_SCRIPTS:
             continue
         return name
@@ -394,7 +413,6 @@ def hook_crash(error_text: str) -> str:
 
 
 _TRACEBACK_HEADER_RE = re.compile(r"Traceback \(most recent call last\):")
-_TOOLS_DIR_RE = re.compile(r"(?:^|/)tools/[^/]+\.py$")
 # Any frame line, including <string> / <stdin>: the evidence that a traceback shows WHERE it ran.
 _ANY_FRAME_RE = re.compile(r'File "[^"]+", line \d+')
 
@@ -402,8 +420,9 @@ _ANY_FRAME_RE = re.compile(r'File "[^"]+", line \d+')
 def traceback_blame(scripts: list[str], error_text: str) -> str:
     """Which named tools script a failure belongs to, read from the traceback when there is one.
 
-    `scripts` are the tools/*.py the command runs, in order (already lowercased, exclusions
-    removed). Before 2026-11-25 both auto-loggers blamed scripts[0] for ANY traceback, so
+    `scripts` are the script_surface names of the tools/ scripts the command runs, in order
+    (exclusions removed). Before 2026-11-25 both auto-loggers blamed scripts[0] for ANY
+    traceback, so
     `python3 tools/pipe_write.py ... 2>&1 | python3 -c "import json,sys; json.load(sys.stdin)"`
     failing in the caller's json.load was filed as pipe_write friction (S6's replay found every
     retained finding_write JSONDecodeError event was raised by the caller, not the tool;
@@ -425,12 +444,13 @@ def traceback_blame(scripts: list[str], error_text: str) -> str:
     if not _TRACEBACK_HEADER_RE.search(text) or not _ANY_FRAME_RE.search(text):
         return scripts[0]
     frames = _TRACEBACK_PYFILE_RE.findall(text)
-    names = [f.replace("\\", "/").rsplit("/", 1)[-1].lower() for f in frames]
+    names = [script_surface(f) for f in frames]
     for name in reversed(names):
         if name in scripts:
             return name
     for frame, name in zip(reversed(frames), reversed(names)):
-        if _TOOLS_DIR_RE.search(frame.replace("\\", "/")) and "site-packages" not in frame \
+        path = frame.replace("\\", "/")
+        if _BELOW_TOOLS_RE.match(path) and not _STDLIB_FRAME_RE.search(path) \
                 and name not in EXCLUDE_SCRIPTS:
             return name
     return f"inline python3 (with {scripts[0]})"
@@ -441,8 +461,8 @@ def derive_surface(tool_name: str, command: str, error_text: str = "") -> str:
     0. harness event       -> harness:<kind>  (never a script's friction; callers skip it)
     1. hook block header   -> block:<hook>    (any tool; Q9 model-habit ladder)
     2. non-Bash tool       -> tool:<name>
-    3. explicit tools/*.py -> that script, unless the traceback shows the caller raised it
-                              (traceback_blame)
+    3. explicit tools/*.py -> that script (script_surface name), unless the
+                              traceback shows the caller raised it (traceback_blame)
     4. inline python -c    -> real .py in traceback, else first import
     5. fallback            -> bash:<first-non-env-token>
     A BLOCKED word anywhere else in the output is NOT a hook block (2026-11-16: run-log text
@@ -462,8 +482,8 @@ def derive_surface(tool_name: str, command: str, error_text: str = "") -> str:
         return f"tool:{tool_name}" if tool_name else "tool:unknown"
 
     command = command or ""
-    matches = SCRIPT_RE.findall(command)
-    scripts = [(m + ".py").lower() for m in matches if (m + ".py").lower() not in EXCLUDE_SCRIPTS]
+    names = [script_surface(f"tools/{m}.py") for m in SCRIPT_RE.findall(command)]
+    scripts = [n for n in names if n not in EXCLUDE_SCRIPTS]
     if scripts:
         return traceback_blame(scripts, error_text)
 
