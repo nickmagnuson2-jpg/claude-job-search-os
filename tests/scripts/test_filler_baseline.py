@@ -548,3 +548,36 @@ def test_mid_sentence_channel_phrase_stays_inside_its_turn():
         "System audio (Jane Doe): ok")
     assert owner == ["I said the System audio: was fine and the Microphone (spare): too"]
     assert other == ["ok"]
+
+
+# --- G136: the short markers `sim` and `rep` are name segments, not substrings ---
+
+@pytest.mark.parametrize("slug, drill", [
+    # real calls whose words only contain the letters
+    ("prep-acme", False), ("case-prep-coaching", False), ("acme-prep-call", False),
+    ("prep", False), ("simple-intro", False), ("acme-similar-roles", False),
+    ("acme-report-review", False), ("acme-replatform-call", False),
+    ("sales-rep_prep", True), ("jordan-simmons-intro", False), ("acme-reply", False),
+    # drills, each spelling of the short markers
+    ("acme-sim", True), ("acme-sim-2", True), ("sim-acme", True), ("acme-sims", True),
+    ("acme-sim2", True), ("acme-simulation", True), ("acme-simulated-panel", True),
+    ("rep-3-acme", True), ("practice-rep", True), ("practice-rep-4", True),
+    ("practice-reps", True), ("acme-rep3", True), ("acme-prep-sim", True),
+    # the long markers stay substrings
+    ("acme-drill", True), ("drills-acme", True), ("probs", True),
+    ("concept-probe-x", True), ("claim-retrieval", True), ("acme-handoff", True),
+    ("acme-call", False),
+])
+def test_drill_markers_match_whole_name_segments(slug, drill):
+    assert fb._is_drill(f"2026-01-01-1000-{slug}.md") is drill
+    assert fb._is_drill(f"2026-01-01-1000-{slug}-summary.md") is drill
+
+
+def test_a_prep_call_stays_in_the_real_denominator(tmp_path):
+    body = "Me: " + "word " * 400 + " Them: " + "reply " * 100
+    d = _corpus(tmp_path, {"2026-01-01-1000-prep-acme.md": body,
+                           "2026-01-02-1000-simple-intro.md": body,
+                           "2026-01-03-1000-acme-sim-2.md": body})
+    out = fb.collect(min_words=300, scope="real", corpus=d)
+    assert out["denominator"] == 2
+    assert out["excluded_out_of_scope"] == 1
