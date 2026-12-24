@@ -75,7 +75,8 @@ def test_a_sweep_changed_after_the_retro_named_it_is_refused(tmp_path, monkeypat
 
 @pytest.mark.parametrize("day,owes", [("2026-12-23", False), ("2026-12-24", True), ("2027-01-02", True)])
 def test_the_start_date_is_inclusive_and_leaves_swarm_122326_out(tmp_path, day, owes):
-    assert bool(sr.sweep_problems("Swarm: x\n", (day, ""), tmp_path)) is owes
+    problems = sr.sweep_problems("Swarm: x\n", (day, ""), tmp_path)
+    assert (len(problems) == 1) if owes else problems == []
 
 
 def test_the_template_carries_the_line_and_the_command():

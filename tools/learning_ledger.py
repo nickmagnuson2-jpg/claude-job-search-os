@@ -1729,7 +1729,8 @@ SWEEP_HOW = ("rows: one per open next item of the workstream files that parse an
              "swarm_retro.classify_result labels, less those denied or rejected before the call "
              "ran, each tool_use_id once, without and with a "
              "sealed or credential path, both of tool_results; files: transcripts changed since the "
-             "window's start; unread: workstream files with no readable next block, of unread_of")
+             "window's start, in the folders of project_dirs; "
+             "unread: workstream files with no readable next block, of unread_of")
 SWEEP_REF_RE = re.compile(r"evidence-sweep/([\w.\-]+\.json)#([0-9a-f]{12})\b")
 _TOOL_NAME_RE = re.compile(r"(?<![\w.\-])[\w\-]+\.(?:py|sh)(?![\w\-])")
 # A tool a command runs, not one it only reads: `grep x tools/a.py` exits 1 on no match.
@@ -1778,8 +1779,8 @@ def sweep_items(repo_root: Path, records: list[dict]) -> tuple[list[dict], list[
     return items, unread
 
 
-def count_failures(project_dir: Path, tools: set, since, until, markers=None) -> dict:
-    """{'tools': {name: counts}, 'scope': denominators} over the transcripts under project_dir.
+def count_failures(project_dirs: list, tools: set, since, until, markers=None) -> dict:
+    """{'tools': {name: counts}, 'scope': denominators} over the transcripts under project_dirs.
 
     A hit is a failed tool result inside the window whose command ran the tool, or a block or crash
     of the hook with that name (the blocked command itself never ran). A result copied into a
@@ -1790,8 +1791,9 @@ def count_failures(project_dir: Path, tools: set, since, until, markers=None) ->
     markers = sr.load_markers() if markers is None else markers
     if not markers:
         raise SweepError("the sealed markers could not be loaded, so nothing may be counted")
-    if not project_dir.is_dir():
-        raise SweepError(f"no transcript folder {project_dir}")
+    missing = [str(d) for d in project_dirs if not d.is_dir()]
+    if missing or not project_dirs:
+        raise SweepError(f"no transcript folder {', '.join(missing)}".rstrip())
 
     def excluded(text: str) -> bool:
         return bool(_CREDENTIAL_RE.search(text) or rm.marker_hits(text.lower(), markers))
@@ -1801,8 +1803,8 @@ def count_failures(project_dir: Path, tools: set, since, until, markers=None) ->
     scope = {"files": 0, "top_level": 0, "bytes": 0, "tool_results": 0, "failed_results": 0,
              "excluded": 0}
     seen = set()
-    for f in sorted(project_dir.rglob("*.jsonl")):
-        rel = f.relative_to(project_dir)
+    for folder, f in [(d, f) for d in project_dirs for f in sorted(d.rglob("*.jsonl"))]:
+        rel = f.relative_to(folder)
         try:
             st = f.stat()
         except OSError:   # removed by Claude Code's own cleanup while the sweep runs
@@ -1831,7 +1833,6 @@ def count_failures(project_dir: Path, tools: set, since, until, markers=None) ->
                         continue
                     if b.get("type") == "tool_use":
                         calls[b.get("id")] = (at, b.get("input") or {})
-                        continue
                     tid = b.get("tool_use_id")
                     if b.get("type") != "tool_result" or tid in seen or not since <= at <= until:
                         continue
@@ -1882,7 +1883,7 @@ def _sweep_row(item: dict, counts: dict, failed: int) -> dict:
     return row
 
 
-def write_sweep(repo_root: Path, project_dir: Path, records: list[dict], *, now=None,
+def write_sweep(repo_root: Path, project_dirs: list, records: list[dict], *, now=None,
                 days: int = SWEEP_DAYS, markers=None) -> Path:
     """Count and write one new evidence file; an earlier file is never overwritten, because a
     retro cites its hash."""
@@ -1890,12 +1891,13 @@ def write_sweep(repo_root: Path, project_dir: Path, records: list[dict], *, now=
     now = now or datetime.now(timezone.utc)
     since = now - timedelta(days=days)
     items, unread = sweep_items(repo_root, records)
-    got = count_failures(project_dir, {t for i in items for t in i["tools"]}, since, now, markers)
+    got = count_failures(project_dirs, {t for i in items for t in i["tools"]}, since, now, markers)
     rows = [_sweep_row(i, got["tools"], got["scope"]["failed_results"]) for i in items]
     measured = [r for r in rows if r["hits"] is not None]
     payload = {
         "tool": "learning_ledger", "kind": SWEEP_KIND, "made_at": now.isoformat(),
         "window": [since.isoformat(), now.isoformat()], "scope": got["scope"], "unread": unread,
+        "project_dirs": [str(d) for d in project_dirs],
         "unread_of": len(list((repo_root / "data" / "workstreams").glob("*.md"))), "how": SWEEP_HOW,
         "threshold": {"minutes": SWEEP_MIN_MINUTES, "hits": SWEEP_MIN_HITS,
                       "rows": len(rows), "rows_measured": len(measured),
@@ -1913,7 +1915,7 @@ def write_sweep(repo_root: Path, project_dir: Path, records: list[dict], *, now=
                 fh.write(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
             return target
         except FileExistsError:
-            continue
+            pass
     raise SweepError(f"{target} and every name before it are taken; run the sweep again")
 
 
@@ -1939,19 +1941,22 @@ def sweep_main(argv: list[str]) -> int:
     """learning_ledger.py sweep [--days N] [--repo-root R] [--memory-dir M] [--project-dir P]:
     write output/evidence-sweep/<time>.json and print its path, hash and counts."""
     import hashlib
+    import ask_capture
     import memory_write
     from vault_paths import main_checkout
     ap = argparse.ArgumentParser(prog="learning_ledger.py sweep")
     ap.add_argument("--repo-root", type=Path, default=None)
     ap.add_argument("--memory-dir", type=Path, default=None)
     ap.add_argument("--project-dir", type=Path, default=None,
-                    help="the transcript folder (default: the memory folder's parent)")
+                    help="one transcript folder (default: every one of this repo's, worktrees "
+                         "included, as ask_capture lists them)")
     ap.add_argument("--days", type=int, default=SWEEP_DAYS)
     a = ap.parse_args(argv)
     root = (a.repo_root or main_checkout(REPO_ROOT)).resolve()
     memory_dir = a.memory_dir or memory_write.default_memory_dir()
     try:
-        path = write_sweep(root, a.project_dir or memory_dir.parent,
+        path = write_sweep(root, [a.project_dir] if a.project_dir
+                           else ask_capture.default_transcript_dirs(root),
                            collect(root, memory_dir)["records"], days=a.days)
     except SweepError as exc:
         print(json.dumps({"status": "error", "message": str(exc)}))

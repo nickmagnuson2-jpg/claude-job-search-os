@@ -4,6 +4,7 @@ RULING Q369 to Q374: learning_ledger.py is extended, a script does all counting,
 read for counts only, and the sealed directory and the credential files stay out of the counts.
 """
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -43,7 +44,7 @@ def _write(path: Path, rows) -> Path:
 
 
 def _count(project: Path, tools=("widget.py",), days=7, markers=MARKERS):
-    return ll.count_failures(project, set(tools), NOW - timedelta(days=days), NOW, markers=markers)
+    return ll.count_failures([project], set(tools), NOW - timedelta(days=days), NOW, markers=markers)
 
 
 # ---------------------------------------------------------------- counting
@@ -124,6 +125,40 @@ def test_citations_stop_at_three_and_sessions_are_counted_apart(tmp_path):
     assert (got["hits"], got["sessions"], len(got["citations"])) == (6, 2, 3)
 
 
+@pytest.mark.parametrize("bad", [
+    '{"tool_use',
+    {"type": "user", "timestamp": _ts(59), "note": "tool_use"},
+    {**_result("t1"), "timestamp": None},
+    {"type": "user", "timestamp": _ts(59), "message": {"content": 'a "tool_use" word'}},
+    {"type": "user", "timestamp": _ts(59), "message": {"content": ["tool_use", {"type": "text"}]}},
+])
+def test_a_record_that_is_no_tool_result_is_passed_over(tmp_path, bad):
+    line = bad if isinstance(bad, str) else json.dumps(bad)
+    f = _write(tmp_path / "a.jsonl", [_call("t1", "python3 tools/widget.py"), _result("t1")])
+    f.write_text(line + "\n" + f.read_text())
+    got = _count(tmp_path)
+    assert (got["tools"]["widget.py"]["hits"], got["scope"]["tool_results"]) == (1, 1)
+
+
+def test_a_line_with_no_tool_record_is_never_parsed(tmp_path, monkeypatch):
+    """Transcripts are large: only a line that can hold a tool record costs a parse."""
+    _write(tmp_path / "a.jsonl", [{"type": "user", "message": {"content": "words"}},
+                                  _call("t1", "python3 tools/widget.py"), _result("t1")])
+    parsed, real = [], json.loads
+    monkeypatch.setattr(ll.json, "loads", lambda raw: parsed.append(raw) or real(raw))
+    assert _count(tmp_path)["tools"]["widget.py"]["hits"] == 1
+    assert len(parsed) == 2
+
+
+def test_a_transcript_removed_during_the_sweep_is_passed_over(tmp_path):
+    (tmp_path / "a.jsonl").symlink_to(tmp_path / "gone")
+    _write(tmp_path / "b.jsonl", [_call("t1", "python3 tools/widget.py"), _result("t1")])
+    _write(tmp_path / "b" / "subagents" / "c.jsonl", [_call("t2", "python3 tools/widget.py"), _result("t2")])
+    got = _count(tmp_path)
+    assert got["tools"]["widget.py"]["hits"] == 2
+    assert (got["scope"]["files"], got["scope"]["top_level"]) == (2, 1)
+
+
 # ---------------------------------------------------------------- Q373: what is never counted
 
 # One row per credential stem of .gitignore, and copies with another ending.
@@ -198,7 +233,9 @@ def test_a_due_ledger_record_is_an_item_and_a_record_not_due_is_none(tmp_path):
     rec = {"lane": "friction", "ref": "widget.py:2026-12-01", "what": "refused", "due": True}
     items, _ = ll.sweep_items(tmp_path, [rec, {**rec, "ref": "other.py:2026-12-01", "due": False}])
     assert [(i["source"], i["tools"]) for i in items] == [("friction", ["widget.py"])]
+    assert re.fullmatch(r"[0-9a-f]{12}", items[0]["id"])
     assert items[0]["id"] == ll.sweep_id("friction", "widget.py:2026-12-01", "refused")
+    assert items[0]["id"] != ll.sweep_id("friction", "widget.py:2026-12-01", "refused again")
 
 
 # ---------------------------------------------------------------- the file
@@ -208,7 +245,7 @@ def _sweep(tmp_path, items=(ITEM, PLAIN), rows=None):
     _workstream(root, "good.md", list(items))
     _write(project / "a.jsonl", rows if rows is not None else
            [_call("t1", "python3 tools/widget.py"), _result("t1")])
-    return root, ll.write_sweep(root, project, [], now=NOW, markers=MARKERS)
+    return root, ll.write_sweep(root, [project], [], now=NOW, markers=MARKERS)
 
 
 def test_the_file_holds_hits_denominators_time_and_citations(tmp_path):
@@ -230,19 +267,19 @@ def test_the_file_holds_hits_denominators_time_and_citations(tmp_path):
 def test_a_second_sweep_never_overwrites_the_first(tmp_path):
     root, first = _sweep(tmp_path)
     before = first.read_bytes()
-    second = ll.write_sweep(root, tmp_path / "proj", [], now=NOW, markers=MARKERS)
+    second = ll.write_sweep(root, [tmp_path / "proj"], [], now=NOW, markers=MARKERS)
     assert second != first
     assert first.read_bytes() == before
 
 
 def test_a_sweep_refuses_when_every_name_of_its_second_is_taken(tmp_path):
     root, first = _sweep(tmp_path)
-    taken = [first] + [ll.write_sweep(root, tmp_path / "proj", [], now=NOW, markers=MARKERS)
+    taken = [first] + [ll.write_sweep(root, [tmp_path / "proj"], [], now=NOW, markers=MARKERS)
                        for _ in range(8)]
     before = {p: p.read_bytes() for p in taken}
     assert len(before) == 9
     with pytest.raises(ll.SweepError, match="run the sweep again"):
-        ll.write_sweep(root, tmp_path / "proj", [], now=NOW, markers=MARKERS)
+        ll.write_sweep(root, [tmp_path / "proj"], [], now=NOW, markers=MARKERS)
     assert {p: p.read_bytes() for p in first.parent.iterdir()} == before
 
 
@@ -255,10 +292,14 @@ def test_a_model_is_asked_to_read_only_from_the_threshold_on(tmp_path, hits, min
         rows += [_call(f"t{n}", "python3 tools/widget.py", ago=100.0),
                  _result(f"t{n}", ago=100.0 - minutes_each)]
     _, path = _sweep(tmp_path, rows=rows)
-    assert ll.read_sweep(path)["rows"][0]["read_excerpts"] is want
+    d = ll.read_sweep(path)
+    assert d["rows"][0]["read_excerpts"] is want
+    assert d["threshold"]["rows_over_hits"] == (hits >= ll.SWEEP_MIN_HITS)
+    assert d["threshold"]["rows_over_minutes"] == (minutes_each >= ll.SWEEP_MIN_MINUTES)
 
 
 @pytest.mark.parametrize("text", ["", "[]", "{}", '{"tool": "learning_ledger", "kind": "flow"}',
+                                  '{"tool": "other", "kind": "evidence-sweep", "made_at": "2026-12-24T00:00:00+00:00", "rows": []}',
                                   '{"tool": "learning_ledger", "kind": "evidence-sweep"}'])
 def test_a_file_that_is_no_sweep_is_refused(tmp_path, text):
     p = tmp_path / "x.json"
@@ -291,6 +332,40 @@ def test_the_sweep_command_writes_the_file_and_prints_its_path_and_hash(tmp_path
                for name in ("rows", "rows_measured", "files", "failed_results", "excluded", "unread"))
 
 
+def test_by_default_the_sweep_reads_every_transcript_folder_of_the_repo(tmp_path, monkeypatch, capsys):
+    """A session in a worktree writes to a folder of its own (review finding 3479.F1). The list of
+    folders is ask_capture's; a result copied into two folders counts once."""
+    import ask_capture
+    import swarm_retro
+    monkeypatch.setattr(swarm_retro, "load_markers", lambda: MARKERS)
+    root, main, tree = tmp_path / "repo", tmp_path / "p" / "main", tmp_path / "p" / "tree"
+    _workstream(root, "good.md", [ITEM])
+    now = datetime.now(timezone.utc)
+    ago = (now - NOW).total_seconds() / -60 + 5   # _ts counts back from NOW
+    first = [_call("t1", "python3 tools/widget.py", ago), _result("t1", ago=ago)]
+    _write(main / "a.jsonl", first)
+    _write(tree / "b.jsonl", [*first, _call("t2", "python3 tools/widget.py", ago), _result("t2", ago=ago)])
+    asked = []
+    monkeypatch.setattr(ask_capture, "default_transcript_dirs", lambda r: asked.append(r) or [main, tree])
+    assert ll.main(["sweep", "--repo-root", str(root), "--memory-dir", str(tmp_path)]) == 0
+    d = ll.read_sweep(Path(json.loads(capsys.readouterr().out)["file"]))
+    assert asked == [root.resolve()]
+    assert d["project_dirs"] == [str(main), str(tree)]
+    assert (d["rows"][0]["hits"], d["scope"]["files"]) == (2, 2)
+
+
+def test_a_repo_with_no_transcript_folder_is_an_error(tmp_path, monkeypatch, capsys):
+    import ask_capture
+    import swarm_retro
+    monkeypatch.setattr(swarm_retro, "load_markers", lambda: MARKERS)
+    root = tmp_path / "repo"
+    _workstream(root, "good.md", [ITEM])
+    monkeypatch.setattr(ask_capture, "default_transcript_dirs", lambda r: [])
+    assert ll.main(["sweep", "--repo-root", str(root), "--memory-dir", str(tmp_path)]) == 1
+    assert "no transcript folder" in capsys.readouterr().out
+    assert not (root / ll.SWEEP_DIR_REL).exists()
+
+
 def test_a_missing_project_dir_is_an_error_and_not_a_zero_count(tmp_path, capsys):
     root = tmp_path / "repo"
     _workstream(root, "good.md", [ITEM])
@@ -299,3 +374,10 @@ def test_a_missing_project_dir_is_an_error_and_not_a_zero_count(tmp_path, capsys
     assert rc == 1
     assert "nowhere" in capsys.readouterr().out
     assert not (root / ll.SWEEP_DIR_REL).exists()
+
+
+def test_only_the_sweep_word_starts_a_sweep(monkeypatch):
+    monkeypatch.setattr(ll, "sweep_main", lambda argv: pytest.fail("a sweep started"))
+    with pytest.raises(SystemExit) as e:
+        ll.main(["--help"])
+    assert e.value.code == 0
