@@ -174,6 +174,33 @@ def test_the_last_second_of_the_swarm_still_has_the_limit(swarm, capsys, clock):
     assert add(swarm, capsys, 4)[1]["code"] == "too_many_open"
 
 
+LATER_END = "2027-01-05T16:00-08:00"
+
+
+def test_a_later_brief_with_no_launch_row_leaves_the_limit_on(swarm, capsys, clock):
+    """The next swarm's brief is written while this swarm runs."""
+    brief(swarm, "swarm-010427", LATER_END)
+    assert add(swarm, capsys, 1, plain=None)[1].get("code") == "plain_required"
+    fill(swarm, capsys)
+    code, data, out = add(swarm, capsys, 4)
+    assert code == 1 and data["code"] == "too_many_open", out
+    assert f"output/{FOLDER}/NEEDS-OWNER.md" in data["message"]
+    assert missing(swarm, capsys) == ["Q1", "Q2", "Q3"]
+
+
+@pytest.mark.parametrize("other,ends,want", [
+    ("swarm-010427", LATER_END, "swarm-010427"),
+    ("swarm-010127", "2027-01-02T16:00-08:00", FOLDER),
+    ("swarm-010427", "2027-01-02T16:00-08:00", FOLDER),
+])
+def test_of_two_launched_swarms_the_one_that_ends_last_counts(swarm, capsys, clock, other, ends,
+                                                              want):
+    brief(swarm, other, ends)
+    launch(swarm, stem=other[len("swarm-"):])
+    fill(swarm, capsys)
+    assert f"output/{want}/NEEDS-OWNER.md" in add(swarm, capsys, 4)[1]["message"]
+
+
 # ---------------------------------------------------------------- urgent
 
 def test_an_urgent_question_passes_and_its_reason_is_sealed(swarm, capsys, clock):

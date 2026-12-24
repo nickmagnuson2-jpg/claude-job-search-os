@@ -607,18 +607,27 @@ def parse_usd(cls: str, raw):
 
 
 def live_swarm(p: dict) -> dict | None:
-    """The swarm running now: its folder and the time of its first launch, else None. It is the one
-    whose brief ends last (newest_brief), while that end is ahead and it has a launch row."""
-    import swarm_events                                    # lazy, as newest_brief
-    brief = newest_brief(p)
+    """The swarm running now: its folder and the time of its first launch, else None. Of the briefs
+    whose end is ahead and that have a launch row, it is the one that ends last. The next swarm's
+    brief is written while this one runs and has no launch row yet, so it does not count."""
+    import launch_swarm                                    # lazy, as newest_brief
+    import swarm_events
     at = _instant(now())
-    if brief is None or at >= brief[2]:
+    found = []
+    for f in sorted((p["main"] / "output").glob("swarm-*/brief.md")):
+        end, _ = launch_swarm.brief_end(f.read_text(encoding="utf-8"))
+        if end is None or at >= swarm_events.parse_end(end):
+            continue
+        stem = swarm_events.stem_of_brief(f"output/{f.parent.name}/brief.md")
+        times = [_instant(swarm_events.launch_time(r))
+                 for r in swarm_events.read(p["main"], "launch", stem)] if stem else []
+        times = [t for t in times if t is not None]
+        if times:
+            found.append((swarm_events.parse_end(end), f.parent.name, min(times)))
+    if not found:
         return None
-    stem = swarm_events.stem_of_brief(f"output/{brief[0]}/brief.md")
-    times = [_instant(swarm_events.launch_time(r))
-             for r in swarm_events.read(p["main"], "launch", stem)] if stem else []
-    times = [t for t in times if t is not None]
-    return {"folder": brief[0], "since": min(times)} if times else None
+    _, folder, since = max(found, key=lambda x: x[0])
+    return {"folder": folder, "since": since}
 
 
 def asked_since(events: list, since: datetime) -> list:
