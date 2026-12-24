@@ -30,6 +30,8 @@ def no_dispatch(monkeypatch):
     monkeypatch.setattr(cv, "refuse_unknown_paths", lambda root, paths: "")
     # The sweep refusal has its own table (test_codex_verify.py); here only the cap refuses.
     monkeypatch.setattr(cv, "refuse_without_sweep", lambda root, head, tree: "", raising=False)
+    # So has the audit refusal (test_codex_verify_audit_and_claims.py).
+    monkeypatch.setattr(cv, "refuse_without_audit", lambda root, paths, tree: "", raising=False)
     return sent
 
 

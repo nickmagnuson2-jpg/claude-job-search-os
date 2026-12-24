@@ -260,6 +260,43 @@ def case_squash_landed(root):
     return rows, "later"
 
 
+def case_squash_landed_same_name(root):
+    """The squash is on main and the branch name is used again for new work."""
+    rows = lined(root)
+    sh(root, "checkout", "-q", "main")
+    sh(root, "merge", "-q", "--squash", "feat-x")
+    sh(root, "commit", "-q", "-m", "squash")
+    sh(root, "branch", "-q", "-D", "feat-x")
+    sh(root, "checkout", "-q", "-b", "feat-x")
+    commit(root, "h.txt", "new work\n")
+    return rows, "feat-x"
+
+
+def case_squash_of_a_later_tip_landed_same_name(root):
+    """The landed squash holds a commit after the last review, and main moved before it."""
+    rows = lined(root)
+    commit(root, "fix.txt", "fix after round 3\n")
+    sh(root, "checkout", "-q", "main")
+    commit(root, "m2.txt", "main moved\n")
+    sh(root, "merge", "-q", "--squash", "feat-x")
+    sh(root, "commit", "-q", "-m", "squash")
+    sh(root, "branch", "-q", "-D", "feat-x")
+    sh(root, "checkout", "-q", "-b", "feat-x")
+    commit(root, "h.txt", "new work\n")
+    return rows, "feat-x"
+
+
+def case_same_name_recut_and_nothing_landed(root):
+    """The name is used again while the reviewed work never landed: still the same count."""
+    rows = lined(root)
+    sh(root, "checkout", "-q", "main")
+    commit(root, "m2.txt", "main moved\n")
+    sh(root, "branch", "-q", "-D", "feat-x")
+    sh(root, "checkout", "-q", "-b", "feat-x")
+    commit(root, "h.txt", "new work\n")
+    return rows, "feat-x"
+
+
 def case_squash_of_other_work(root):
     rows = lined(root)
     sh(root, "checkout", "-q", "-b", "other", "main")
@@ -298,6 +335,10 @@ TABLE = [
      case_squash_of_an_unreviewed_tip_branch_deleted, True),
     ("squash after merging main", case_squash_after_merging_main, True),
     ("squash landed, new branch", case_squash_landed, False),
+    ("squash landed, name reused", case_squash_landed_same_name, False),
+    ("squash of a later tip landed, name reused",
+     case_squash_of_a_later_tip_landed_same_name, False),
+    ("name reused, nothing landed", case_same_name_recut_and_nothing_landed, True),
     ("squash of unrelated work", case_squash_of_other_work, False),
 ]
 
@@ -563,3 +604,83 @@ def test_landing_counts_against_the_main_it_is_given(tmp_path, repo):
     assert lb.review_round_check(tools, repo, "feat-x", tip, "main")["rounds"] == 4
     assert lb.review_round_check(tools, repo, "feat-x", tip, "origin/main")["rounds"] == 0
     assert lb.review_round_check(tools, repo, "feat-x", tip)["rounds"] == 0   # the default
+
+
+# ------------------------------------------------------------------- a failed git read refuses
+READS = [
+    # (name, the git arguments that identify the read, what the refusal names, build)
+    ("object listing", ("cat-file", "--batch-all-objects"), "every commit object", case_squash),
+    ("commit graph", ("rev-list", "--parents"), "the commit graph", case_squash),
+    ("landed commits", ("rev-list", "main"), "the commits on main", case_squash),
+    ("the work", ("rev-list", "HEAD", "^main"), "the unlanded commits of", case_squash),
+    ("patches on main", ("cherry",), "the patches not on main", case_squash),
+    ("main ref", ("rev-parse",), "whether main exists", case_squash),
+    ("trees", ("log", "--all"), "the tree of every commit", case_legacy_no_head),
+    ("one reviewed line", ("rev-list", "ROW", "^main"), "the unlanded commits of", case_squash),
+    ("one combined diff", ("diff",), "the combined diff of", case_squash),
+    ("one merge-base", ("merge-base",), "the merge-base of", case_squash),
+    ("patch text", ("show",), "the patches of", case_squash),
+    ("patch ids", ("patch-id",), "the patch-ids of", case_squash),
+]
+FAILURES = {
+    "nonzero exit": lambda cmd: subprocess.CompletedProcess(cmd, 128, "", "fatal"),
+    "timeout": lambda cmd: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 120)),
+    "cannot start": lambda cmd: (_ for _ in ()).throw(OSError("no git")),
+}
+
+
+def _fail_read(monkeypatch, root, rows, words, how):
+    names = {"HEAD": {sh(root, "rev-parse", "HEAD")}, "ROW": {r.get("head") for r in rows}}
+    real, hit = subprocess.run, []
+
+    def fake(cmd, **kw):
+        args = list(cmd[1:]) if cmd and cmd[0] == "git" else []
+        if args and args[0] == words[0] and all(
+                w in args or names.get(w, set()) & set(args) for w in words[1:]):
+            hit.append(args)
+            return FAILURES[how](cmd)
+        return real(cmd, **kw)
+    monkeypatch.setattr(rr.subprocess, "run", fake)
+    return hit
+
+
+@pytest.mark.parametrize("how", FAILURES)
+@pytest.mark.parametrize("name,words,named,build", READS, ids=[t[0] for t in READS])
+def test_a_failed_git_read_refuses_and_names_the_read(tmp_path, repo, monkeypatch, name, words,
+                                                      named, build, how):
+    """codex-verify.md next item, 2026-12-22: a failed listing let a 4th round through."""
+    rows, branch = build(repo)
+    head, tip_tree = sh(repo, "rev-parse", "HEAD"), tree(repo)
+    tools = tmp_path / "main" / "tools"
+    tools.mkdir(parents=True)
+    [led] = ledger(tmp_path, rows)
+    (tools / lb.CROSS_LEDGER).write_text(led.read_text())
+    hit = _fail_read(monkeypatch, repo, rows, words, how)
+    res = rr.cap_check([led], repo, None, branch, head, tip_tree)
+    assert hit, "the read was never made"
+    assert res["ok"] is False and named in res["problem"] and "nothing sent" in res["problem"]
+    with pytest.raises(rr.GitReadFailed, match=named):
+        lb.review_round_check(tools, repo, branch, head, "main")
+
+
+def test_a_reviewed_commit_git_has_pruned_is_not_a_failed_read(tmp_path, repo):
+    rows = capped(repo, "gone")
+    for r in rows:
+        r["head"] = "%040x" % 7
+    sh(repo, "checkout", "-q", "-b", "other", "main")
+    commit(repo, "o.txt", "other\n")
+    assert check(tmp_path, repo, rows, "other")["rounds"] == 1
+
+
+def test_an_unrelated_history_is_not_a_failed_read(tmp_path, repo):
+    sh(repo, "checkout", "-q", "--orphan", "island")
+    commit(repo, "i.txt", "island\n")
+    rows = [row(repo, "island")]
+    sh(repo, "checkout", "-q", "-b", "other", "main")
+    commit(repo, "o.txt", "other\n")
+    assert check(tmp_path, repo, rows, "other")["rounds"] == 1
+
+
+def test_a_repo_with_no_main_is_not_a_failed_read(tmp_path, repo):
+    sh(repo, "branch", "-M", "trunk")
+    assert check(tmp_path, repo, [], "trunk")["rounds"] == 1
