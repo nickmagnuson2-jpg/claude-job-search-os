@@ -42,6 +42,8 @@ def repo(tmp_path, monkeypatch):
         "import sys, json, pathlib\n"
         "p = pathlib.Path('routed.jsonl')\n"
         "p.open('a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "out = pathlib.Path('writer_out')\n"
+        "print(out.read_text() if out.exists() else json.dumps({'status': 'ok', 'action': 'added'}))\n"
         "sys.exit(int(pathlib.Path('writer_rc').read_text()) if pathlib.Path('writer_rc').exists() else 0)\n")
     subprocess.run([sys.executable, str(TOOLS / "inbox_extract.py"), "--repo-root", str(root),
                     "--out", "output/career-scan/inbox-blocks.jsonl"], check=True,
@@ -229,6 +231,68 @@ def test_a_failed_route_leaves_the_inbox_untouched(repo, monkeypatch, capsys):
     assert out["results"][0]["rc"] == 4
     assert _inbox(repo) == INBOX
     assert not (repo["root"] / apply.EXECUTED_REL).exists()
+
+
+@pytest.mark.parametrize("stdout,stored", [
+    ('{"status": "ok", "action": "added"}', True),
+    ('{"status": "ok", "action": "added", "warning": "Similar task already exists: x"}', True),
+    ('{"status": "ok", "action": "duplicate_warning", "logged": true}', True),
+    ('a note\n{"status": "ok", "action": "contact_add"}', True),
+    ('{"status": "ok", "action": "duplicate_warning"}', False),
+    ('{"status": "ok", "action": "duplicate_warning", "logged": false}', False),
+    ('{"status": "ok", "action": "exists"}', False),
+    ('{"status": "ok", "action": "added", "dry_run": true}', False),
+    ('{"status": "error", "action": "added"}', False),
+    ('["ok"]', False),
+    ("not json", False),
+    ("", False),
+])
+def test_a_block_is_removed_only_when_its_writer_stored_something(
+        repo, monkeypatch, capsys, stdout, stored):
+    """Exit 0 alone does not say that the text was stored (C0882)."""
+    _decide(repo)
+    _approve(repo)
+    (repo["root"] / "writer_out").write_text(stdout)
+    code, out = _run(repo, monkeypatch, capsys, "--apply")
+    assert ("dentist" not in _inbox(repo)) == stored
+    assert (repo["root"] / apply.EXECUTED_REL).exists() == stored
+    if not stored:
+        assert code == 1 and out["code"] == "routing_failed" and out["reason"], out
+        assert _inbox(repo) == INBOX
+
+
+def test_the_first_of_two_chained_writers_is_checked_too(repo, monkeypatch, capsys):
+    """The second writer reports a write; the first one stored nothing, so the chain stops."""
+    call = "python3 tools/todo_write.py add {} --repo-root ."
+    _decide(repo, todo_invocation=call.format("one") + " && " + call.format("two"))
+    _approve(repo)
+    (repo["root"] / "writer_out").write_text('{"status": "ok", "action": "duplicate_warning"}')
+    code, out = _run(repo, monkeypatch, capsys, "--apply")
+    assert code == 1 and out["code"] == "routing_failed"
+    assert len((repo["root"] / "routed.jsonl").read_text().splitlines()) == 1
+    assert _inbox(repo) == INBOX
+
+
+@pytest.mark.parametrize("content,stored", [(" --content 'met again, new facts'", True), ("", False)],
+                         ids=["with-text", "without-text"])
+def test_a_contact_already_on_the_roster_with_the_real_writers(
+        repo, monkeypatch, capsys, content, stored):
+    root = repo["root"]
+    for f in TOOLS.glob("*.py"):
+        if f.name != "todo_write.py":
+            (root / "tools" / f.name).symlink_to(f)
+    (root / "data/networking.md").write_text(
+        "# Networking\n\n## Contacts\n\n"
+        "| Name | Company | Role | Relationship | Added | Last Interaction | Email |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| Jordan Sample | Acme | PM | peer | 2026-01-01 | - | - |\n\n"
+        "## Interaction Log\n\n### Jordan Sample \u2014 Acme\n", encoding="utf-8")
+    _decide(repo, todo_invocation="python3 tools/act_apply.py --repo-root . contact-add "
+                                  "'Jordan Sample' --company Acme" + content)
+    _approve(repo)
+    code, out = _run(repo, monkeypatch, capsys, "--apply")
+    assert ("met again, new facts" in (root / "data/networking.md").read_text()) == stored
+    assert (code == 0) == stored and ("dentist" not in _inbox(repo)) == stored, out
 
 
 def test_a_block_that_arrived_after_extraction_aborts(repo, monkeypatch, capsys):

@@ -25,7 +25,8 @@ Three refusals, each with an incident behind it:
 
 Routing runs BEFORE removal. A block with a non-delete destination is written to
 its destination first and only then removed, so a failure between the two leaves
-the block in the inbox rather than losing it.
+the block in the inbox rather than losing it. A writer that exits 0 but stored nothing (the
+row is already there) counts as a failure.
 
 Dry-run is the default. `--apply` is required to write.
 
@@ -134,13 +135,33 @@ def parse_invocation(command: str, root: Path) -> list[tuple[list[str], dict]]:
     return out
 
 
+def not_stored(stdout: str) -> str:
+    """Why a writer that exited 0 does not count as having stored the text, or "".
+
+    Every writer prints one JSON line. Some exit 0 when they wrote nothing because the row is
+    already there, and the block would then be removed with its text stored nowhere (C0882).
+    """
+    try:
+        result = json.loads(stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return "the writer printed no JSON result"
+    if not isinstance(result, dict) or result.get("status") != "ok":
+        return "the writer did not report status ok"
+    if result.get("dry_run"):
+        return "the writer ran as a dry run"
+    if result.get("action") in ("duplicate_warning", "exists") and result.get("logged") is not True:
+        return f"the writer stored nothing ({result['action']}: {result.get('summary', '')})"
+    return ""
+
+
 def run_invocation(command: str, root: Path) -> subprocess.CompletedProcess:
-    """Run each checked piece in order without a shell; stop at the first failure."""
+    """Run each checked piece in order without a shell; stop at the first one that failed or
+    stored nothing. The result returned is the last piece that ran."""
     proc = None
     for argv, env in parse_invocation(command, root):
         proc = subprocess.run(argv, shell=False, cwd=str(root), capture_output=True,
                               text=True, timeout=60, env={**os.environ, **env})
-        if proc.returncode != 0:
+        if proc.returncode != 0 or not_stored(proc.stdout):
             break
     return proc
 
@@ -316,9 +337,11 @@ def main() -> None:
         route_results.append({"block_id": t["block_id"], "rc": proc.returncode,
                               "stdout": proc.stdout.strip()[:200],
                               "stderr": proc.stderr.strip()[:200]})
-        if proc.returncode != 0:
-            fail(f"routing failed for {t['block_id']}; the inbox was NOT modified.",
-                 "routing_failed", command=cmd, results=route_results)
+        reason = (f"the writer exited {proc.returncode}" if proc.returncode != 0
+                  else not_stored(proc.stdout))
+        if reason:
+            fail(f"routing failed for {t['block_id']}: {reason}. The inbox was NOT modified.",
+                 "routing_failed", reason=reason, command=cmd, results=route_results)
 
     # 2. Remove, under the lock, keyed on content hash.
     doomed = {t["sha256"] for t in to_remove}
