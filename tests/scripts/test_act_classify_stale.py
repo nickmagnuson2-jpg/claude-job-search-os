@@ -70,6 +70,39 @@ def test_transactional_notifications_are_detected(engaged, subject, sender, body
     assert reason(_gmail(subject, sender, body), engaged) == "transactional_notification"
 
 
+@pytest.mark.parametrize("subject", [
+    "Your event has been scheduled",
+    "Your event has been scheduled: 30 minute call",
+    "Your application has been received",
+    "Your application was submitted.",
+    "Your application to Acme has been received",
+    "Your application for Chief of Staff was received by Acme",
+    "Application received for Chief of Staff",
+    "Application submitted!",
+    "Invitation: Intro call @ Tue Jun 2",
+])
+def test_receipt_subjects_are_detected(engaged, subject):
+    assert reason(_gmail(subject, "Acme <no-reply@example.com>"), engaged) \
+        == "transactional_notification"
+
+
+@pytest.mark.parametrize("subject", [
+    "Your interview has been scheduled",
+    "Your onsite has been scheduled for Tuesday",
+    "A call with the hiring manager has been scheduled",
+    "Your application received an update",
+    "Your application received by Acme - next steps",
+    "Application received, can you talk on Tuesday?",
+    "Application received: please pick a time",
+    "You have been invited to interview at Acme",
+    "Jordan, you have been invited to the next round",
+    "Question about the application received last week",
+])
+def test_recruiting_mail_with_receipt_words_is_left_alone(engaged, subject):
+    """/act deletes a stale file without asking, so mail that may need an answer stays (G001)."""
+    assert reason(_gmail(subject, "Jordan Sample <jordan@example.com>"), engaged) is None
+
+
 # --- duplicate intro to an already-engaged company --------------------------
 
 def test_an_intro_to_an_engaged_pipeline_company_is_a_duplicate(engaged):
@@ -113,3 +146,36 @@ def test_a_sender_already_in_networking_is_still_detected():
     net = _repo("", networking="Contact: jane@known.com logged 2026-05-01\n")
     assert reason(_gmail("Hello", "Jane <jane@known.com>", "hi"),
                   net) == "sender_already_in_networking"
+
+
+# --- the company of a Greenhouse embed link is in for=, not in the path (G005) ---
+
+EMBED = "https://boards.greenhouse.io/embed/"
+
+
+@pytest.mark.parametrize("url,slug", [
+    (EMBED + "job_app?for=acme&token=123", "acme"),
+    (EMBED + "job_app?token=123&for=acme", "acme"),
+    (EMBED + "job_board?for=acme", "acme"),
+    ("https://job-boards.greenhouse.io/embed/job_app?for=acme&token=1", "acme"),
+    (EMBED + "job_app?token=123", ""),
+    (EMBED + "job_app", ""),
+    ("https://boards.greenhouse.io/Embed/job_app?for=acme", "acme"),
+    ("https://boards.greenhouse.io/acme/jobs/123", "acme"),
+    ("https://boards.greenhouse.io/embedded-systems/jobs/123", "embedded-systems"),
+    ("https://jobs.lever.co/acme/1234", "acme"),
+])
+@pytest.mark.parametrize("text", ["{}", "See {} today", "[ad]({})", "<{}>"],
+                         ids=["bare", "in-a-sentence", "markdown", "angle"])
+def test_the_company_slug_of_a_job_ad_link(url, slug, text):
+    assert ac._extract_ats_company(text.format(url))[0] == slug
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("?for=northwind&token=1", "company_already_in_pipeline"),
+    ("?for=acme&token=1", None),
+    ("?token=1", None),
+])
+def test_an_embed_link_is_stale_only_for_its_own_company(query, expected):
+    repo = _repo("| Northwind | Ops | Applied | 2026-06-02 | embedded team |\n")
+    assert reason("Job: " + EMBED + "job_app" + query + "\n", repo) == expected

@@ -226,7 +226,7 @@ Extract company name, role, and URL from the inbox item content. For any field n
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . contact-add "$(cat -- <file:name>)" --company "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --content "$(cat -- <file:content>)" --source-file "$(cat -- <file:source_file>)"
 ```
-Pass the raw inbox content as `--content`. The script writes both the contacts table row and the interaction log entry.
+Pass the raw inbox content as `--content`. The script writes both the contacts table row and the interaction log entry. If the name is already on the roster, it adds no row and logs the text to that contact (`action: duplicate_warning`, `logged: true`): tell the user the `summary`, and if it names a different company, ask whether this is the same person.
 
 **Unclassifiable → notes:**
 ```bash

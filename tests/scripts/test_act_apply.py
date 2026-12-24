@@ -224,6 +224,50 @@ def test_contact_add_blocks_exact_duplicate(tmp_path):
     assert content.count("| Jordan Sample |") == 1
 
 
+@pytest.mark.parametrize("name,company", [
+    ("Jordan Sample", "Acme"),
+    ("jordan sample", "Acme"),
+    ("Jordan Sample", None),
+    ("Jordan Sample", "Northwind"),
+], ids=["same", "other-case", "no-company", "other-company"])
+def test_contact_add_logs_the_capture_on_an_existing_contact(tmp_path, name, company):
+    """/act deletes the inbox file on status ok, so ok means the text is stored (G000)."""
+    write_fixture(tmp_path, "data/networking.md", CONTACTS_WITH_JORDAN)
+    result, code = run_act_apply(
+        "--repo-root", str(tmp_path), "contact-add", name,
+        *(["--company", company] if company else []),
+        "--content", "Said the team is hiring.\nAsked for a call.", "--source-file", "capture.md")
+    content = (tmp_path / "data/networking.md").read_text(encoding="utf-8")
+    assert code == 0 and result["action"] == "duplicate_warning", result
+    assert result["logged"] is True and result["existing_company"] == "Acme"
+    assert "> Said the team is hiring.\n> Asked for a call." in content
+    assert "Captured from inbox/capture.md" in content
+    assert content.count("| Jordan Sample |") == 1 and content.count("### Jordan Sample") == 1
+    # A capture that names another company says so in the entry and in the summary.
+    assert ("Northwind" in content) == ("Northwind" in result["summary"]) == (company == "Northwind")
+
+
+@pytest.mark.parametrize("extra,code_word", [
+    (["--content", "text with <!-- a marker"], "comment_in_text"),
+    (["--source-file", "capture.md"], "no_content"),
+], ids=["log-refused", "file-named-without-its-text"])
+def test_contact_add_on_an_existing_contact_is_not_ok_when_nothing_was_stored(
+        tmp_path, extra, code_word):
+    write_fixture(tmp_path, "data/networking.md", CONTACTS_WITH_JORDAN)
+    result, code = run_act_apply("--repo-root", str(tmp_path), "contact-add", "Jordan Sample", *extra)
+    assert code != 0 and result["status"] == "error" and result["code"] == code_word, result
+    assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == CONTACTS_WITH_JORDAN
+
+
+def test_contact_add_dry_run_on_an_existing_contact_writes_nothing(tmp_path):
+    write_fixture(tmp_path, "data/networking.md", CONTACTS_WITH_JORDAN)
+    result, code = run_act_apply("--repo-root", str(tmp_path), "--dry-run",
+                                 "contact-add", "Jordan Sample", "--content", "Hello there")
+    assert code == 0 and result["dry_run"] is True and result["would_mutate"], result
+    assert "logged" not in result
+    assert (tmp_path / "data/networking.md").read_text(encoding="utf-8") == CONTACTS_WITH_JORDAN
+
+
 def test_contact_add_blocks_fuzzy_duplicate(tmp_path):
     """A spelling-variant of an existing contact is blocked with possible_duplicate
     (parity with networking_write.py add). Regression: act_apply had NO dup check."""

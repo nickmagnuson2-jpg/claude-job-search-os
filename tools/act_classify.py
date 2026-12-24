@@ -37,6 +37,7 @@ import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from slug import slugify as _slugify  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
@@ -88,13 +89,13 @@ TRANSACTIONAL_SENDER_DOMAINS = {
     "cal.com", "calendly.com", "calendar-server.bounces.google.com",
     "workatastartup.com", "ycombinator.com",
 }
+# Whole-subject receipts only. /act deletes a match without asking, so a subject that says
+# more ("Your interview has been scheduled", "Application received, can you talk?") is kept.
 NOTIFICATION_SUBJECT_RE = re.compile(
-    r"(your event has been scheduled"
-    r"|has been scheduled"
-    r"|your application (?:for .+? )?(?:has been )?(?:received|submitted)"
-    r"|application (?:has been )?received"
-    r"|^(?:invitation|accepted|declined|updated invitation):"
-    r"|you have been invited)",
+    r"^(?:your event has been scheduled\b"
+    r"|(?:your )?application (?:(?:for|to|at|with) .+? )?(?:(?:has been|was) )?"
+    r"(?:received|submitted)(?: (?:by|for|to|at|with) [^-\u2013\u2014:|,;?!]+)?[.!]?\s*$"
+    r"|(?:invitation|accepted|declined|updated invitation):)",
     re.IGNORECASE,
 )
 
@@ -489,24 +490,20 @@ def detect_stale_routed(content: str, repo_root: Path) -> dict | None:
         ats_url_count += len(re.findall(pat, content, re.IGNORECASE))
 
     if ats_url_count == 1:
-        for pattern, group_idx in ATS_SLUG_EXTRACTORS:
-            m = re.search(pattern, content, re.IGNORECASE)
-            if m:
-                slug = m.group(group_idx).strip("/").lower()
-                pipeline = repo_root / "data" / "job-pipeline.md"
-                if pipeline.exists() and len(slug) >= 3:
-                    try:
-                        pipe_content = pipeline.read_text(encoding="utf-8").lower()
-                        display = _deslug(slug).lower()
-                        if slug in pipe_content or display in pipe_content:
-                            return {
-                                "reason": "company_already_in_pipeline",
-                                "detail": slug,
-                                "destination": "data/job-pipeline.md",
-                            }
-                    except Exception:
-                        pass
-                break
+        slug = _extract_ats_company(content)[0].lower()
+        pipeline = repo_root / "data" / "job-pipeline.md"
+        if pipeline.exists() and len(slug) >= 3:
+            try:
+                pipe_content = pipeline.read_text(encoding="utf-8").lower()
+                display = _deslug(slug).lower()
+                if slug in pipe_content or display in pipe_content:
+                    return {
+                        "reason": "company_already_in_pipeline",
+                        "detail": slug,
+                        "destination": "data/job-pipeline.md",
+                    }
+            except Exception:
+                pass
 
     # ── Gmail about an already-engaged pipeline company (duplicate intro) ────
     # An intro / coordination email about a company already at an engaged stage
@@ -670,6 +667,10 @@ def _extract_ats_company(content: str) -> tuple[str, str]:
         m = re.search(pattern, content, re.IGNORECASE)
         if m:
             slug = m.group(group).strip("/")
+            if slug.lower() == "embed":
+                # A Greenhouse embed link names its company in for=, not in the path.
+                url = re.match(r"[^\s)>\"']+", content[m.start():]).group(0)
+                slug = (parse_qs(urlsplit(url).query).get("for") or [""])[0]
             return slug, _deslug(slug)
     return "", ""
 

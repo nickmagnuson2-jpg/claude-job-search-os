@@ -141,7 +141,9 @@ def cmd_pipeline_add(args, pipeline_path: Path, dry_run: bool) -> None:
 
 def cmd_contact_add(args, networking_path: Path, dry_run: bool) -> None:
     """Add an inbox contact and its first interaction, through networking_write.py add, then
-    networking_write.py log (direction none: a captured contact records no message)."""
+    networking_write.py log (direction none: a captured contact records no message).
+    A name already on the roster gets no new row, but the capture is logged to it: /act deletes
+    the inbox file on status ok, so ok must mean the text is stored."""
     company = args.company if args.company else None
     role    = args.role if args.role else None
     source  = sanitize_cell(args.source_file) if args.source_file else ""
@@ -153,18 +155,34 @@ def cmd_contact_add(args, networking_path: Path, dry_run: bool) -> None:
     result = _owner("networking_write.py", add, repo_root, dry_run)
     if result.get("status") != "ok":
         _relay_error(result)
-    if result.get("action") == "duplicate_warning":
-        out_ok("duplicate_warning", result.get("summary", ""), existing_company=result.get("existing_company"))
+    duplicate = result.get("action") == "duplicate_warning"
+    existing = result.get("existing_company") or ""
+    note = f"Captured from {'inbox/' + source if source else 'inbox'}"
+    if duplicate and company and existing.lower() != company.lower():
+        note += f" (the capture names the company {company})"
+    log = ["log", args.name, "--type", "other", "--direction", "none", "--no-todo",
+           "--summary", note,
+           "--followup", "Review and update relationship type, add outreach if appropriate."]
+    if args.content:
+        log += ["--content", args.content]
+    if duplicate:
+        if not args.content:
+            if source:
+                out_error(f"{result.get('summary', '')}, and no --content was given, so nothing "
+                          f"from inbox/{source} was stored", "no_content")
+            out_ok("duplicate_warning", result.get("summary", ""), existing_company=existing)
+            return
+        logged = _owner("networking_write.py", log, repo_root, dry_run)
+        if logged.get("status") != "ok":
+            _relay_error(logged)
+        out_ok("duplicate_warning", f"{result.get('summary', '')}. {note}", existing_company=existing,
+               **({"dry_run": True, "would_mutate": logged.get("would_mutate")} if dry_run
+                  else {"logged": True}))
         return
     if dry_run:
         out_ok("contact_add", f"Would add contact: {args.name}", dry_run=True,
                would_mutate=result.get("would_mutate"))
         return
-    log = ["log", args.name, "--type", "other", "--direction", "none", "--no-todo",
-           "--summary", f"Captured from {'inbox/' + source if source else 'inbox'}",
-           "--followup", "Review and update relationship type, add outreach if appropriate."]
-    if args.content:
-        log += ["--content", args.content]
     logged = _owner("networking_write.py", log, repo_root, False)
     if logged.get("status") != "ok":
         out_error(f"Added contact {args.name}, but logging its first interaction failed: "
