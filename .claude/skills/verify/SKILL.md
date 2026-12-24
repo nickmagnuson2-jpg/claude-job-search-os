@@ -244,8 +244,10 @@ it. This section holds only what the gate cannot know.
    blocks on an open P0 and on missing reviews after the newest commit. It does not block on
    P1 or P2. Every fix is a commit, and every commit makes the reviews stale, so fixing each
    P1 buys a full new round. Default: fix P0s; park P1/P2 with a reason
-   (`PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set <addr> --disposition parked --why "$(cat -- <file:why>)"`) unless the fix is worth
-   another round, and say so when you choose it. Put the bar (what counts as a finding, when to
+   (`PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set <addr> --disposition parked --why "$(cat -- <file:why>)" --root-cause "$(cat -- <file:root_cause>)" --next-item <id>`) unless the fix is worth
+   another round, and say so when you choose it. A park needs the root cause in one sentence and
+   the id of the open next item that will fix it (`tools/workstream_write.py add-next` prints the
+   id); the script refuses it without both. Put the bar (what counts as a finding, when to
    stop) in `--target` from round 1. Give every run its own `--report` path: two same-day runs
    of one model with the same target prefix write to one file. Origin: 2026-10-22, nine rounds on
    a small tool; one P0 in round 2, then one P1 per round from Codex while Grok was clean from
@@ -281,7 +283,7 @@ it. This section holds only what the gate cannot know.
    stale: the gate counts a review only if it was recorded at or after the newest commit
    being pushed.
 2. **A real P0 you are not fixing: park it, tell the user, and stop.** Parking
-   (`PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set <addr> --disposition parked --why "$(cat -- <file:why>)"`) records why it is
+   (`PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set <addr> --disposition parked --why "$(cat -- <file:why>)" --root-cause "$(cat -- <file:root_cause>)" --next-item <id>`) records why it is
    deferred. It does not unblock the push. A parked P0 blocks until the user accepts it with
    `finding_write.py accept`. Never run `accept` or set `CODEX_VERIFY_WAIVE` yourself:
    nothing local can stop you, which is why every push needs the user's Touch ID. List the

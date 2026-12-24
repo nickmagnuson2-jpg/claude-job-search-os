@@ -2664,7 +2664,7 @@ def test_two_identical_runs_in_one_second_are_both_mirrored_and_set_apart(main_a
     assert [r.get("worktree_run") for r in rows] == [1, 2]
     assert rows[0]["recorded"] == rows[1]["recorded"]
     assert cv.row_identity(rows[0]) == cv.row_identity(rows[1])
-    out = fw_mod.set_disposition(wt, "2.F1", "parked", "run two only")
+    out = fw_mod.set_disposition(wt, "2.F1", "rejected", "run two only")
     assert out["mirrored"] is True
     rows = gate.read_ledger(main)
     assert rows[0]["findings"][0].get("disposition") is None

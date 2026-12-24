@@ -86,7 +86,8 @@ ALLOW_PRINTED = {
     "tools/design_checklist.py": {"{branch}": "a branch name", "<run json>": "a path we generate"},
     "tools/design_write.py": {"{d['page_id']}": MSG},
     "tools/draft_capture.py": {"{capture_id}": "a generated id"},
-    "tools/finding_write.py": {"{where}": "a generated finding address"},
+    "tools/finding_write.py": {"{where}": "a generated finding address, or the caller's, quoted",
+                               "<id>": "an item id printed by workstream_write.py"},
     "tools/frame_sections.py": {
         "<frame>": "a frame path we generate", "<N>": "a number", "<file>": "a path the session chose",
         "<deck>": "a deck path we generate"},
