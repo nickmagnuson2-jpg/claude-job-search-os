@@ -539,6 +539,59 @@ def _open_refresh_todo(todo_script: Path, repo_root: Path) -> bool:
                for e in entries)
 
 
+def returned_fixes(repo_root: Path, *, write: bool) -> dict:
+    """Lessons dated after the day a commit closed a LESSON-FIX item, on the same file.
+
+    One whose rule the item names opens a new item in the same workstream file, once per closed
+    item: the new item names the closed one, and closed_lesson_fixes leaves a reopened one out. Any
+    other lesson on the file is only reported. The new item's test does not exist yet, so `done`
+    refuses it until somebody writes that test. Every problem lands in `errors`, never in an
+    exception: this runs in the job whose product is the backlog file.
+    """
+    out = {"reopened": [], "same_file_other_rule": [], "errors": []}
+    try:
+        import swarm_lessons_write as slw
+        import workstream_write as ww
+        lessons = []
+        for f in sorted((repo_root / "output").glob("lessons-*/lessons.jsonl")):
+            for n, row in slw.read_rows(f):
+                if isinstance(row, dict) and row.get("surface") and not slw.validate(row):
+                    day = datetime.fromisoformat(row["at"]).astimezone().date().isoformat()
+                    lessons.append((day, f"{f.relative_to(repo_root)}:{n}", row))
+        lessons.sort(key=lambda x: x[:2])
+    except Exception as exc:
+        out["errors"].append(f"lessons: {type(exc).__name__}: {exc}")
+        return out
+    for path in sorted((repo_root / "data" / "workstreams").glob("*.md")):
+        try:
+            text = path.read_text(encoding="utf-8")
+            if "LESSON-FIX" not in text:
+                continue
+            for fix in ww.closed_lesson_fixes(ww._next_items(text, date.today())[1]):
+                later = [x for x in lessons if x[0] > fix["closed"] and x[2]["surface"] == fix["file"]]
+                hits = [x for x in later
+                        if {x[2].get("rule"), x[2].get("new_rule")} & set(fix["rules"])]
+                out["same_file_other_rule"] += [{"lesson": ref, "closed_item": fix["id"]}
+                                                for _, ref, _ in (x for x in later if x not in hits)]
+                if not hits:
+                    continue
+                day, ref, _ = hits[0]
+                test = f"test_lesson_fix_{fix['number']}_returned_{fix['id']}"
+                action = ww.lesson_fix_action(
+                    fix["number"], fix["file"], fix["rules"],
+                    f"The problem came back: lesson {ref} of {day}, after the fix closed on "
+                    f"{fix['closed']}. Find why that fix did not stop it.", reopens=fix["id"])
+                done_when = (f"{fix['test'].split('::')[0]}::{test} passes on main; it fails on the "
+                             "commit that closed the first item")
+                if write:
+                    ww.add_next(path, action, done_when)
+                out["reopened"].append({"closed_item": fix["id"], "lesson": ref, "file": str(path),
+                                        "written": write})
+        except Exception as exc:
+            out["errors"].append(f"{path.name}: {type(exc).__name__}: {exc}")
+    return out
+
+
 def main(argv: list[str]) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--memory-dir", required=True, help="path to the auto-memory directory")
@@ -818,6 +871,7 @@ def main(argv: list[str]) -> None:
                 capture_output=True, text=True,
             )
 
+    report["returned_fixes"] = returned_fixes(repo_root, write=not args.dry_run)
     report["backlog_written"] = str(backlog_path) if not args.dry_run else None
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
     sys.exit(exit_code)

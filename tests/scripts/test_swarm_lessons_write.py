@@ -700,3 +700,56 @@ def test_a_detail_without_a_disposition_is_still_refused_on_a_none_row(tmp_path)
 def test_only_a_none_row_is_closed_by_the_writer(tmp_path):
     assert run(NEW, tmp_path)[0] == 0
     assert "disposition" not in rows(tmp_path, "1202")[0]
+
+
+# --- --surface: the file a fix would change (S11, 2026-12-24) --------------------------------
+
+def _add_at(monkeypatch, capsys, root, at, swarm, *extra, kind="mistake"):
+    """add in-process with the clock set: swarm_date takes the year from the row's date."""
+    import datetime as dt
+    import swarm_lessons_write as slw
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromisoformat(at).astimezone(tz)
+    monkeypatch.setattr(slw, "datetime", Clock)
+    code = slw.main(["--root", str(root), "add", "--swarm", swarm, "--session", "proj-a1-abc123",
+                     "--kind", kind, "--lesson", "A lesson text long enough.", *extra])
+    return code, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("at,swarm,kind,refused", [
+    ("2026-12-24T12:00:00+00:00", "1223", "mistake", False),
+    ("2026-12-28T12:00:00+00:00", "1225", "mistake", False),
+    ("2026-12-26T12:00:00+00:00", "1226", "mistake", True),
+    ("2026-12-26T12:00:00+00:00", "1226b", "friction", True),
+    ("2027-01-03T12:00:00+00:00", "0102", "mistake", True),
+    ("2027-01-03T12:00:00+00:00", "0102", "none", False),
+])
+def test_lesson_without_surface_refused_from_start_date(tmp_path, monkeypatch, capsys, at, swarm,
+                                                        kind, refused):
+    code, out = _add_at(monkeypatch, capsys, tmp_path, at, swarm, kind=kind)
+    assert (code, out["action"]) == ((1, "refused") if refused else (0, "added")), out
+    if refused:
+        (reason,) = out["reasons"]
+        assert '--surface "$(cat -- <file:surface>)"' in reason
+        assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("surface,ok", [
+    ("tools/x.py", True), ("none: no file could stop it", True),
+    ("none", False), ("none:", False), ("none: ", False), ("tools/missing.py", False),
+    ("tools", False), ("./tools/x.py", False), ("tools/../tools/x.py", False), ("{root}/tools/x.py", False),
+])
+def test_a_surface_is_an_existing_repo_file_or_a_reason(tmp_path, monkeypatch, capsys, surface, ok):
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "x.py").write_text("", encoding="utf-8")
+    surface = surface.format(root=tmp_path)
+    code, out = _add_at(monkeypatch, capsys, tmp_path, "2026-12-26T12:00:00+00:00", "1226",
+                        "--surface", surface)
+    assert code == (0 if ok else 1), out
+    if ok:
+        assert rows(tmp_path, "1226")[0]["surface"] == surface
+    else:
+        assert "surface" in out["reasons"][0]
