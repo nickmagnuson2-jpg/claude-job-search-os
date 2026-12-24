@@ -249,7 +249,11 @@ def cmd_check(root: Path, blurb_file: Path, send: bool, approved_path: Path | No
         return 1, {"error": "sent-message corpus is empty or near empty; check --repo-root"}
     approved = load_approved(approved_path)
     allow_n = {a.lower() for a in allow}
-    names = [n for n in load_denylist(denylist_path) if n.lower() not in allow_n]
+    listed = load_denylist(denylist_path)
+    if send and not listed:
+        return 1, {"error": f"no name list to check against ({denylist_path} is missing or empty); "
+                            "run tools/gen_pii_denylist.py"}
+    names = [n for n in listed if n.lower() not in allow_n]
     report, failed = [], False
     for title, text in blurbs:
         sents = [{"text": s, "status": classify(s, corp, approved)} for s in split_sentences(text)]

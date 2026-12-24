@@ -416,6 +416,16 @@ def test_pii_scan_is_given_only_added_or_modified_files(repo, monkeypatch, tmp_p
     assert sorted(seen["files"]) == ["new.py", "shared.json"]
 
 
+def test_a_git_error_while_listing_the_files_refuses_the_branch(repo, monkeypatch):
+    branch(repo, "feat", {"f.py": "x = 1\n"})
+    real = lb.git
+    monkeypatch.setattr(lb, "git", lambda args, *a, **k: (128, "", "fatal: bad object")
+                        if "--diff-filter=AM" in args else real(args, *a, **k))
+    r = by_name(lb.check(repo["root"], ["feat"], gh=gh_local_main(repo)))["feat"]
+    assert not r["ready"]
+    assert any("git could not list the changed files" in x for x in r["refusals"]), r["refusals"]
+
+
 def test_suite_skipped_with_notice_when_tool_absent(repo):
     branch(repo, "feat", {"f.py": "x = 1\n"})
     r = by_name(lb.check(repo["root"], ["feat"], want_suite=True, gh=gh_local_main(repo)))["feat"]
@@ -614,8 +624,8 @@ def test_missing_hook_and_tools_each_refuse(repo):
     assert any(x.startswith("PII scan rc None: missing ") for x in r["refusals"])
 
 
-def test_changed_files_bad_base_is_empty(repo):
-    assert lb.changed_files(repo["root"], "no-such-ref", repo["base"]) == []
+def test_changed_files_bad_base_is_none(repo):
+    assert lb.changed_files(repo["root"], "no-such-ref", repo["base"]) is None
     assert lb.commit_subjects(repo["root"], "no-such-ref", repo["base"]) == []
 
 
@@ -841,7 +851,7 @@ def test_passing_gate_has_no_reason(repo):
 def test_failed_merge_base_never_falls_through_to_head(repo):
     # With the merge-base empty, `..tip` would mean HEAD..tip and list the branch's files.
     _, tip = branch(repo, "feat", {"f.py": "x = 1\n"})
-    assert lb.changed_files(repo["root"], "no-such-ref", tip) == []
+    assert lb.changed_files(repo["root"], "no-such-ref", tip) is None
     assert lb.commit_subjects(repo["root"], "no-such-ref", tip) == []
     assert lb.changed_files(repo["root"], repo["base"], tip) == ["f.py"]
     assert lb.commit_subjects(repo["root"], repo["base"], tip) == ["feat"]

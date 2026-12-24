@@ -327,6 +327,19 @@ if ! $GIT config --fixed-value --get remote.origin.fetch "$refspec" >/dev/null; 
     || echo "WARNING: could not set origin's fetch refspec; refs/remotes/origin/master will not move." >&2
 fi
 
+# The push goes to origin of the overlay git dir. Refuse it unless origin is the repo that
+# the config names: private data must not reach any other one. Only <owner>/<repo> is
+# compared, because the same repo has an https and an ssh address. No address is printed.
+owner_repo() {
+  printf '%s' "$1" | tr ':' '/' | sed -E 's#/+$##; s#\.git$##' | awk -F/ '{print tolower($(NF-1) "/" $NF)}'
+}
+push_url=$($GIT remote get-url --push --all origin)
+if [ -z "$PRIVATE_REPO_URL" ] || [ "$(owner_repo "$push_url")" != "$(owner_repo "$PRIVATE_REPO_URL")" ]; then
+  echo "ERROR: origin of PRIVATE_GIT_DIR is not the repo in PRIVATE_REPO_URL ($CONF)." >&2
+  echo "       The backup is committed locally. Nothing was pushed." >&2
+  exit 1
+fi
+
 echo "Pushing..."
 if ! $GIT push origin master; then
   echo "ERROR: the push failed. The backup is committed locally and is NOT on the remote." >&2

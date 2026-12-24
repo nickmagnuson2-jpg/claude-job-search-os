@@ -272,6 +272,16 @@ def test_a_missing_denylist_means_no_name_hits(tmp_path, capsys):
     assert code == 0
 
 
+def test_a_missing_or_empty_denylist_stops_a_send(tmp_path):
+    root = make_repo(tmp_path)
+    ok = "The part I want is being there when the system launches."
+    p = blurb(root, ok)
+    (root / "empty.txt").write_text("# header only\n", encoding="utf-8")
+    for name in ("nope.txt", "empty.txt"):
+        problems = rb.gate(root, p, ok, root / name)
+        assert len(problems) == 1 and "no name list to check against" in problems[0], name
+
+
 def test_runs_as_a_script(tmp_path):
     import subprocess
     root = make_repo(tmp_path)
