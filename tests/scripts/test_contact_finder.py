@@ -84,6 +84,92 @@ def test_extract_name_rejects_slug_mismatch():
     assert cf.extract_name("Marketing Team", "https://www.linkedin.com/in/jane-doe-123") is None
 
 
+# G102: many people pick a LinkedIn address that joins their names (janesmith, jsmith).
+# The slug check compared whole hyphen-separated tokens only, so it dropped all of them.
+@pytest.mark.parametrize("title,slug", [
+    ("Jane Smith", "janesmith"),
+    ("Jane Smith - COO at Acme | LinkedIn", "janesmith/"),
+    ("JANE SMITH", "JaneSmith"),
+    ("Jane Smith", "janesmith1"),
+    ("Jane Smith", "janesmith-26920336"),
+    ("Jane Smith", "janesmith."),
+    ("Jane Smith", "jane_smith"),
+    ("Jane Smith", "jane.smith"),
+    ("Jane Smith", "smithjane"),
+    ("Jane Smith", "jsmith"),
+    ("Jane Smith", "jsmith42"),
+    ("Jane Smith", "j-smith"),
+    ("Jane Smith", "smithj"),
+    ("Jane Smith", "janes"),
+    ("Jane Smith", "thejanesmith"),
+    ("Jane Smith", "janesmithmba"),
+    # Middle names: in the title only, in the slug only, or in both.
+    ("Jane Marie Smith", "janesmith"),
+    ("Jane Marie Smith", "janemariesmith"),
+    ("Jane Marie Smith", "jmsmith"),
+    ("Jane M. Smith", "janemsmith"),
+    ("Jane Smith", "janemsmith"),
+    ("Jane Smith PhD", "janesmith"),
+    # Accents, in the title or percent-encoded in the address.
+    ("José Núñez", "jose-nunez"),
+    ("José Núñez", "josenunez"),
+    ("Søren Example", "sorenexample"),
+    ("José Núñez", "jos%C3%A9-n%C3%BA%C3%B1ez"),
+    ("Jose Nunez", "jos%C3%A9n%C3%BA%C3%B1ez"),
+    # Hyphens and apostrophes in a name.
+    ("Jane Smith-Roe", "janesmith"),
+    ("Jane O'Sample", "janeosample"),
+    ("Jane O’Sample", "janeosample"),
+    # Two-letter names count when the slug is made of the whole name.
+    ("Bo Li", "boli"),
+    ("Bo Li", "boli95"),
+    ("Jane Li", "janeli"),
+    ("Jane Li", "jane-li"),
+])
+def test_extract_name_keeps_slug_made_of_the_name(title, slug):
+    assert cf.extract_name(title, f"https://www.linkedin.com/in/{slug}") is not None
+
+
+@pytest.mark.parametrize("title,slug", [
+    ("Jane Smith", "bobjones"),
+    ("Jane Smith", "bob-jones"),
+    ("Jane Smith", "bjones"),
+    # One shared name, or a wrong initial, inside a joined slug is another person.
+    ("Jane Smith", "bobsmith"),
+    ("Jane Smith", "bsmith"),
+    ("Jane Smith", "janedoe"),
+    ("Jane Smith", "bob-smith42"),
+    ("Jane Smith-Roe", "bob-van-roe"),
+    ("Jane Smith", "janet"),
+    ("Jane Smith", "js"),
+    ("Jane Smith", "js1234"),
+    # Short names inside longer words.
+    ("Bo Li", "bobolin"),
+    ("Bo Li", "bli"),
+    ("Bo Li", "oliviabond"),
+    ("Al Roe", "salroebuck"),
+    ("Jane Li", "oliverjones"),
+    ("Ann Lee", "joannaleeds"),
+    ("Dan Roe", "jordanmonroe"),
+    ("Dan Roe", "jordanroe"),
+    ("Ed Sample", "fredjones"),
+    # Not a person: a page title over somebody's profile.
+    ("Marketing Team", "janedoe"),
+    ("Acme Profile", "janesmith"),
+    # A name with no ASCII form cannot be matched, so it stays dropped.
+    ("小明 李白", "janedoe"),
+])
+def test_extract_name_still_drops_another_persons_slug(title, slug):
+    assert cf.extract_name(title, f"https://www.linkedin.com/in/{slug}") is None
+
+
+def test_normalize_result_keeps_joined_slug_profile():
+    rec = cf.normalize_result({"title": "Jane Smith - COO at Acme | LinkedIn",
+                               "url": "https://www.linkedin.com/in/janesmith",
+                               "text": "Jane works at Acme."}, "Acme")
+    assert (rec["name"], rec["canonical_url"]) == ("Jane Smith", "linkedin.com/in/janesmith")
+
+
 def test_extract_name_rejects_single_token():
     assert cf.extract_name("Jane", "https://www.linkedin.com/in/jane-doe-1") is None
 
