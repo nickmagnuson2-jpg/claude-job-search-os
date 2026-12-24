@@ -110,9 +110,10 @@ _TLD = (r"\.(?:com|ai|io|co|org|net|dev|app|so|us|me|ly|gg|tv|fm"
         r"|xyz|info|biz|uk|ca|de|fr|eu)\b")
 _BARE_DOMAIN = re.compile(r"\b[\w-]+(?:\.[\w-]+)*" + _TLD, re.IGNORECASE)
 # In a name cell "zorp.ai" is the company's name. A host with a subdomain ("meet.zorp.ai")
-# or a domain after an at sign ("jordan @ zorp.ai") is an address there too, and goes.
+# is an address there too, and goes; so does a domain that an at sign, a slash or a closing
+# bracket stands before ("jordan @ zorp.ai", "foo/zorp.ai", "jordan(at)zorp.ai").
 _NAME_DOMAIN = re.compile(r"\b[\w-]+(?:\.[\w-]+)+" + _TLD
-                          + r"|(?<=@ )[\w-]+" + _TLD, re.IGNORECASE)
+                          + r"|(?:(?<=@ )|(?<=[@/\\)]))[\w-]+" + _TLD, re.IGNORECASE)
 
 _SCRUB = [
     re.compile(r"[\w.+'-]+@(?:\[[^\]\s]+\]|[\w-]+(?:\.[\w-]+)*)"),         # email, any host form
