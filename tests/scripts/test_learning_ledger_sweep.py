@@ -213,6 +213,17 @@ def test_a_second_sweep_never_overwrites_the_first(tmp_path):
     assert first.read_bytes() == before
 
 
+def test_a_sweep_refuses_when_every_name_of_its_second_is_taken(tmp_path):
+    root, first = _sweep(tmp_path)
+    taken = [first] + [ll.write_sweep(root, tmp_path / "proj", [], now=NOW, markers=MARKERS)
+                       for _ in range(8)]
+    before = {p: p.read_bytes() for p in taken}
+    assert len(before) == 9
+    with pytest.raises(ll.SweepError, match="run the sweep again"):
+        ll.write_sweep(root, tmp_path / "proj", [], now=NOW, markers=MARKERS)
+    assert {p: p.read_bytes() for p in first.parent.iterdir()} == before
+
+
 @pytest.mark.parametrize("hits,minutes_each,want", [
     (ll.SWEEP_MIN_HITS - 1, 0.1, False), (ll.SWEEP_MIN_HITS, 0.1, True),
     (1, ll.SWEEP_MIN_MINUTES - 1, False), (1, ll.SWEEP_MIN_MINUTES, True)])
@@ -251,6 +262,11 @@ def test_the_sweep_command_writes_the_file_and_prints_its_path_and_hash(tmp_path
     p = Path(out["file"])
     assert out["sha256"] == hashlib.sha256(p.read_bytes()).hexdigest()
     assert out["rows"] == 1
+    # Each printed count has its denominator and the way it was obtained beside it.
+    assert (out["unread"], out["unread_of"]) == (0, 1)
+    assert out["how"] == ll.SWEEP_HOW
+    assert all(f"{name}: " in out["how"] or f"{name} and " in out["how"] or f" and {name}: " in out["how"]
+               for name in ("rows", "rows_measured", "files", "failed_results", "excluded", "unread"))
 
 
 def test_a_missing_project_dir_is_an_error_and_not_a_zero_count(tmp_path, capsys):

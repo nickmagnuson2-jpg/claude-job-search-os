@@ -61,7 +61,7 @@ Swarm: <MMDD>[x]
 Window: <since> to <until>
 Evidence: `<path to counts.json>` sha256:<hex>
 Claims: `<path to claims.json>` sha256:<hex>
-Evidence sweep: `<path to the evidence-sweep file>` sha256:<hex>
+Evidence sweep: `PATH_TO_EVIDENCE_SWEEP_JSON` sha256:HEX
 Author: SESSION_UUID_OF_THE_RETRO_AUTHOR
 Plan review: `PATH_TO_PLAN_REVIEW_JSONL` sha256:HEX
 Sources: <transcripts and workflow dirs read>

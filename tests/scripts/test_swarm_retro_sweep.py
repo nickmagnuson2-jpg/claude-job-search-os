@@ -50,7 +50,7 @@ def test_a_retro_that_names_a_sweep_made_after_the_last_launch_passes(tmp_path, 
 @pytest.mark.parametrize("over,needle", [
     ({"kind": "flow"}, "was not written by learning_ledger.py sweep"),
     ({"made_at": "2026-12-05T00:00:00"}, "no made_at time with an offset"),
-    ({"rows": None}, "no rows"),
+    ({"rows": None}, "no row list"),
 ])
 def test_a_file_that_is_no_sweep_of_this_swarm_is_refused(tmp_path, monkeypatch, over, needle):
     problems = _check(tmp_path, monkeypatch, **over)[1]

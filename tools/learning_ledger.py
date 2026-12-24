@@ -1723,6 +1723,12 @@ SWEEP_MAX_AGE_DAYS = 14   # a brief may cite a sweep made up to this many days b
 SWEEP_MIN_MINUTES = 30
 SWEEP_MIN_HITS = 20
 SWEEP_CITATIONS = 3
+SWEEP_HOW = ("rows: one per open next item of the workstream files that parse and per due ledger "
+             "record; rows_measured: those that name a .py or .sh tool; rows_over_*: of rows_measured; "
+             "failed_results and excluded: the tool results in the window that "
+             "swarm_retro.classify_result calls failed, each tool_use_id once, without and with a "
+             "sealed or credential path, both of tool_results; files: transcripts changed since the "
+             "window's start; unread: workstream files with no readable next block, of unread_of")
 SWEEP_REF_RE = re.compile(r"evidence-sweep/([\w.\-]+\.json)#([0-9a-f]{12})\b")
 _TOOL_NAME_RE = re.compile(r"(?<![\w.\-])[\w\-]+\.(?:py|sh)(?![\w\-])")
 # A tool a command runs, not one it only reads: `grep x tools/a.py` exits 1 on no match.
@@ -1887,6 +1893,7 @@ def write_sweep(repo_root: Path, project_dir: Path, records: list[dict], *, now=
     payload = {
         "tool": "learning_ledger", "kind": SWEEP_KIND, "made_at": now.isoformat(),
         "window": [since.isoformat(), now.isoformat()], "scope": got["scope"], "unread": unread,
+        "unread_of": len(list((repo_root / "data" / "workstreams").glob("*.md"))), "how": SWEEP_HOW,
         "threshold": {"minutes": SWEEP_MIN_MINUTES, "hits": SWEEP_MIN_HITS,
                       "rows": len(rows), "rows_measured": len(measured),
                       "rows_over_minutes": sum(r["minutes"] >= SWEEP_MIN_MINUTES for r in measured),
@@ -1896,15 +1903,15 @@ def write_sweep(repo_root: Path, project_dir: Path, records: list[dict], *, now=
     folder = repo_root / SWEEP_DIR_REL
     folder.mkdir(parents=True, exist_ok=True)
     stem = now.astimezone().strftime("%Y-%m-%dT%H%M%S")
-    n = 1
-    while True:
+    for n in range(1, 10):
         target = folder / (f"{stem}.json" if n == 1 else f"{stem}-{n}.json")
         try:
             with target.open("x", encoding="utf-8") as fh:
                 fh.write(json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
             return target
         except FileExistsError:
-            n += 1
+            continue
+    raise SweepError(f"{target} and every name before it are taken; run the sweep again")
 
 
 def read_sweep(path: Path) -> dict:
@@ -1921,7 +1928,7 @@ def read_sweep(path: Path) -> dict:
     except (KeyError, TypeError, ValueError):
         made = None
     if made is None or made.tzinfo is None or not isinstance(d.get("rows"), list):
-        raise SweepError(f"{path} has no made_at time with an offset or no rows")
+        raise SweepError(f"{path} has no made_at time with an offset or no row list")
     return d
 
 
@@ -1950,7 +1957,7 @@ def sweep_main(argv: list[str]) -> int:
     print(json.dumps({"status": "ok", "file": str(path),
                       "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                       "rows": len(d["rows"]), "threshold": d["threshold"], "scope": d["scope"],
-                      "unread": len(d["unread"])}))
+                      "unread": len(d["unread"]), "unread_of": d["unread_of"], "how": d["how"]}))
     return 0
 
 
