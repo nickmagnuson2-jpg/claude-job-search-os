@@ -236,7 +236,8 @@ def test_run_invocation_uses_no_shell_and_stops_at_the_first_failure(tmp_path):
     tools.mkdir()
     (tools / "todo_write.py").write_text(
         "import sys, pathlib\n"
-        "pathlib.Path(sys.argv[1]).write_text(sys.argv[2])\n")
+        "pathlib.Path(sys.argv[1]).write_text(sys.argv[2])\n"
+        "print('{\"status\": \"ok\", \"action\": \"added\"}')\n")
     (tools / "act_apply.py").write_text("import sys; sys.exit(3)\n")
     cmd = ('python3 tools/todo_write.py first "x; touch pwned" && python3 tools/act_apply.py '
            '&& python3 tools/todo_write.py third y')
