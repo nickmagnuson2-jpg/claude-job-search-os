@@ -285,7 +285,11 @@ LABEL_ALIASES = {"gpt5": "openai"}
 #   2026-12-16: Grok is at its weekly limit again while Codex is in. The owner ruled
 #               RULING Q256 a (codex-verify.md, 2026-12-16): Fable stands in for one review
 #               slot until 2026-12-18, Codex still required. The sole window stays closed.
-FABLE_STANDIN_UNTIL = date(2026, 12, 18)
+#   2026-12-23: Grok is at its weekly limit again (resets in 2 days) while Codex is in. The
+#               owner ruled RULING Q377 a (orchestration.md, 2026-12-23): Fable stands in for
+#               one review slot until 2026-12-26, Codex still required. The sole window stays
+#               closed.
+FABLE_STANDIN_UNTIL = date(2026, 12, 26)
 # Sole-reviewer window: while active, the author family's row covers every slot a path
 # needs, with no family from outside. Separate from the one-slot stand-in above, so the
 # one-slot rule ("Fable fills one slot, never all") still holds wherever this is off.
