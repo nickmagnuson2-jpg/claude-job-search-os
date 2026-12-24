@@ -16,6 +16,12 @@ WHAT IT REPORTS for a time window (one run):
     the 11-21 run, the catcher matched 6 of 14 hand-coded failure rows, and many
     candidates are not failures (see output/overnight-112226/S6-C7-report.md). A run's
     failure table is still written by the org; these candidates are its starting list.
+  * push_waits: per branch of each push in the window, the time from the hand-over of the
+    push line to the push (land_branch.push_wait, read from git's reflog, never from the time
+    of the check). start_from says what the start is: "hand_over", or "line_built" for a line
+    from before --hand-over existed, whose start is the dry run and so is too early.
+  * question_hours: per question queued in the window, the hours from asked to resolved.
+    question_scope states how many events were read, so an empty list is not a failed read.
   * run fields (RUN_FIELDS), which the overnight brief template asks every run to write.
 
 DEFINITIONS (stated here because each one is a choice):
@@ -86,7 +92,9 @@ from hook_runtime import claude_project_dir  # noqa: E402
 # The sealed markers come from the guard by import, never typed or re-parsed here: a rename
 # there breaks tests/scripts/test_run_metrics_sealed.py, not this filter silently (KB-S2).
 import check_sealed_read  # noqa: E402
+import land_branch  # noqa: E402  (the push rows and the push time: one definition)
 import meeting_vocab  # noqa: E402
+import swarm_events  # noqa: E402
 import vault_paths  # noqa: E402
 
 
@@ -105,7 +113,7 @@ RUN_FIELDS = (
     "run_id", "window_start", "window_end", "org", "sessions_count", "sessions",
     "org_messages_sent", "nick_prompts_total", "nick_minutes_total",
     "branches", "failure_candidates", "candidates_by_catcher_class", "definitions",
-    "sealed_excluded_total",
+    "sealed_excluded_total", "push_waits", "question_hours", "question_scope",
 )
 SESSION_FIELDS = (
     "name", "session_id", "first", "last", "wall_min", "active_min",
@@ -675,20 +683,6 @@ def _ok(repo: Path, *args) -> bool:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True).returncode == 0
 
 
-def _reflog(repo: Path, ref: str) -> list:
-    """(sha, epoch, subject) per reflog entry, oldest first; [] when the ref has no reflog."""
-    try:
-        out = _git(repo, "reflog", "show", "--date=unix", "--format=%H %gd %gs", ref)
-    except subprocess.CalledProcessError:
-        return []
-    rows = []
-    for line in out.splitlines():
-        # The fixed --format always matches; a line that does not is a git change worth a crash.
-        m = re.match(r"([0-9a-f]{40}) \S*@\{(\d+)\} ?(.*)", line)
-        rows.append((m.group(1), int(m.group(2)), m.group(3)))
-    return list(reversed(rows))
-
-
 MADE_ON_BRANCH_RE = re.compile(r"^(commit|rebase|cherry-pick)\b")
 
 
@@ -712,7 +706,7 @@ def branch_timing(repo: Path, branch: str, main_ref: str = "main",
         rec["error"] = "main ref not found"
         return rec
     main = _git(repo, "rev-parse", f"{main_ref}^{{commit}}")
-    blog = _reflog(repo, f"refs/heads/{branch}")
+    blog = land_branch.reflog(repo, f"refs/heads/{branch}")
     rec["reset_entries"] = sum(1 for _, _, subject in blog if subject.startswith("reset:"))
     if blog:
         # The commits this branch made (commit, rebase, cherry-pick entries) that are still in
@@ -739,7 +733,7 @@ def branch_timing(repo: Path, branch: str, main_ref: str = "main",
 
     land_t = None
     if land_ref:
-        for sha, t, _ in _reflog(repo, land_ref):
+        for sha, t, _ in land_branch.reflog(repo, land_ref):
             if _ok(repo, "merge-base", "--is-ancestor", tip, sha):
                 land_t, rec["land_source"] = t, f"reflog:{land_ref}"
                 break
@@ -779,6 +773,56 @@ def worktree_branches(repo: Path) -> dict:
     return out
 
 
+def push_waits(repo: Path, t0: float, t1: float) -> list:
+    """One entry per branch of each pushed row whose push is inside the window. The wait is
+    computed again from the reflog, so a row whose wait_s was taken at the check is corrected."""
+    shown: dict = {}
+    for r in swarm_events.read(repo, "push_line_shown"):
+        shown.setdefault((r.get("base"), r.get("tip")), r)      # the first counts
+    built = {(r.get("base"), r.get("tip")) for r in swarm_events.read(repo, "push_line_built")}
+    out = []
+    for r in swarm_events.read(repo, "pushed"):
+        key = (r.get("base"), r.get("tip"))
+        shown_at = r.get("shown_at")
+        w = land_branch.push_wait(repo, r["tip"], shown_at)
+        if not t0 <= parse_ts(w.get("pushed_at") or r["at"]) <= t1:
+            continue
+        for b in r["branches"]:
+            out.append({"branch": b["branch"], "shown_at": shown_at,
+                        "pushed_at": w.get("pushed_at"), "wait_s": w.get("wait_s"),
+                        "no_wait_reason": w.get("no_wait_reason"),
+                        "start_from": None if shown_at is None else
+                        "hand_over" if key in built else "line_built",
+                        "owner_asked": shown.get(key, {}).get("owner_asked")})
+    return out
+
+
+def question_hours(repo: Path, t0: float, t1: float, now: float | None = None) -> tuple[list, dict]:
+    """(entries, scope): the questions registered in the queue inside the window, read through
+    decision_write. An open one has resolved_at None and the hours open until now."""
+    import decision_write as dw
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    scope = {"queued_in_window": 0, "queued_total": 0, "problem": None,
+             "not_counted": "questions asked only in a chat box: they are not in the queue"}
+    try:
+        path = dw.paths(dw.resolve_main(repo))["questions"]
+        if not path.is_file():
+            raise dw.Refusal("no_queue", f"{dw.QUESTIONS_REL} not found")
+        events = dw.load_events(path)
+    except (dw.Refusal, OSError) as e:
+        return [], {**scope, "problem": f"the question queue was not read: {e}"}
+    asked = [e for e in events if e.get("type") == "asked"]
+    done = {e["id"]: e["at"] for e in events if e.get("type") == "resolved"}
+    out = []
+    for q in asked:
+        start = parse_ts(q["at"])
+        if t0 <= start <= t1:
+            end = done.get(q["id"])
+            out.append({"id": q["id"], "asked_at": q["at"], "resolved_at": end,
+                        "hours": round(((parse_ts(end) if end else now) - start) / 3600, 2)})
+    return out, {**scope, "queued_in_window": len(out), "queued_total": len(asked)}
+
+
 def build_report(transcripts: Path, repo: Path, start: str, end: str, org_names: set,
                  run_id: str, main_ref: str = "main", idle_cap_min: float = 10,
                  nick_cap_min: float = 10, land_ref: str | None = "refs/remotes/origin/main") -> dict:
@@ -813,6 +857,7 @@ def build_report(transcripts: Path, repo: Path, start: str, end: str, org_names:
             "sent_messages": len(s.sent), "branches": bs, "sealed_excluded": s.sealed_excluded,
         })
     fails = dedupe_failures(fails)
+    questions, question_scope = question_hours(Path(repo), t0, t1)
     by_class = {}
     for f in fails:
         by_class[f["catcher_class"]] = by_class.get(f["catcher_class"], 0) + 1
@@ -826,6 +871,8 @@ def build_report(transcripts: Path, repo: Path, start: str, end: str, org_names:
         "branches": [branch_timing(Path(repo), b, main_ref, land_ref) for b in sorted(branches)],
         "failure_candidates": sorted(fails, key=lambda e: e["ts"]),
         "candidates_by_catcher_class": by_class,
+        "push_waits": push_waits(Path(repo), t0, t1),
+        "question_hours": questions, "question_scope": question_scope,
         "definitions": {"idle_cap_min": idle_cap_min, "nick_cap_min": nick_cap_min,
                         "doc": "see tools/run_metrics.py module docstring, DEFINITIONS"},
     }
