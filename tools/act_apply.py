@@ -115,15 +115,16 @@ def _relay_error(result: dict) -> None:
 
 
 def _not_in_row(pipeline_path: Path, company: str, role: str, values: list) -> list[str]:
-    """The values that no active row of this company and role holds. A dash means the field was
-    not found in the inbox item."""
+    """The values that the Notes and URL cells of no active row of this company and role hold as
+    whole words. A dash means the field was not found in the inbox item."""
     lines = read_file(pipeline_path).splitlines()
     start, end = find_section(lines, r"^##\s+Active")
     key = [sanitize_cell(v).strip().lower() for v in (company, role)]
     rows = [c for c in (parse_cols(l) for l in lines[start:end] if l.startswith("|"))
             if [x.strip().lower() for x in c[:2]] == key]
     return [v for v in values if v and v.strip() not in ("", "-", "\u2014")
-            and not any(sanitize_cell(v).strip() in cell for c in rows for cell in c)]
+            and not any(re.search(rf"(?<![^\s(<\[]){re.escape(sanitize_cell(v))}(?![^\s)>\]])", cell)
+                        for c in rows for cell in c[6:8])]
 
 
 def cmd_pipeline_add(args, pipeline_path: Path, dry_run: bool) -> None:

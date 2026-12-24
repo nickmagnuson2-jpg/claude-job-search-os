@@ -72,7 +72,7 @@ def test_transactional_notifications_are_detected(engaged, subject, sender, body
 
 @pytest.mark.parametrize("subject", [
     "Your event has been scheduled",
-    "Your event has been scheduled: 30 minute call",
+    "Your event has been scheduled.",
     "Your application has been received",
     "Your application was submitted.",
     "Your application to Acme has been received",
@@ -87,6 +87,9 @@ def test_receipt_subjects_are_detected(engaged, subject):
 
 
 @pytest.mark.parametrize("subject", [
+    "Your event has been scheduled for Tuesday",
+    "Your event has been scheduled; please reply with accommodations",
+    "Your event has been scheduled: 30 minute call, can you confirm?",
     "Your interview has been scheduled",
     "Your onsite has been scheduled for Tuesday",
     "A call with the hiring manager has been scheduled",

@@ -92,7 +92,7 @@ TRANSACTIONAL_SENDER_DOMAINS = {
 # Whole-subject receipts only. /act deletes a match without asking, so a subject that says
 # more ("Your interview has been scheduled", "Application received, can you talk?") is kept.
 NOTIFICATION_SUBJECT_RE = re.compile(
-    r"^(?:your event has been scheduled\b"
+    r"^(?:your event has been scheduled[.!]?\s*$"
     r"|(?:your )?application (?:(?:for|to|at|with) .+? )?(?:(?:has been|was) )?"
     r"(?:received|submitted)(?: (?:by|for|to|at|with) [^-\u2013\u2014:|,;?!]+)?[.!]?\s*$"
     r"|(?:invitation|accepted|declined|updated invitation):)",

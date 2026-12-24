@@ -534,8 +534,14 @@ def test_pipeline_add_reports_the_owners_duplicate_and_writes_nothing(tmp_path):
     (["--url", "https://example.com/a", "--notes", "via | referral"], None),
     (["--url", "\u2014", "--notes", "-"], None),
     (["--source-file", "ad.md"], None),
+    (["--url", "https://example.com/"], "https://example.com/"),
+    (["--url", "https://example.com/a?x=1"], "https://example.com/a?x=1"),
+    (["--notes", "Run"], "Run"),
+    (["--notes", "CoS"], "CoS"),
+    (["--notes", "ref"], "ref"),
 ], ids=["new-url", "new-notes", "known-url-new-notes", "known-url", "all-known", "not-found-marks",
-        "file-name-only"])
+        "file-name-only", "start-of-the-known-url", "longer-url", "note-in-next-action",
+        "note-in-role", "note-inside-a-word"])
 @pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["real", "dry-run"])
 def test_pipeline_add_on_a_known_job_is_ok_only_when_its_row_holds_the_text(
         tmp_path, dry, extra, lost):
@@ -551,6 +557,15 @@ def test_pipeline_add_on_a_known_job_is_ok_only_when_its_row_holds_the_text(
         assert code == 1 and result["code"] == "not_stored" and lost in result["message"], result
         assert result["existing_roles"] == ["CoS"]
     else:
+        assert code == 0 and result["action"] == "duplicate_warning", result
+
+
+def test_pipeline_add_finds_a_known_link_written_as_markdown_or_in_the_notes(tmp_path):
+    write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_MD)
+    base = ["--repo-root", str(tmp_path), "pipeline-add", "Northwind", "--role", "CoS"]
+    run_act_apply(*base, "--url", "[ad](https://example.com/a)", "--notes", "see https://example.com/b")
+    for url in ("https://example.com/a", "https://example.com/b"):
+        result, code = run_act_apply(*base, "--url", url)
         assert code == 0 and result["action"] == "duplicate_warning", result
 
 
