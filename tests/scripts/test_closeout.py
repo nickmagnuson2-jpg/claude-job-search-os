@@ -1,0 +1,330 @@
+"""tools/closeout.py: a worktree is removed only after its gitignored records are archived and the
+reasons are on record. Every case runs on a throwaway repo with its own origin and backup."""
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import closeout  # noqa: E402
+
+LEDGER = "tools/.cross-model-ledger.jsonl"
+WHY = ["--why", "superseded", "--evidence", "ruling Q1"]
+LESSON = ["--lesson", "1223:1"]
+NOT_BACKED_UP = "not in the pushed backup"
+
+
+def git(cwd, *args):
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def commit(cwd, name):
+    (cwd / name).write_text(name)
+    git(cwd, "add", name)
+    git(cwd, "commit", "-qm", name)
+    return git(cwd, "rev-parse", "HEAD")
+
+
+class Repo:
+    def __init__(self, tmp):
+        self.tmp, self.main = tmp, tmp / "main"
+        git(tmp, "init", "-q", "--bare", "-b", "main", "origin.git")
+        git(tmp, "init", "-q", "-b", "main", "main")
+        for k, v in (("user.email", "t@example.com"), ("user.name", "t")):
+            git(self.main, "config", k, v)
+        git(self.main, "remote", "add", "origin", str(tmp / "origin.git"))
+        (self.main / ".gitignore").write_text(
+            "/output/\n/tools/\n__pycache__/\n.env*\n.secrets*\n/link\n/nested/\n")
+        git(self.main, "add", ".gitignore")
+        commit(self.main, "base")
+        git(self.main, "push", "-q", "origin", "main")
+        lessons = self.main / "output" / "lessons-1223" / "lessons.jsonl"
+        lessons.parent.mkdir(parents=True)
+        row = {"at": "2026-12-23T10:00:00+00:00", "swarm": "1223", "session": "s6-abc123",
+               "kind": "mistake", "lesson": "a lesson that is long enough"}
+        lessons.write_text("\n".join(map(json.dumps, (
+            row, {**row, "kind": "bogus"}, {**row, "type": "dispose"}))) + "\n")
+        # The private backup: its own git folder over the main checkout.
+        self.backup = tmp / "backup.git"
+        git(tmp, "init", "-q", "--bare", str(self.backup))
+        (self.main / "tools").mkdir()
+        (self.main / "tools" / ".private-backup.conf").write_text(
+            f'PRIVATE_GIT_DIR="{self.backup}"\n')
+        self.wt = self.add("wt")
+
+    def add(self, name, *how):
+        wt = self.tmp / name
+        git(self.main, "worktree", "add", "-q", *(how or ("-b", name)), str(wt))
+        (wt / "tools").mkdir()
+        (wt / LEDGER).write_text(name)
+        return wt
+
+    def push_backup(self):
+        g = ["--git-dir", str(self.backup), "--work-tree", str(self.main),
+             "-c", "user.email=t@example.com", "-c", "user.name=t"]
+        git(self.main, *g, "add", "-f", "output/")
+        git(self.main, *g, "commit", "-qm", "b")
+        git(self.main, *g, "update-ref", "refs/remotes/origin/master", "HEAD")
+
+    def window(self, *ends):
+        with open(self.main / "output" / "swarm-events.jsonl", "a") as f:
+            for stem, end in ends:
+                f.write(json.dumps({"kind": "launch", "source": "launch", "stem": stem,
+                                    "ends_at": end}) + "\n")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return Repo(tmp_path.resolve())
+
+
+def run(repo, capsys, *argv):
+    code = closeout.main([str(a) for a in argv], root=repo.main)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def refused(repo, capsys, wt, *args):
+    """The reasons of a refused removal; the worktree must still be there."""
+    code, out = run(repo, capsys, "remove", wt, *args)
+    assert code == 1 and out["removed"] is False and wt.is_dir()
+    return out["refused"]
+
+
+def records(repo):
+    return sorted((repo.main / "output" / "worktree-archive").glob("*/record.json"))
+
+
+def only(reasons, text):
+    assert len(reasons) == 1 and text in reasons[0], reasons
+
+
+# --- the way through -------------------------------------------------------------------
+
+def test_archives_first_and_removes_only_after_the_backup_is_pushed(repo, capsys):
+    (repo.wt / "output" / "analysis").mkdir(parents=True)
+    (repo.wt / "output" / "analysis" / "r.md").write_text("report")
+    (repo.wt / "__pycache__").mkdir()
+    (repo.wt / "__pycache__" / "x.pyc").write_text("cache")
+
+    only(refused(repo, capsys, repo.wt, *LESSON), NOT_BACKED_UP)
+    [rec] = records(repo)
+    d = json.loads(rec.read_text())
+    assert d["path"] == str(repo.wt) and d["branch"] == "wt" and d["landed"] is True
+    assert d["tip"] == git(repo.wt, "rev-parse", "HEAD") and d["lesson"] == "1223:1"
+    assert set(d["files"]) == {LEDGER, "output/analysis/r.md"}
+    assert (rec.parent / "files" / LEDGER).read_text() == "wt"
+
+    # Committed to the backup but never pushed: still refused.
+    repo.push_backup()
+    git(repo.main, "--git-dir", str(repo.backup), "update-ref", "-d", "refs/remotes/origin/master")
+    only(refused(repo, capsys, repo.wt, *LESSON), NOT_BACKED_UP)
+
+    git(repo.main, "--git-dir", str(repo.backup), "update-ref",
+        "refs/remotes/origin/master", "HEAD")
+    # A record that changed after the backup is not the one that was backed up.
+    (repo.wt / LEDGER).write_text("one more row")
+    only(refused(repo, capsys, repo.wt, *LESSON), NOT_BACKED_UP)
+    assert (rec.parent / "files" / LEDGER).read_text() == "one more row"
+
+    repo.push_backup()
+    code, out = run(repo, capsys, "remove", repo.wt, *LESSON)
+    assert code == 0 and out["removed"] is True and out["refused"] == []
+    assert not repo.wt.exists() and rec.is_file()
+    assert git(repo.main, "rev-parse", "wt") == d["tip"]          # the branch stays
+
+
+def test_an_unlanded_branch_on_its_own_origin_branch_is_removed_with_its_reason(repo, capsys):
+    commit(repo.wt, "work")
+    git(repo.wt, "push", "-q", "origin", "wt")
+    args = (*LESSON, *WHY)
+    only(refused(repo, capsys, repo.wt, *args), NOT_BACKED_UP)
+    d = json.loads(records(repo)[0].read_text())
+    assert (d["landed"], d["landing_sha"], d["why"], d["evidence"]) == (
+        False, None, "superseded", "ruling Q1")
+    repo.push_backup()
+    assert run(repo, capsys, "remove", repo.wt, *args)[0] == 0
+
+
+@pytest.mark.parametrize("how", ["merge", "fast-forward"])
+def test_the_record_names_the_commit_that_landed_it(repo, capsys, how):
+    tip = commit(repo.wt, "work")
+    if how == "merge":
+        commit(repo.main, "other")
+        git(repo.main, "merge", "-q", "--no-ff", "-m", "m", "wt")
+    else:
+        git(repo.main, "merge", "-q", "--ff-only", "wt")
+    landing = git(repo.main, "rev-parse", "HEAD")
+    commit(repo.main, "later")
+    git(repo.main, "push", "-q", "origin", "main")
+    only(refused(repo, capsys, repo.wt, *LESSON), NOT_BACKED_UP)
+    d = json.loads(records(repo)[0].read_text())
+    assert d["landing_sha"] == landing and (landing == tip) == (how == "fast-forward")
+
+
+# --- the refusals ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("args,text", [
+    ([], "why it did not land"),
+    (["--why", "superseded"], "evidence"),
+    (["--why", "superseded", "--evidence", "  "], "evidence"),
+    (["--evidence", "ruling Q1"], "why it did not land"),
+])
+def test_refuses_without_why_not_landed(repo, capsys, args, text):
+    commit(repo.wt, "work")
+    git(repo.wt, "push", "-q", "origin", "wt")
+    only(refused(repo, capsys, repo.wt, *LESSON, *args), text)
+    assert records(repo) == []
+
+
+def test_a_reason_outside_the_list_is_a_usage_error(repo):
+    with pytest.raises(SystemExit) as e:
+        closeout.main(["remove", str(repo.wt), "--why", "forgot"], root=repo.main)
+    assert e.value.code == 2
+
+
+@pytest.mark.parametrize("lesson", [
+    None, "", "1223", "1223:x", "1223:0", "1223:9", "1299:1",
+    "1223:2",       # a row that breaks the schema
+    "1223:3",       # a disposition, not a lesson
+])
+def test_refuses_without_lesson(repo, capsys, lesson):
+    only(refused(repo, capsys, repo.wt, *([] if lesson is None else ["--lesson", lesson])),
+         "lesson")
+    assert records(repo) == []
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_refuses_removal_when_tip_not_on_main_or_origin(repo, capsys, detached):
+    wt = repo.add("d", "--detach") if detached else repo.wt
+    commit(wt, "work")
+    only(refused(repo, capsys, wt, *LESSON, *WHY), "not on GitHub")
+
+
+def test_refuses_worktree_removal_when_tip_not_on_origin(repo, capsys):
+    """The branch was pushed, then got one more commit."""
+    commit(repo.wt, "work")
+    git(repo.wt, "push", "-q", "origin", "wt")
+    commit(repo.wt, "more")
+    only(refused(repo, capsys, repo.wt, *LESSON, *WHY), "not on GitHub")
+
+
+@pytest.mark.parametrize("name", ["new.txt", "base"])
+def test_refuses_uncommitted_files(repo, capsys, name):
+    (repo.wt / name).write_text("changed")
+    only(refused(repo, capsys, repo.wt, *LESSON), "uncommitted")
+
+
+def at(**delta):
+    return (datetime.now(timezone.utc) + timedelta(**delta)).isoformat()
+
+
+@pytest.mark.parametrize("ends,is_open", [
+    ([("122326", at(hours=1))], True),
+    ([("122326", at(hours=-1))], False),
+    ([("122326", at(hours=1)), ("122326", at(hours=-1))], False),     # the newest end holds
+    ([("122326", at(hours=-1)), ("122326", at(hours=1))], True),
+    ([("122326", at(hours=1)), ("122426", at(hours=-1))], True),      # any open swarm
+    ([("122326", at(hours=1)), ("122326", None)], True),              # no end changes nothing
+    ([("122326", "soon")], True),                                     # unreadable: not closed
+])
+def test_refuses_while_a_swarm_window_is_open(repo, capsys, ends, is_open):
+    repo.window(*ends)
+    only(refused(repo, capsys, repo.wt, *LESSON), "window" if is_open else NOT_BACKED_UP)
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", "output/.ENV", ".secrets", ".secrets.d/key"])
+def test_refuses_a_secrets_file_and_never_reads_it(repo, capsys, name):
+    p = repo.wt / name
+    p.parent.mkdir(exist_ok=True)
+    p.write_text("never-shown")
+    p.chmod(0)              # reading it would raise PermissionError
+    try:
+        code = closeout.main(["remove", str(repo.wt), *LESSON], root=repo.main)
+        text = capsys.readouterr().out
+        assert code == 1 and "never-shown" not in text
+        only(json.loads(text)["refused"], name)
+        assert not (repo.main / "output" / "worktree-archive").exists()
+    finally:
+        p.chmod(0o600)
+
+
+@pytest.mark.parametrize("target", ["folder", "file", "gone"])
+def test_a_symlink_is_archived_as_a_link_and_not_followed(repo, capsys, target):
+    private = repo.tmp / "private"
+    private.mkdir()
+    (private / "file").write_text("private words")
+    to = private if target == "folder" else private / target
+    (repo.wt / "link").symlink_to(to)
+    only(refused(repo, capsys, repo.wt, *LESSON), NOT_BACKED_UP)
+    [rec] = records(repo)
+    copy = rec.parent / "files" / "link"
+    assert copy.is_symlink() and os.readlink(copy) == str(to)
+    assert json.loads(rec.read_text())["files"]["link"] == f"link to {to}"
+
+
+def test_refuses_a_nested_git_repo_among_the_ignored_files(repo, capsys):
+    """One under output/ stopped the private backup from 2026-12-09 to 2026-12-20."""
+    git(repo.wt, "init", "-q", "nested")
+    commit_in = repo.wt / "nested"
+    (commit_in / "f").write_text("x")
+    only(refused(repo, capsys, repo.wt, *LESSON), "nested")
+    assert records(repo) == []
+
+
+def test_refuses_when_a_folder_cannot_be_listed(repo, capsys):
+    d = repo.wt / "output" / "shut"
+    d.mkdir(parents=True)
+    (d / "f").write_text("x")
+    d.chmod(0)
+    try:
+        only(refused(repo, capsys, repo.wt, *LESSON), "could not list")
+    finally:
+        d.chmod(0o700)
+
+
+def test_a_failed_git_removal_is_reported(repo, capsys):
+    git(repo.main, "worktree", "lock", str(repo.wt))
+    refused(repo, capsys, repo.wt, *LESSON)
+    repo.push_backup()
+    only(refused(repo, capsys, repo.wt, *LESSON), "git worktree remove")
+
+
+@pytest.mark.parametrize("which", ["main", "tmp"])
+def test_refuses_a_path_that_is_not_a_linked_worktree(repo, capsys, which):
+    only(refused(repo, capsys, getattr(repo, which), *LESSON), "not a linked worktree")
+
+
+# --- the dry run -----------------------------------------------------------------------
+
+def test_the_dry_run_gives_one_verdict_per_linked_worktree_and_writes_nothing(repo, capsys):
+    unlanded = repo.add("unlanded")
+    commit(unlanded, "work")
+    gone = repo.add("gone")
+    subprocess.run(["rm", "-r", str(gone)], check=True)
+    before = sorted(str(p) for p in repo.main.rglob("*") if ".git" not in p.parts)
+    code, out = run(repo, capsys)
+    assert code == 0
+    got = {Path(v["path"]).name: v for v in out["worktrees"]}
+    assert set(got) == {"wt", "unlanded", "gone"}
+    assert got["wt"]["refused"] == [] and got["wt"]["landed"] is True
+    only(got["unlanded"]["refused"], "not on GitHub")
+    assert got["unlanded"]["landed"] is False
+    only(got["gone"]["refused"], "folder is missing")
+    assert out["count"] == 3 and out["passed"] == 1
+    assert sorted(str(p) for p in repo.main.rglob("*") if ".git" not in p.parts) == before
+    assert repo.wt.is_dir() and unlanded.is_dir()
+
+
+def test_worktrees_with_one_folder_name_and_tip_get_their_own_archive(repo, capsys):
+    (repo.tmp / "a").mkdir()
+    other = repo.add("a/wt", "--detach")
+    for wt in (repo.wt, other):
+        refused(repo, capsys, wt, *LESSON)
+    assert {json.loads(r.read_text())["path"] for r in records(repo)} == {str(repo.wt), str(other)}
