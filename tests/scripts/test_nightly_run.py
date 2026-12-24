@@ -953,9 +953,9 @@ def test_evening_pass_prints_launch_command(capsys, root, run, evening_env):
 
 
 @pytest.mark.parametrize("day,models", [
-    (date(2026, 12, 17), ["codex", "fable"]),
-    (date(2026, 12, 18), ["codex", "fable"]),
-    (date(2026, 12, 19), ["codex", "grok"]),
+    (date(2026, 12, 25), ["codex", "fable"]),
+    (date(2026, 12, 26), ["codex", "fable"]),
+    (date(2026, 12, 27), ["codex", "grok"]),
 ])
 def test_review_models_follow_the_standin(day, models):
     assert nr.review_models(day) == models

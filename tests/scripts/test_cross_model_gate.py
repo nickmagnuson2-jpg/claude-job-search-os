@@ -1550,13 +1550,13 @@ def test_the_fable_sole_window_ends_2026_12_05():
     assert g.fable_sole_active(date(2026, 12, 6)) is False
 
 
-def test_the_fable_standin_window_ends_2026_12_18():
-    """Nick 2026-12-16 (codex-verify.md RULING Q256 a): Fable fills the Grok slot to 12-18."""
+def test_the_fable_standin_window_ends_2026_12_26():
+    """Nick 2026-12-23 (orchestration.md RULING Q377 a): Fable fills the Grok slot to 12-26."""
     from datetime import date
-    for day in [date(2026, 11, 28)] + [date(2026, 12, d) for d in range(1, 19)]:
+    for day in [date(2026, 11, 28)] + [date(2026, 12, d) for d in range(1, 27)]:
         assert g.fable_standin_active(day) is True
-    assert g.fable_standin_active(date(2026, 12, 19)) is False
-    assert g.FABLE_STANDIN_UNTIL == date(2026, 12, 18)
+    assert g.fable_standin_active(date(2026, 12, 27)) is False
+    assert g.FABLE_STANDIN_UNTIL == date(2026, 12, 26)
 
 
 def test_during_the_sole_window_fable_alone_clears_and_is_recorded(tmp_path, monkeypatch):
