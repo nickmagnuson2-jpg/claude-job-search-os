@@ -75,6 +75,11 @@ def test_empty_folder_is_not_a_failure(project):
     r = run(project)
     assert r.returncode == 0
     assert "No PDF files found" in r.stdout
+    # sys.exit(None) ends with 0 as well, so the return value is read in process.
+    (project / "check.py").write_text(
+        "import sys; sys.path.insert(0, 'tools'); import convert_pdfs; "
+        "sys.exit(0 if convert_pdfs.main() == 0 else 9)", encoding="utf-8")
+    assert run(project, script="check.py").returncode == 0
 
 
 def test_a_pdf_that_does_not_convert_is_a_failure(project):
