@@ -46,6 +46,14 @@ Subcommands:
       RETRO_REQUIRED_FROM has no passing retro, or when launch_swarm.lesson_problems reports
       undisposed lessons. With --record and no problems, writes a gate event through
       swarm_events (record_launch), which `due` reads, so a swarm that writes no folder is still due.
+  log-check --swarm ID [--since ISO] [--until ISO] [--transcript ORG.jsonl ...] [--root ROOT]
+      The organizer's log (the ORG entries of ORG_LOG) against the records, with no model call: each
+      gap over LOG_GAP_MIN minutes, and each launch, grant, question, push line and park that no
+      entry within LOG_GAP_MIN minutes names; with --transcript also Agent calls and handovers.
+      Default window: the first section launch to now, or to the swarm's end once it has passed.
+      Prints nothing and exits 0 when clean. Not checked: LOG_NOT_CHECKED. `check` refuses a retro,
+      for swarms dated learning_ledger.SWEEP_REQUIRED_FROM or later, while a gap has no row in its
+      '## Log gaps' table. An action with no entry is reported only: it rests on a name match.
   due [--root ROOT]
       Every LAUNCHED swarm since RETRO_REQUIRED_FROM whose retro fails `check`. Exit 1 if any.
 
@@ -146,6 +154,12 @@ _NEXT_REF_RE = re.compile(r"(data/workstreams/[\w.\-]+\.md) next: (\S.{14,})")
 _LESSON_REF_RE = re.compile(r"lessons-(\d{4}[a-z]?)/lessons\.jsonl:(\d+)")
 _RULING_REF_RE = re.compile(r"RULING (Q\d+)(?: \S+)?")
 HOLDS = ("Yes", "No", "Partly", "Not tested")
+ORG_LOG = Path("data") / "workstreams" / "orchestration.md"
+LOG_GAP_MIN = 30        # rule 12 of the brief: never more than 30 minutes between entries
+LOG_GAPS = "Log gaps"   # the retro's table: Start | Why
+LOG_NOT_CHECKED = ("guard install", "section stop", "end-of-window action")   # nothing records these
+AMENDMENTS = "amendments.jsonl"   # beside the brief; brief_write.py amend is its one writer
+AMEND_REF_RE = re.compile(r"RULING Q\d+|data/workstreams/[\w.\-]+\.md \d{4}-\d\d-\d\d \d\d:\d\d")
 _HOLDS_RE = re.compile(r"^(?:Yes|No|Partly|Not tested)(?:$|[ ,.;:(])")
 KILL_CODES = {"130", "137", "143", "144"}
 HEAVY = (("mutation", re.compile(r"mutation_check\.py|mutation_sweep\.py")),
@@ -647,6 +661,13 @@ def _pst(ts: str) -> str:
     return record_time(ts).astimezone(ZoneInfo("America/Los_Angeles")).strftime("%m-%d %H:%M")
 
 
+def suite_line(suite: dict) -> str:
+    """Passed runs apart from the rest: the suite ledger holds failed and stopped runs too."""
+    passed = suite["by_verdict"].get("pass", 0)
+    return (f"- Suite runs in window: {passed} passed, {suite['rows'] - passed} not passed "
+            f"{suite['by_verdict']}")
+
+
 def render_timeline(c: dict, events: list) -> str:
     led = c["ledgers"]
     lines = [f"# Swarm {c['swarm']} evidence timeline", "",
@@ -662,7 +683,7 @@ def render_timeline(c: dict, events: list) -> str:
              f"- Cross-model ledger rows in window: {led['cross_model']['rows']} (by family "
              f"{led['cross_model']['by_family']}; findings {led['cross_model']['findings']}; undisposed now "
              f"{led['cross_model']['undisposed']})",
-             f"- Suite ledger rows in window: {led['suite']['rows']} {led['suite']['by_verdict']}",
+             suite_line(led["suite"]),
              "", "## Per source", "",
              "| Source | First (PT) | Last (PT) | Span min | Calls | Errors | Test failed | Hook blocks | Killed | Long calls (>=10 min) |",
              "|---|---|---|---|---|---|---|---|---|---|"]
@@ -1081,6 +1102,33 @@ def _approved(clause: str) -> list:
     return [f"P{n}" for n in dict.fromkeys(ids)]
 
 
+def amendments(brief: Path) -> dict:
+    """{(section id, field name): (text now in force, reference)} from the brief's AMENDMENTS file.
+    ValueError on a row that does not continue the text before it or cites no ruling or entry."""
+    import launch_swarm
+    p = brief.parent / AMENDMENTS
+    if not p.is_file():
+        return {}
+    now = {(s.id, name): launch_swarm._field(s.body, name)
+           for s in launch_swarm.parse_brief(brief.read_text()).sections for _, name in PLAN_SECTION_FIELDS}
+    out = {}
+    for n, line in enumerate(p.read_text().splitlines(), 1):
+        try:
+            d = json.loads(line)
+            key, old, new, ref = (d["section"], d["field"]), d["old"], d["new"], d["ref"]
+        except (ValueError, KeyError, TypeError):
+            raise ValueError(f"{AMENDMENTS}:{n} is not a row of brief_write.py amend") from None
+        if now.get(key) != old or not AMEND_REF_RE.fullmatch(ref):
+            raise ValueError(f"{AMENDMENTS}:{n} does not hold: its old text is not the text it "
+                             f"replaces, or its reference names no ruling or log entry")
+        now[key], out[key] = new, (new, ref)
+    return out
+
+
+def amended_text(new: str, ref: str) -> str:
+    return f"{new} [amended, {ref}]"
+
+
 def plan_stubs(brief: Path) -> list:
     """One empty row per claim of the brief, in the brief's order. ValueError when the brief has a
     part that cannot be read as claims."""
@@ -1099,12 +1147,15 @@ def plan_stubs(brief: Path) -> list:
         rows.append({**dict.fromkeys(PLAN_FIELDS, ""), "id": rid, "source": source, "claim": claim,
                      "follow_up": []})
 
+    changed = amendments(brief)
     for s in b.sections:
         at = line_of(f"### {s.id}:")
         for slug, name in PLAN_SECTION_FIELDS:
             claim = launch_swarm._field(s.body, name)
             if not claim:
                 raise ValueError(f"section {s.id} has no {name} line")
+            if (s.id, name) in changed:
+                claim = amended_text(*changed[s.id, name])
             add(f"{s.id}.{slug}", claim, f"{brief.name}:{line_of(f'- **{name}:**', at)}")
         for qid in launch_swarm.launch_fields(s)[1]:    # the ids the launch event is stamped with
             add(f"{s.id}.{qid}", f"{s.id} builds RULING {qid}",
@@ -1321,6 +1372,121 @@ def sweep_problems(text: str, key: tuple, root: Path) -> list:
     return []
 
 
+def org_entries(root: Path) -> list:
+    """(time, title and body) of each ORG entry of the log, oldest first."""
+    import swarm_watch
+    from workstream_write import STAMP_FMT
+    p, head, out, mine = Path(root) / ORG_LOG, swarm_watch.heading_regex(["ORG"]), [], False
+    for line in p.read_text(encoding="utf-8").splitlines() if p.is_file() else ():
+        if line.startswith("## "):
+            m = head.match(line)
+            mine = m is not None
+            if mine:
+                out.append([datetime.strptime(m.group(1), STAMP_FMT).astimezone(), m.group(2)])
+        elif mine:
+            out[-1][1] += "\n" + line
+    return sorted(out)
+
+
+def _org_actions(key: tuple, root: Path, transcripts: list) -> list:
+    """(time, action, what, words of which an entry needs one) of each recorded organizer action."""
+    import heavy_grant
+    import launch_swarm
+    import swarm_events
+    from decision_write import QUESTIONS_REL
+    from swarm_watch import PARKED
+    stem, brief = stem_of(key), _swarm_brief(key, root)
+    named = launch_swarm.parse_brief(brief.read_text()).org if brief else None
+
+    def is_org(who) -> bool:
+        return bool(who) and (who == named or re.search(rf"\borg-{stem}\b", str(who)) is not None)
+
+    launches = [r for r in swarm_events.read(root, "launch") if parse_stem(r.get("stem")) == key]
+    out = [(swarm_events.launch_time(r), "launch", r["section"], [r["section"]]) for r in launches]
+    for r in heavy_grant.read_grants(root):
+        if r.get("granted_at") and is_org(r.get("by")):
+            name = Path(r["worktree"]).name
+            out.append((r["granted_at"], f"{r['kind']} grant", name, [name] + [
+                x["section"] for x in launches if name in swarm_events.declared_branches(x.get("branch"))]))
+    for r in swarm_events.read(root, "push_line_shown"):
+        names = [b["branch"] for b in r["branches"]]
+        out.append((r["at"], "push line", ", ".join(names), names + [r["tip"][:8]]))
+    q = Path(root) / QUESTIONS_REL
+    for _, _, r in _iter_jsonl(q) if q.is_file() else ():
+        if r.get("type") in ("asked", "resolved") and is_org(r.get("by") or r.get("window")):
+            out.append((r["at"], f"question {r['type']}", r["id"], [r["id"]]))
+    parked = brief.parent / PARKED if brief else Path(root) / "output" / f"swarm-{stem}" / PARKED
+    for _, _, r in _iter_jsonl(parked) if parked.is_file() else ():
+        out.append((r["at"], "park", r["section"], [r["section"]]))
+    for t in transcripts:
+        for _, _, d in _iter_jsonl(Path(t)):
+            content = (d.get("message") or {}).get("content")
+            for b in content if d.get("type") == "assistant" and isinstance(content, list) else ():
+                if b.get("type") != "tool_use":
+                    continue
+                what = b.get("input") or {}
+                if b.get("name") == "Agent":
+                    out.append((d.get("timestamp"), "child agent", str(what.get("description")),
+                                ["agent", "agents"]))
+                elif re.search(r"python3 tools/open_successor\.py\b", str(what.get("command"))):
+                    out.append((d.get("timestamp"), "handover", "open_successor.py",
+                                ["hands over", "handover", "takes over"]))
+    return [(record_time(at), *rest) for at, *rest in out]
+
+
+def org_log(key: tuple, root: Path, since: datetime, until: datetime, transcripts: list = ()) -> dict:
+    """{gaps, unlogged} of the organizer's log between `since` and `until`; see log-check above."""
+    near = timedelta(minutes=LOG_GAP_MIN)
+    since = since.replace(second=0, microsecond=0)      # headings are stamped to the minute
+    entries = org_entries(root)
+    stamps = [since, *(t for t, _ in entries if since <= t <= until), until]
+    show = lambda t: t.astimezone().strftime("%Y-%m-%d %H:%M")  # noqa: E731
+    gaps = [{"start": show(a), "end": show(b), "minutes": int((b - a).total_seconds() // 60)}
+            for a, b in zip(stamps, stamps[1:]) if b - a > near]
+    unlogged = []
+    for at, action, what, words in _org_actions(key, root, transcripts):
+        if at is None or not since <= at <= until:
+            continue
+        rx = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, words)) + r")(?![\w-])", re.I)
+        at = at.replace(second=0, microsecond=0)
+        if not any(abs(t - at) <= near and rx.search(text) for t, text in entries):
+            unlogged.append({"at": show(at), "action": action, "what": what})
+    return {"gaps": gaps, "unlogged": sorted(unlogged, key=lambda u: u["at"])}
+
+
+def log_check(swarm: str, root: Path, since: str | None, until: str | None, transcripts: list) -> dict:
+    """org_log over the asked window; ValueError when there is no swarm or no launch to start from."""
+    import swarm_events
+    import swarm_watch
+    key = _swarm_key(swarm, swarm_folders(root))
+    first = to_utc(since) if since else first_launch(root, key) if key else None
+    if first is None:
+        raise ValueError(f"swarm {swarm} has no folder or no section launch; there is no log to check")
+    last = to_utc(until) if until else _now()
+    if not until:
+        end = swarm_watch.swarm_end([r for r in swarm_events.read(root, "launch")
+                                     if parse_stem(r.get("stem")) == key])[1]
+        last = min(last, end) if end else last
+    return org_log(key, root, first, last, transcripts)
+
+
+def log_gap_problems(text: str, key: tuple, root: Path) -> list:
+    """Each gap of the organizer's log, first launch to the end of the retro's Window, that the
+    retro's LOG_GAPS table does not explain. No section launch, or no readable Window (check_text
+    refuses that itself): nothing to check here."""
+    import learning_ledger as ll
+    first = first_launch(root, key)
+    w = re.match(r"(\S+)\s+to\s+(\S+)", _field(text, "Window") or "")
+    until = record_time(w.group(2)) if w else None
+    if key[0] < ll.SWEEP_REQUIRED_FROM or first is None or until is None:
+        return []
+    why = {r[0]: r[1] for r in _table_rows(_section(text, LOG_GAPS)) if len(r) == 2}
+    return [f"the organizer's log has a gap of {g['minutes']} minutes from {g['start']}; add the row "
+            f"'| {g['start']} | why, in 20 or more characters |' under '## {LOG_GAPS}'"
+            for g in org_log(key, root, first, until)["gaps"]
+            if not re.fullmatch(r"[^<>]{20,}", why.get(g["start"], ""))]
+
+
 def plan_review_problems(text: str, sid: str, key: tuple, root: Path) -> list:
     return [f"plan review: {x}" for x in plan_review(text, sid, key, root)[0]]
 
@@ -1342,6 +1508,7 @@ def check_text(text: str, sid: str, root: Path, memory_dir: Path, key: tuple | N
         problems += claims_problems(cl)
         problems += unnamed_claim_problems(cl, text)
     problems += sweep_problems(text, key, root)
+    problems += log_gap_problems(text, key, root)
     problems += plan_review_problems(text, sid, key, root)
     last = last_launch(root, key)
     if last is not None:
@@ -1551,6 +1718,12 @@ def main(argv=None) -> int:
     pc = sub.add_parser("plan-claims")
     pc.add_argument("--swarm", required=True)
     pc.add_argument("--root", type=Path, default=None)
+    lc = sub.add_parser("log-check")
+    lc.add_argument("--swarm", required=True)
+    lc.add_argument("--since", default=None)
+    lc.add_argument("--until", default=None)
+    lc.add_argument("--transcript", action="append", default=[])
+    lc.add_argument("--root", type=Path, default=None)
     k = sub.add_parser("check")
     k.add_argument("--swarm", required=True)
     k.add_argument("--root", type=Path, default=None)
@@ -1586,6 +1759,13 @@ def main(argv=None) -> int:
         if a.cmd == "plan-claims":
             print(json.dumps({"status": "ok", **plan_claims(a.swarm, (a.root or main_root).resolve())}))
             return 0
+        if a.cmd == "log-check":
+            res = log_check(a.swarm, (a.root or main_root).resolve(), a.since, a.until, a.transcript)
+            if not res["gaps"] and not res["unlogged"]:
+                return 0
+            print(json.dumps({"status": "problems", "swarm": a.swarm, **res,
+                              "not_checked": list(LOG_NOT_CHECKED)}))
+            return 1
     except ValueError as exc:
         print(json.dumps({"status": "error", "message": str(exc)}))
         return 2
