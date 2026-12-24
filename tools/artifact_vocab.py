@@ -152,8 +152,7 @@ def find_in_text(text: str) -> list[str]:
 # NEAREST-MARKER-WINS. Within a 70-char window of the artifact mention, find the closest
 # transmission marker and the closest non-transmission marker; the artifact counts as
 # transmitted only if a positive marker exists and is strictly closer than any negative.
-# A positive verb with a negation on it ("not sent", "no resume attached") is a negative
-# marker, and an artifact with a negation on it ("no CV", "not the CV") is never a send.
+# A negation is read first: see _denials below. An artifact it reaches is never a send.
 # Proximity (not mere presence) is what separates "request for a current resume,
 # attached 010226-placeholder.pdf" (sent) from "a CV could follow" (not sent).
 #
@@ -174,35 +173,18 @@ _NEGATIVE_MARKERS = re.compile(
     r"|send-"
 )
 
-# Words are joined by spaces or hyphens only, so a comma, a period or a bracket ends the
-# reach of a negation: "no changes, CV attached" and "CV sent, no reply" stay sends.
-_SEP = r"[\s\-]+"
-_NEGATOR = (r"\b(?:not|never|no|none|nothing|without|cannot|neither|nor"
-            r"|(?:did|do|does|has|have|had|was|were|is|are|wo|ca|could|would|should)n['\u2019]?t)")
-_DETERMINER = r"(?:a|an|any|the|my|his|her|their|our|your|this|that)"
-# Words that may stand between a negation and its verb ("has not yet been sent").
-_FILLER = (r"(?:yet|been|be|being|was|were|is|are|has|have|having|had|get|got|ever|even"
-           r"|actually|currently|previously|already|longer|one|it|them|" + _DETERMINER + ")")
-# Up to three describing words before the artifact ("no tailored resume"). A word listed
-# here starts another statement ("no reply since the CV was sent") or lifts the negation
-# ("not only the CV"), so the negation does not reach past it.
-_DESCRIBER = (r"(?!(?:so|and|but|or|nor|then|since|because|as|after|before|when|while|until"
-              r"|if|to|on|for|from|of|about|with|i|we|he|she|they|only|just|merely"
-              r"|reply|replied|response|answer|sent|sending|shared|included"
-              r"|attach\w*|enclos\w*)\b)[\w'\u2019]+")
-# Each pattern once: "resume" and its accented form fold to the same one, and a repeated
-# alternative makes a long list of artifacts take exponential time.
-_ARTIFACT = (r"(?:" + "|".join(dict.fromkeys(p.pattern for p, _ in _ALIAS_PATTERNS))
-             + r"|\b(?:attachments?|files?|documents?)\b)")
-_NAMED = rf"(?:{_DESCRIBER}{_SEP}){{0,3}}?{_ARTIFACT}"
-_NAMED_LIST = rf"{_NAMED}(?:{_SEP}(?:or|nor){_SEP}{_NAMED})*"
-_NEGATED_ARTIFACT = re.compile(rf"{_NEGATOR}{_SEP}{_NAMED_LIST}")
-_NEGATED_VERB = re.compile(
-    rf"{_NEGATOR}{_SEP}(?:{_FILLER}{_SEP}){{0,4}}"
-    rf"(?:{_NAMED_LIST}{_SEP}(?:{_FILLER}{_SEP}){{0,4}})?"
-    rf"(?:{_POSITIVE_MARKERS.pattern})(?:{_SEP}(?:or|nor){_SEP}(?:{_POSITIVE_MARKERS.pattern}))*"
-)
-_CLAUSE_BREAK = re.compile(r"[,;()\n\u2013\u2014]|[.:](?=\s|$)|\bbut\b")
+# A negation reaches to the end of its clause, whatever words stand in between. A list of the
+# words that may stand there would read each unlisted one ("not properly attached") as a send.
+_NEGATOR = re.compile(
+    r"\b(?:not|never|no|none|nothing|without|cannot|neither|nor"
+    r"|unlikely|unable|forgot|forgotten|failed"
+    r"|(?:did|do|does|has|have|had|was|were|is|are|wo|ca|could|would|should)n['\u2019]?t)\b")
+_CLAUSE_BREAK = re.compile(r"[,;()\n\u2013\u2014]|[.:?!](?=\s|$)|\bbut\b")
+# These start another statement inside the clause ("no reply since the CV was sent", "never
+# heard back and sent the CV") or lift the negation ("not only the CV").
+_RESTART = re.compile(
+    r"\b(?:so|then|since|because|after|only|just|merely)\b"
+    r"|\band(?=\s+(?:(?:i|we|also)\s+)*(?:sent|shared|attached|included|enclosed)\b)")
 
 _WINDOW = 70
 
@@ -225,6 +207,37 @@ def _same_clause(folded: str, start: int, end: int, span: tuple[int, int]) -> bo
     return not _CLAUSE_BREAK.search(folded, min(end, span[1]), max(start, span[0]))
 
 
+def _denials(folded: str, names: list[tuple[int, int]], sends: list[tuple[int, int]]
+             ) -> tuple[set[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
+    """(artifact mentions denied, sends denied, reach of each negation that denies a send)."""
+    denied: set[tuple[int, int]] = set()
+    denied_sends: list[tuple[int, int]] = []
+    reaches: list[tuple[int, int]] = []
+    named_before: list[tuple[int, int]] = []
+    breaks = [m.span() for m in _CLAUSE_BREAK.finditer(folded)]
+    for a, b in zip([0] + [e for _, e in breaks], [s for s, _ in breaks] + [len(folded)]):
+        here = [n for n in names if a <= n[0] < b]
+        for negation in _NEGATOR.finditer(folded, a, b):
+            start = negation.start()
+            restart = _RESTART.search(folded, negation.end(), b)
+            end = restart.start() if restart else b
+            verbs = [s for s in sends if start <= s[0] < end]
+            denied.update(n for n in here if start <= n[0] < end)
+            # "CV not sent", "CV attached and not sent", "CV not yet"; but "CV sent without
+            # a cover letter" keeps the CV.
+            if verbs or not any(a <= s[0] < start for s in sends):
+                denied.update(n for n in here if n[0] < start)
+            if verbs:
+                denied_sends += verbs
+                reaches.append((start, end))
+                # "CV attached, but it was never sent": a clause that opens with its negation
+                # speaks of the artifact before it, "the old printer that never sent" does not.
+                if not here and len(folded[a:start].split()) <= 3:
+                    denied.update(named_before)
+        named_before = here or named_before
+    return denied, denied_sends, reaches
+
+
 def find_transmitted_in_text(text: str) -> list[str]:
     """Canonical artifacts this text says were actually SENT, in canonical order.
 
@@ -232,34 +245,24 @@ def find_transmitted_in_text(text: str) -> list[str]:
     use find_in_text() when you only need to know which artifact is being discussed.
     """
     folded = _fold(text)
-    denied = [m.span() for m in _NEGATED_VERB.finditer(folded)]
-    left_out = [m.span() for m in _NEGATED_ARTIFACT.finditer(folded)]
-    sends = [m.span() for m in _POSITIVE_MARKERS.finditer(folded)
-             if not any(a <= m.start() < b for a, b in denied)]
+    mentions = [(m.span(), canon) for pattern, canon in _ALIAS_PATTERNS
+                for m in pattern.finditer(folded)]
+    positives = [m.span() for m in _POSITIVE_MARKERS.finditer(folded)]
+    denied, denied_sends, reaches = _denials(folded, [span for span, _ in mentions], positives)
+    sends = [s for s in positives if s not in denied_sends]
     withheld = [m.span() for m in _NEGATIVE_MARKERS.finditer(folded)]
     found = set()
-    for pattern, canon in _ALIAS_PATTERNS:
-        if canon in found:
+    for (start, end), canon in mentions:
+        if (start, end) in denied:
             continue
-        for match in pattern.finditer(folded):
-            start, end = match.span()
-            if any(a <= start < b for a, b in left_out):
-                continue
-            # "sent the deck, CV not shared": the deck has its own send in its own clause,
-            # so a denial in another clause is about something else.
-            own_send = any(_distance(start, end, s) <= _WINDOW
-                           and _same_clause(folded, start, end, s) for s in sends)
-            own_denials = [s for s in denied if _distance(start, end, s) <= _WINDOW
-                           and _same_clause(folded, start, end, s)]
-            # "did not attach the CV, sent the deck": the send next door is the deck's.
-            if own_denials and not own_send:
-                continue
-            denials = own_denials if own_send else denied
-            positive = _nearest(start, end, sends)
-            negative = _nearest(start, end, withheld + denials)
-            if positive is not None and (negative is None or positive < negative):
-                found.add(canon)
-                break
+        # "sent the deck, CV not shared": the deck has its own send in its own clause, so a
+        # denial in another clause is about something else.
+        own_send = any(_distance(start, end, s) <= _WINDOW
+                       and _same_clause(folded, start, end, s) for s in sends)
+        positive = _nearest(start, end, sends)
+        negative = _nearest(start, end, withheld if own_send else withheld + reaches)
+        if positive is not None and (negative is None or positive < negative):
+            found.add(canon)
     return [tok for tok in CANONICAL if tok in found]
 
 

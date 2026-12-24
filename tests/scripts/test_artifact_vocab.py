@@ -233,10 +233,9 @@ def test_an_artifact_named_as_left_out_is_not_a_send(text):
 
 
 def test_a_long_list_of_denied_artifacts_is_read_in_time():
-    """"resume" and its accented alias fold to one pattern; listed twice, each item of the
-    list doubled the work and 30 items did not finish."""
+    """A pattern that listed "resume" twice took exponential time: 30 items did not finish."""
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import artifact_vocab as av; "
-            "assert av.find_transmitted_in_text('no ' + 'resume or ' * 40) == []")
+            "assert av.find_transmitted_in_text('no ' + 'resume or ' * 450) == []")
     tools = str(Path(av.__file__).resolve().parent)
     subprocess.run([sys.executable, "-c", code, tools], check=True, timeout=20)
 
@@ -306,4 +305,28 @@ def test_main_returns_4_for_an_unknown_token(monkeypatch, capsys):
     ("Did not attach the CV at first, attached the CV later", ["cv"]),
 ])
 def test_a_denied_artifact_does_not_borrow_the_send_of_the_next_clause(text, sent):
+    assert av.find_transmitted_in_text(text) == sent
+
+
+@pytest.mark.parametrize("text,sent", [
+    ("CV not properly attached", []),
+    ("didn't really attach the CV", []),
+    ("CV is not going to be sent", []),
+    ("CV is unlikely to be sent", []),
+    ("forgot to attach the CV", []),
+    ("not sure if the CV was sent", []),
+    ("no CV and cover letter attached", []),
+    ("CV attached, but not sent", []),
+    ("CV attached and not sent", []),
+    ("CV was attached but was never sent", []),
+    ("CV attached, but it was never sent", []),
+    ("CV attached, the old printer that never sent pages works", ["cv"]),
+    ("deck attached, CV not yet", ["deck"]),
+    ("deck sent but CV wasn't", ["deck"]),
+    ("didn't attach the CV so sent the deck", ["deck"]),
+    ("did not attach the updated CV and sent the deck", ["deck"]),
+    ("CV sent without a cover letter", ["cv"]),
+    ("no reply after the CV was sent", ["cv"]),
+])
+def test_a_negation_reaches_to_the_end_of_its_clause(text, sent):
     assert av.find_transmitted_in_text(text) == sent
