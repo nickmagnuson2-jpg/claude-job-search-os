@@ -62,7 +62,7 @@ import todo_daily_metrics as tdm  # noqa: E402
 import todo_read  # noqa: E402
 from hook_runtime import claude_project_dir  # noqa: E402
 from pipe_read import parse_all_rows  # noqa: E402
-from prep_doc_parse import find_prep_doc  # noqa: E402
+from prep_doc_parse import prep_docs  # noqa: E402
 from schema_guard import assert_schema, find_header_line  # noqa: E402
 from slug import slugify  # noqa: E402
 from stage_vocab import is_terminal_stage  # noqa: E402
@@ -284,26 +284,28 @@ def _name_slugs(name: str) -> set[str]:
 
 
 def _prep_file(root: Path, slugs: set[str], call_day: date) -> tuple[bool, str | None]:
-    """(is there a prep file for a call on call_day, the newest prep file found).
+    """(is there a prep file for a call on call_day, that file or else the newest older one).
 
-    It is for this call when its name is dated at most PREP_MAX_AGE_DAYS before it, and after
-    the last call held with that company (coaching/progress/), whose prep it would be."""
-    newest = None
+    It is for this call when its name is dated 0 to PREP_MAX_AGE_DAYS before it, and after
+    the last call held with that company (coaching/progress/), whose prep it would be. A file
+    dated after call_day is for a later call: a prep file often has the day of its call."""
+    older = []
     for slug in sorted(slugs):
-        doc = find_prep_doc(slug, root)
-        if doc is None:
-            continue
-        newest = newest or doc
-        try:
-            made = datetime.strptime(Path(doc).name[:6], "%m%d%y").date()
-        except ValueError:
-            continue
-        held = [p.name[:10] for p in (root / "coaching" / "progress").glob("*.md")
-                if f"-{slug}-" in f"-{p.stem}-" and not p.stem.endswith("-outcome")
-                and p.name[:10] < call_day.isoformat()]
-        if (call_day - made).days <= PREP_MAX_AGE_DAYS and made.isoformat() > max(held, default=""):
-            return True, doc
-    return False, newest
+        held = max((p.name[:10] for p in (root / "coaching" / "progress").glob("*.md")
+                    if f"-{slug}-" in f"-{p.stem}-" and not p.stem.endswith("-outcome")
+                    and p.name[:10] < call_day.isoformat()), default="")
+        for doc in prep_docs(slug, root):
+            try:
+                made = datetime.strptime(Path(doc).name[:6], "%m%d%y").date()
+            except ValueError:
+                older.append(doc)
+                continue
+            if made > call_day:
+                continue
+            if (call_day - made).days <= PREP_MAX_AGE_DAYS and made.isoformat() > held:
+                return True, doc
+            older.append(doc)
+    return False, older[0] if older else None
 
 
 def _pipeline_rows(text: str, today: date) -> list[dict]:

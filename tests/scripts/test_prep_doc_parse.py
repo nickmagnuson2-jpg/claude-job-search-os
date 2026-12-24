@@ -21,6 +21,16 @@ def test_newest_by_mmddyy_prefix_wins(tmp_path):
     assert doc == "output/acme-corp/081026-prep.md", doc
 
 
+def test_every_prep_doc_is_listed_newest_first(tmp_path):
+    folder = tmp_path / "output" / "acme"
+    folder.mkdir(parents=True)
+    for name in ("073126-prep.md", "prep.md", "010227-prep.md", "081026-prep-2.md", "081026-cv.md"):
+        (folder / name).write_text("x")
+    assert prep_doc_parse.prep_docs("acme", tmp_path) == [
+        f"output/acme/{n}" for n in ("010227-prep.md", "081026-prep-2.md", "073126-prep.md", "prep.md")]
+    assert prep_doc_parse.prep_docs("no-such-company", tmp_path) == []
+
+
 def test_missing_or_empty_slug_directory_returns_null(tmp_path):
     assert prep_doc_parse.find_prep_doc("no-such-company", repo_root=tmp_path) is None
 

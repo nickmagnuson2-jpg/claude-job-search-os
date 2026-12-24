@@ -44,20 +44,16 @@ def _sort_key(path: Path) -> tuple:
     return (stamp, mtime, path.name)
 
 
+def prep_docs(company_slug: str, repo_root: Path | str = ".") -> list[str]:
+    """Every prep doc for a company slug as a repo-relative path, newest first."""
+    root = Path(repo_root)
+    found = [p for p in (root / "output" / company_slug).glob("*prep*.md") if p.is_file()]
+    return [str(p.relative_to(root)) for p in sorted(found, key=_sort_key, reverse=True)]
+
+
 def find_prep_doc(company_slug: str, repo_root: Path | str = ".") -> str | None:
     """Newest prep doc for a company slug, or None. Returns a repo-relative path."""
-    root = Path(repo_root)
-    directory = root / "output" / company_slug
-    if not directory.is_dir():
-        return None
-    candidates = [p for p in directory.glob("*prep*.md") if p.is_file()]
-    if not candidates:
-        return None
-    newest = max(candidates, key=_sort_key)
-    try:
-        return str(newest.relative_to(root))
-    except ValueError:
-        return str(newest)
+    return next(iter(prep_docs(company_slug, repo_root)), None)
 
 
 def parse_proofs(path: Path | str) -> dict:

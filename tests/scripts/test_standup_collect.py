@@ -442,6 +442,10 @@ def test_a_closed_pipeline_row_is_not_listed(tmp_path):
     (["output/acme/010626-prep.md", "coaching/progress/2026-01-07-acme-outcome.md"], False),
     # another company whose name starts the same
     (["output/acme/010626-prep.md", "coaching/progress/2026-01-07-0900-acmeco-sam.md"], False),
+    # two old files: the newest one is named
+    (["output/acme/010626-prep.md", "output/acme/010226-prep.md",
+      "coaching/progress/2026-01-07-0900-acme-sam.md"], True),
+    (["output/acme/010926-prep.md"], False),             # the day of the call
     (["output/acme/122625-prep.md"], False),             # 14 days before the call
     (["output/acme/122525-prep.md"], True),              # 15: another process
     (["output/acme/prep-notes.md"], True),               # no date: cannot be this call's
@@ -454,6 +458,24 @@ def test_only_a_prep_file_for_this_call_counts(tmp_path, files, listed):
     assert bool(out["calls"]) is listed
     if listed:
         assert out["calls"][0]["newest_prep"] == files[0], "an old prep file is named"
+
+
+@pytest.mark.parametrize("files, listed", [
+    (["output/acme/010926-prep.md"], [("2026-01-08", None)]),       # tomorrow's file only
+    (["output/acme/010826-prep.md", "output/acme/010926-prep.md"], []),
+    (["output/acme/011226-prep.md"], [("2026-01-08", None), ("2026-01-09", None)]),
+    (["output/acme/122025-prep.md", "output/acme/010926-prep.md"],
+     [("2026-01-08", "output/acme/122025-prep.md")]),
+])
+def test_a_prep_file_dated_after_a_call_is_for_a_later_call(tmp_path, files, listed):
+    """A prep file is often dated with the day of its call, so tomorrow's file already exists today."""
+    root = _calls_repo(tmp_path, pipe=_pipe_row(
+        "Acme", action="Call Thu 1/8 9:00 AM PT; panel Fri 1/9 2:30 PM PT"), files=files)
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [(c["date"], c["newest_prep"]) for c in out["calls"]] == listed
+    own = {"2026-01-08": "output/acme/010826-prep.md", "2026-01-09": "output/acme/010926-prep.md"}
+    assert all(c["newest_prep"] == own[c["date"]] for c in out["prepared"])
+    assert len(out["calls"]) + len(out["prepared"]) == 2
 
 
 def test_a_todo_finds_the_prep_file_through_a_known_company_or_contact(tmp_path):
