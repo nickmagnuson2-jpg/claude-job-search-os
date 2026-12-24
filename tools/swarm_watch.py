@@ -312,7 +312,8 @@ def stopped_swarms(root: Path, now: datetime, boot: datetime | None, stem: str |
         recorded, end = swarm_end(launches)
         if not recorded or (end is not None and now.astimezone() >= end):
             continue
-        if swarm_retro.retro_path(root, _se.parse_stem(st), [run]):
+        key = _se.parse_stem(st)    # None for a run folder with no date in its name
+        if (run / swarm_retro.RETRO_FILE).is_file() or (key and swarm_retro.retro_path(root, key)):
             continue
         why = heartbeat_problem(run / HEARTBEAT, now, boot)
         if why:

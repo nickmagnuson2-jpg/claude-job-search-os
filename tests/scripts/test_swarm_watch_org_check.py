@@ -114,6 +114,18 @@ def test_a_closed_swarm_is_not_reported_before_its_recorded_end(root, capsys):
     assert (_check(), capsys.readouterr().out) == (0, "")
 
 
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_run_folder_with_no_date_in_its_name_is_checked_too(root, capsys, closed):
+    """launch_swarm records the folder's name as the stem when it holds no date."""
+    run = _run_dir(root, stem="122226", beat=NOW - timedelta(hours=3))
+    run = run.rename(root / "output" / "trial-run")
+    _launch(root, stem="trial-run", brief_path="output/trial-run/prompts/brief-x.md")
+    if closed:
+        (run / "RETRO.md").write_text("# Retro\n", encoding="utf-8")
+    assert _check() == (0 if closed else 1)
+    assert ("trial-run: the organizer has stopped" in capsys.readouterr().out) == (not closed)
+
+
 def test_the_newest_recorded_end_counts_as_swarm_events_reads_it(root, monkeypatch):
     """Parity with swarm_events.ended, whose rule this is: the newest ends_at wins, and a later
     row with none changes nothing."""
