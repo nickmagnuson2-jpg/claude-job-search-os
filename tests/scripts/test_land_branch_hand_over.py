@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import heavy_grant as hg  # noqa: E402
 import land_branch as lb  # noqa: E402
+import run_metrics  # noqa: E402
 import swarm_events as se  # noqa: E402
 from test_land_branch import (  # noqa: E402,F401
     branch, built_chain, gh_landed, mp, ready_branch, repo, run_mp, sh,
@@ -237,7 +238,7 @@ def test_the_first_push_of_the_tip_counts_and_other_pushes_do_not(line):
     t = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
     for sha, minute in ((line["base"], 1), (line["tip"], 2), (line["base"], 3), (line["tip"], 4)):
         pushed_at(line, sha, t + timedelta(minutes=minute))
-    assert lb.push_wait(line["root"], line["tip"], t.isoformat())["wait_s"] == 120
+    assert run_metrics.push_wait(line["root"], line["tip"], t.isoformat())["wait_s"] == 120
 
 
 # ---------------------------------------------------------------- suite grants

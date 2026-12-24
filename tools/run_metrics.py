@@ -17,7 +17,7 @@ WHAT IT REPORTS for a time window (one run):
     candidates are not failures (see output/overnight-112226/S6-C7-report.md). A run's
     failure table is still written by the org; these candidates are its starting list.
   * push_waits: per branch of each push in the window, the time from the hand-over of the
-    push line to the push (land_branch.push_wait, read from git's reflog, never from the time
+    push line to the push (push_wait, read from git's reflog, never from the time
     of the check). start_from says what the start is: "hand_over", or "line_built" for a line
     from before --hand-over existed, whose start is the dry run and so is too early.
   * question_hours: per question queued in the window, the hours from asked to resolved.
@@ -92,7 +92,7 @@ from hook_runtime import claude_project_dir  # noqa: E402
 # The sealed markers come from the guard by import, never typed or re-parsed here: a rename
 # there breaks tests/scripts/test_run_metrics_sealed.py, not this filter silently (KB-S2).
 import check_sealed_read  # noqa: E402
-import land_branch  # noqa: E402  (the push rows and the push time: one definition)
+import count_report  # noqa: E402
 import meeting_vocab  # noqa: E402
 import swarm_events  # noqa: E402
 import vault_paths  # noqa: E402
@@ -683,6 +683,20 @@ def _ok(repo: Path, *args) -> bool:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True).returncode == 0
 
 
+def _reflog(repo: Path, ref: str) -> list:
+    """(sha, epoch, subject) per reflog entry, oldest first; [] when the ref has no reflog."""
+    try:
+        out = _git(repo, "reflog", "show", "--date=unix", "--format=%H %gd %gs", ref)
+    except subprocess.CalledProcessError:
+        return []
+    rows = []
+    for line in out.splitlines():
+        # The fixed --format always matches; a line that does not is a git change worth a crash.
+        m = re.match(r"([0-9a-f]{40}) \S*@\{(\d+)\} ?(.*)", line)
+        rows.append((m.group(1), int(m.group(2)), m.group(3)))
+    return list(reversed(rows))
+
+
 MADE_ON_BRANCH_RE = re.compile(r"^(commit|rebase|cherry-pick)\b")
 
 
@@ -706,7 +720,7 @@ def branch_timing(repo: Path, branch: str, main_ref: str = "main",
         rec["error"] = "main ref not found"
         return rec
     main = _git(repo, "rev-parse", f"{main_ref}^{{commit}}")
-    blog = land_branch.reflog(repo, f"refs/heads/{branch}")
+    blog = _reflog(repo, f"refs/heads/{branch}")
     rec["reset_entries"] = sum(1 for _, _, subject in blog if subject.startswith("reset:"))
     if blog:
         # The commits this branch made (commit, rebase, cherry-pick entries) that are still in
@@ -733,7 +747,7 @@ def branch_timing(repo: Path, branch: str, main_ref: str = "main",
 
     land_t = None
     if land_ref:
-        for sha, t, _ in land_branch.reflog(repo, land_ref):
+        for sha, t, _ in _reflog(repo, land_ref):
             if _ok(repo, "merge-base", "--is-ancestor", tip, sha):
                 land_t, rec["land_source"] = t, f"reflog:{land_ref}"
                 break
@@ -773,6 +787,29 @@ def worktree_branches(repo: Path) -> dict:
     return out
 
 
+ORIGIN_MAIN = "refs/remotes/origin/main"
+
+
+def push_wait(root: Path, tip: str, shown_at: str | None) -> dict:
+    """The pushed row's time fields for `tip`: pushed_at from git's own record of the push (the
+    first ORIGIN_MAIN reflog entry at that sha with the subject "update by push"), and wait_s
+    from shown_at to it. Never the time of the check: a late check made the wait too long
+    (2026-12-23). When there is no wait to state, no_wait_reason says why."""
+    at = next((t for sha, t, subject in _reflog(root, ORIGIN_MAIN)
+               if sha == tip and subject == "update by push"), None)
+    if at is None:
+        return {"no_wait_reason": f"{ORIGIN_MAIN} has no 'update by push' reflog entry for "
+                                  f"{tip[:8]}, so the time of the push is not known"}
+    pushed = datetime.fromtimestamp(at, tz=timezone.utc)
+    out = {"pushed_at": pushed.isoformat(timespec="seconds")}
+    if shown_at is None:
+        return {**out, "no_wait_reason": "no push line was handed over for this push"}
+    wait = round((pushed - datetime.fromisoformat(shown_at)).total_seconds())
+    if wait < 0:
+        return {**out, "no_wait_reason": "the push is earlier than the hand-over"}
+    return {**out, "wait_s": wait}
+
+
 def push_waits(repo: Path, t0: float, t1: float) -> list:
     """One entry per branch of each pushed row whose push is inside the window. The wait is
     computed again from the reflog, so a row whose wait_s was taken at the check is corrected."""
@@ -784,7 +821,7 @@ def push_waits(repo: Path, t0: float, t1: float) -> list:
     for r in swarm_events.read(repo, "pushed"):
         key = (r.get("base"), r.get("tip"))
         shown_at = r.get("shown_at")
-        w = land_branch.push_wait(repo, r["tip"], shown_at)
+        w = push_wait(repo, r["tip"], shown_at)
         if not t0 <= parse_ts(w.get("pushed_at") or r["at"]) <= t1:
             continue
         for b in r["branches"]:
@@ -802,7 +839,7 @@ def question_hours(repo: Path, t0: float, t1: float, now: float | None = None) -
     decision_write. An open one has resolved_at None and the hours open until now."""
     import decision_write as dw
     now = datetime.now(timezone.utc).timestamp() if now is None else now
-    scope = {"queued_in_window": 0, "queued_total": 0, "problem": None,
+    scope = {"queued_in_window": 0, "queued_total": 0, "line": None, "problem": None,
              "not_counted": "questions asked only in a chat box: they are not in the queue"}
     try:
         path = dw.paths(dw.resolve_main(repo))["questions"]
@@ -820,7 +857,10 @@ def question_hours(repo: Path, t0: float, t1: float, now: float | None = None) -
             end = done.get(q["id"])
             out.append({"id": q["id"], "asked_at": q["at"], "resolved_at": end,
                         "hours": round(((parse_ts(end) if end else now) - start) / 3600, 2)})
-    return out, {**scope, "queued_in_window": len(out), "queued_total": len(asked)}
+    return out, {**scope, "queued_in_window": len(out), "queued_total": len(asked),
+                 "line": count_report.format_line(f"asked events in {dw.QUESTIONS_REL}", len(asked),
+                                                  len(out), {"asked outside the window":
+                                                             len(asked) - len(out)})}
 
 
 def build_report(transcripts: Path, repo: Path, start: str, end: str, org_names: set,

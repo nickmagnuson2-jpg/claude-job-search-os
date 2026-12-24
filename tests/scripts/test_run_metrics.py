@@ -1094,6 +1094,8 @@ def test_question_hours_lists_the_questions_asked_in_the_window(repo):
          "resolved_at": "2026-01-10T14:15:00+00:00", "hours": 4.25},
         {"id": "Q3", "asked_at": "2026-01-10T12:00:00+00:00", "resolved_at": None, "hours": 3.0}]
     assert (scope["queued_in_window"], scope["queued_total"], scope["problem"]) == (2, 4, None)
+    assert scope["line"].endswith(
+        "| population 4 | included 2 | excluded: asked outside the window 2")
 
 
 def test_an_open_question_is_counted_until_now_by_default(repo):
@@ -1116,7 +1118,7 @@ def test_an_empty_question_list_says_what_was_read(repo, events, problem):
     if problem is None:
         assert scope["problem"] is None and scope["queued_total"] == 1
     else:
-        assert "the question queue was not read" in scope["problem"]
+        assert "the question queue was not read" in scope["problem"] and scope["line"] is None
 
 
 def test_the_report_carries_the_waits_and_the_question_hours(tmp_path, repo):

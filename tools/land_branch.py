@@ -132,7 +132,6 @@ PUSH_KINDS = {
 swarm_events.KINDS.update(PUSH_KINDS)
 # Local hours in which a push line may be handed over: from 07:00 up to 22:00 (RULING Q362).
 PUSH_HOURS = (7, 22)
-ORIGIN_MAIN = "refs/remotes/origin/main"
 
 
 def poll_sleep() -> None:
@@ -1957,39 +1956,6 @@ def render_merge_push(rep: dict) -> str:
     return "\n".join(out)
 
 
-def reflog(repo: Path, ref: str) -> list[tuple[str, int, str]]:
-    """(sha, epoch, subject) per reflog entry, oldest first; [] when the ref has no reflog."""
-    rc, out, _ = git(["reflog", "show", "--date=unix", "--format=%H %gd %gs", ref], repo)
-    if rc != 0:
-        return []
-    rows = []
-    for line in out.splitlines():
-        # The fixed --format always matches; a line that does not is a git change worth a crash.
-        m = re.match(r"([0-9a-f]{40}) \S*@\{(\d+)\} ?(.*)", line)
-        rows.append((m.group(1), int(m.group(2)), m.group(3)))
-    return list(reversed(rows))
-
-
-def push_wait(root: Path, tip: str, shown_at: str | None) -> dict:
-    """The pushed row's time fields for `tip`: pushed_at from git's own record of the push (the
-    first ORIGIN_MAIN reflog entry at that sha with the subject "update by push"), and wait_s
-    from shown_at to it. Never the time of the check: a late check made the wait too long
-    (2026-12-23). When there is no wait to state, no_wait_reason says why."""
-    at = next((t for sha, t, subject in reflog(root, ORIGIN_MAIN)
-               if sha == tip and subject == "update by push"), None)
-    if at is None:
-        return {"no_wait_reason": f"{ORIGIN_MAIN} has no 'update by push' reflog entry for "
-                                  f"{short(tip)}, so the time of the push is not known"}
-    pushed = datetime.fromtimestamp(at, tz=timezone.utc)
-    out = {"pushed_at": pushed.isoformat(timespec="seconds")}
-    if shown_at is None:
-        return {**out, "no_wait_reason": "no push line was handed over for this push"}
-    wait = round((pushed - datetime.fromisoformat(shown_at)).total_seconds())
-    if wait < 0:
-        return {**out, "no_wait_reason": "the push is earlier than the hand-over"}
-    return {**out, "wait_s": wait}
-
-
 def copy_line(line: str) -> bool:
     """Put the line on the clipboard and read it back (open_draft's one clipboard check)."""
     import open_draft
@@ -2150,7 +2116,8 @@ def verify_landed(root: Path, rng: str, gh=None) -> dict:
     if not any(r.get("tip") == tip for r in swarm_events.read(events_root, "pushed")):
         if shown:
             row["shown_at"] = shown["at"]
-        row.update(push_wait(root, tip, row.get("shown_at")))
+        import run_metrics      # the push time is read there, once (stack_check's rule)
+        row.update(run_metrics.push_wait(root, tip, row.get("shown_at")))
         try:
             swarm_events.append(events_root, "pushed", **row)
         except (swarm_events.EventError, OSError) as e:
