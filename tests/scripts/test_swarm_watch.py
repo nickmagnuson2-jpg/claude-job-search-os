@@ -246,7 +246,7 @@ def test_main_text_output(monkeypatch, tmp_path, capsys):
     cap.write_text("time\tmem\n2026-11-28 12:38:00\t44\n", encoding="utf-8")
     monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 1, "state": "held", "detail": {"status": "held"}})
     rc = sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
-                  "--now", "2026-11-28 12:40", "--live", "S1", "--capacity", str(cap)])
+                  "--now", "2026-11-28 12:40", "--live", "S1", "--capacity", str(cap), "--all"])
     out = capsys.readouterr().out.splitlines()
     assert rc == 0
     assert out[0].split()[:5] == ["S1", "12:30", "10", "min", "ok"] and "S1: this run" in out[0]
@@ -358,7 +358,7 @@ def test_bad_stamps_without_a_bad_list_are_still_skipped(tmp_path):
 def test_main_text_names_bad_stamps_and_json_lists_them(tmp_path, capsys):
     d = _ws(tmp_path, [_heading("2026-13-40 99:99", "S1: bad"), _heading("2026-11-28 12:30", "S1: good")])
     args = ["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
-            "--now", "2026-11-28 12:40", "--no-suite", "--live", "S1"]
+            "--now", "2026-11-28 12:40", "--no-suite", "--live", "S1", "--all"]
     sw.main(args)
     assert "bad heading stamps (skipped): orchestration.md:3" in capsys.readouterr().out
     sw.main(args + ["--json"])
@@ -547,8 +547,9 @@ def test_all_shows_finished_rows_flagged_done(tmp_path, capsys):
 
 def test_done_flag_marks_a_section_finished_whatever_its_heading(tmp_path, capsys):
     d = _done_ws(tmp_path)
-    rc = sw.main(_args(tmp_path, d, "--done", "S10"))
-    out = capsys.readouterr().out
+    st = tmp_path / "org-watch.md"
+    rc = sw.main(_args(tmp_path, d, "--done", "S10", "--write-state", str(st)))
+    out = st.read_text(encoding="utf-8")  # a clean tick prints nothing; the state file has the view
     assert rc == 0 and not [l for l in out.splitlines() if l.startswith("S10 ")]
     assert "finished (hidden, --all shows): S1 S2 S10" in out
 
