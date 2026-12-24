@@ -24,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 # A script in tools/ already has tools/ on sys.path, so these are plain sibling imports.
@@ -34,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<na
 from chrome_runner import ChromeNotFound, render_with_injection, require_chrome
 
 W, H = 1280, 720
+PRINT_TIMEOUT = 120   # seconds
 
 PRINT_CSS = """
 <style>
@@ -145,23 +147,53 @@ def refusal_message(craft_exit: int, failed: list[str], out: Path) -> str:
         % (craft_exit, ", ".join(failed) or "see craft output", out, OVERRIDE_LOG))
 
 
+def is_whole_pdf(path: Path) -> bool:
+    """True when the file starts as a PDF and has the end marker a finished PDF carries."""
+    if not path.is_file():
+        return False
+    data = path.read_bytes()
+    return data.startswith(b"%PDF-") and b"%%EOF" in data[-1024:]
+
+
 def print_pdf(deck: Path, out: Path, chrome: str) -> int:
-    """Print the deck to `out` with Chrome. 0 when a non-empty PDF exists afterwards."""
-    proc, tmpdir, _src = render_with_injection(
-        deck, PRINT_CSS, chrome,
-        ["--no-pdf-header-footer", "--virtual-time-budget=6000",
-         "--print-to-pdf=" + str(out)],
-        timeout=120, prefix="deckpdf-")
+    """Print the deck to `out` with Chrome. 0 only when this run wrote a whole PDF there.
+
+    Chrome prints to a new file beside `out`, which replaces `out` only when it is a whole
+    PDF. So a PDF from an earlier run is never counted as this run's, and a failed run
+    leaves it as it was.
+    """
+    target = Path(os.path.realpath(out))   # replace the file a symlink names, not the link
+    fresh = target.with_name(".%s.%s.printing.pdf" % (target.stem, uuid.uuid4().hex[:8]))
+    tmpdir = None
     try:
+        try:
+            proc, tmpdir, _src = render_with_injection(
+                deck, PRINT_CSS, chrome,
+                ["--no-pdf-header-footer", "--virtual-time-budget=6000",
+                 "--print-to-pdf=" + str(fresh)],
+                timeout=PRINT_TIMEOUT, prefix="deckpdf-")
+            ending, stderr = "exit %d" % proc.returncode, proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            ending, stderr = "timed out after %d s" % PRINT_TIMEOUT, exc.stderr or ""
+            if isinstance(stderr, bytes):   # a timeout carries bytes even in text mode
+                stderr = stderr.decode("utf-8", errors="replace")
         # A zero-byte or absent PDF after a zero exit is the shape this repo names most
-        # often: the command returned, so the work is assumed done. Check the artifact.
-        if not out.exists() or out.stat().st_size == 0:
-            print("Chrome produced no PDF (exit %d)\n%s"
-                  % (proc.returncode, proc.stderr[-800:]), file=sys.stderr)
+        # often: the command returned, so the work is assumed done. Check the artifact,
+        # not the exit code, in both directions.
+        if not is_whole_pdf(fresh):
+            print("Chrome produced no PDF (%s)\n%s" % (ending, stderr[-800:]),
+                  file=sys.stderr)
+            return 1
+        try:
+            os.replace(fresh, target)
+        except OSError as exc:
+            print("cannot write %s: %s" % (out, exc), file=sys.stderr)
             return 1
         return 0
     finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        fresh.unlink(missing_ok=True)
+        if tmpdir is not None:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -361,39 +361,95 @@ def test_real_craft_reads_the_slug_frame(tmp_path):
 # override log's folder, main's stderr lines, and the script entry point.
 # ---------------------------------------------------------------------------
 
-class _Proc:
-    def __init__(self, code, err):
-        self.returncode = code
-        self.stderr = err
+# A stand-in browser: a shell script, so print_pdf runs it as it runs Chrome. It writes the
+# requested kind of file at --print-to-pdf and exits with the requested code. The page
+# argument it was given is kept in page-path.
+FAKE_CHROME = """#!/bin/sh
+for a in "$@"; do
+  case "$a" in --print-to-pdf=*) out="${a#--print-to-pdf=}";; esac
+  page="$a"
+done
+printf '%%s' "$page" > "%(rec)s/page-path"
+case "%(leaves)s" in
+  pdf*) printf '%%%%PDF-1.4\\nthis run\\n%%%%%%%%EOF\\n' > "$out";;
+  cut*) printf '%%%%PDF-1.4\\nthis run, cut' > "$out";;
+  empty) : > "$out";;
+  text) printf 'not a pdf' > "$out";;
+esac
+echo "chrome said no" >&2
+case "%(leaves)s" in *-hang) exec sleep 60;; esac
+exit %(code)d
+"""
+
+EARLIER = b"%PDF-1.4\nearlier run\n%%EOF\n"
+THIS_RUN = b"%PDF-1.4\nthis run\n%%EOF\n"
 
 
-# (what Chrome leaves at --out, expected exit, stderr names the failure)
+def fake_chrome(folder: Path, leaves: str, code: int) -> str:
+    folder.mkdir(exist_ok=True)
+    script = folder / "chrome"
+    script.write_text(FAKE_CHROME % {"rec": folder, "leaves": leaves, "code": code},
+                      encoding="utf-8")
+    script.chmod(0o755)
+    return str(script)
+
+
+# (what the browser leaves, its exit code, expected exit of print_pdf). The exit code is
+# never the test: a zero exit can leave no PDF, and a non-zero exit can follow a whole one.
 PRINT_ROWS = [
-    ("absent", 1, True),
-    ("empty", 1, True),
-    ("pdf", 0, False),
+    ("pdf", 0, 0),
+    ("pdf", 3, 0),
+    ("pdf-hang", 0, 0),
+    ("absent", 0, 1),
+    ("absent", 3, 1),
+    ("absent-hang", 0, 1),
+    ("empty", 0, 1),
+    ("empty", 3, 1),
+    ("cut", 0, 1),
+    ("cut", 3, 1),
+    ("cut-hang", 0, 1),
+    ("text", 0, 1),
 ]
 
 
-@pytest.mark.parametrize("left,expected,complains", PRINT_ROWS)
-def test_print_pdf_checks_the_file_and_cleans_up(monkeypatch, tmp_path, capsys,
-                                                 left, expected, complains):
-    tmpdir = tmp_path / "work"
-    tmpdir.mkdir()
-    out = tmp_path / "o.pdf"
-
-    def fake_render(deck, css, chrome, flags, timeout, prefix):
-        if left == "empty":
-            out.write_bytes(b"")
-        elif left == "pdf":
-            out.write_bytes(b"%PDF-1.4 placeholder")
-        return _Proc(3, "chrome said no"), tmpdir, None
-
-    monkeypatch.setattr(deck_to_pdf, "render_with_injection", fake_render)
-    assert deck_to_pdf.print_pdf(tmp_path / "d.html", out, "chrome") == expected
+@pytest.mark.parametrize("earlier", [False, True], ids=["no-earlier", "earlier-pdf"])
+@pytest.mark.parametrize("leaves,code,expected", PRINT_ROWS)
+def test_print_pdf_counts_only_a_pdf_this_run_wrote(monkeypatch, deck, tmp_path, capsys,
+                                                    leaves, code, expected, earlier):
+    monkeypatch.setattr(deck_to_pdf, "PRINT_TIMEOUT", 3)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out = folder / "o.pdf"
+    if earlier:
+        out.write_bytes(EARLIER)
+    chrome = fake_chrome(tmp_path / "fake", leaves, code)
+    assert deck_to_pdf.print_pdf(deck, out, chrome) == expected
     err = capsys.readouterr().err
-    assert ("Chrome produced no PDF (exit 3)" in err and "chrome said no" in err) == complains
-    assert not tmpdir.exists(), "the temporary folder is removed on every path"
+    if expected == 0:
+        assert out.read_bytes() == THIS_RUN
+        assert err == ""
+    else:
+        ending = "timed out" if leaves.endswith("-hang") else "exit %d" % code
+        assert "Chrome produced no PDF (" + ending in err and "chrome said no" in err
+        assert (out.read_bytes() == EARLIER) if earlier else not out.exists()
+    assert [p.name for p in folder.iterdir() if p != out] == [], "no partial file is left"
+
+
+def test_print_pdf_writes_through_a_symlinked_out(deck, tmp_path):
+    real = tmp_path / "real.pdf"
+    real.write_bytes(EARLIER)
+    link = tmp_path / "link.pdf"
+    link.symlink_to(real)
+    assert deck_to_pdf.print_pdf(deck, link, fake_chrome(tmp_path / "fake", "pdf", 0)) == 0
+    assert link.is_symlink() and real.read_bytes() == THIS_RUN
+
+
+def test_print_pdf_refuses_a_folder_as_out(deck, tmp_path, capsys):
+    out = tmp_path / "taken.pdf"
+    out.mkdir()
+    assert deck_to_pdf.print_pdf(deck, out, fake_chrome(tmp_path / "fake", "pdf", 0)) == 1
+    assert "cannot write " + str(out) in capsys.readouterr().err
+    assert out.is_dir() and not list(tmp_path.glob(".*.pdf"))
 
 
 def test_log_override_creates_the_pdf_folder(tmp_path):
