@@ -2,8 +2,8 @@
 """mutation_self.py -- a tool-made mutation record for tools/mutation_check.py itself.
 
     run    --branch B --base REF --tests T [T ...] [--list] [--no-record] [--max-hours H]
-           [--engine PATH] [--engine-ref REF] [--target-tree DIR] [--writer PATH]
-           [--runs-dir DIR] [--repo DIR]
+           [--timeout S] [--accept-estimate] [--engine PATH] [--engine-ref REF]
+           [--target-tree DIR] [--writer PATH] [--runs-dir DIR] [--repo DIR]
     record --run-dir D [--writer PATH] [--repo DIR]
 
 WHY. mutation_check.py refuses to mutate the file it runs from (code self_mutation_refused,
@@ -66,8 +66,7 @@ from conftest_guard import SUFFIX as BACKUP_SUFFIX  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402  (the one main-checkout resolver)
 
 TARGET_REL = "tools/mutation_check.py"
-DEFAULT_WRITER = Path.home() / "Library" / "Caches" / "claude-worktrees" / \
-    "brief-fields-1128" / "tools" / "design_checklist.py"
+WRITER_REL = "tools/design_checklist.py"
 TREES_ENV = "MUTATION_SELF_TREES_DIR"
 MARKER = ".mutation_self_tree"
 # Inherited, these would point the pinned engine at another tree or another run's state.
@@ -126,6 +125,33 @@ def _toplevel(repo) -> Path:
     (last-round 9.F1 / 10.F1, 2026-11-29)."""
     top = _git(["rev-parse", "--show-toplevel"], repo)
     return Path(top).resolve()
+
+
+def _writer(arg: str | None, repo: Path) -> Path:
+    """--writer, or the main checkout's own record writer. The default used to name one old
+    worktree, whose copy drops the isolation result, so landing refused the record (S6,
+    2026-12-22)."""
+    return Path(arg) if arg else Path(main_checkout(repo)) / WRITER_REL
+
+
+def _run_engine(argv: list, cwd: Path, env: dict, run_dir: Path) -> tuple[int, bytes]:
+    """(exit code, stdout). stderr goes to engine.stderr and to our own stderr line by line,
+    so the engine's progress is visible while it runs. stdout goes straight to run.json: a
+    second pipe nobody reads until the end could fill and block the engine."""
+    out = run_dir / "run.json"
+    with open(out, "wb") as so, open(run_dir / "engine.stderr", "wb") as log, \
+            subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=so,
+                             stderr=subprocess.PIPE) as p:
+        try:
+            for line in p.stderr:
+                log.write(line)
+                log.flush()
+                print(line.decode("utf-8", "replace"), end="", file=sys.stderr, flush=True)
+            p.wait()
+        except BaseException:
+            p.kill()        # as subprocess.run did
+            raise
+    return p.returncode, out.read_bytes()
 
 
 def _inside(a: Path, b: Path) -> bool:
@@ -193,6 +219,7 @@ def _refuse_not_ok(d: dict, **extra) -> None:
     if d.get("status") != "ok":
         raise Refusal("engine_not_ok", f"engine status {d.get('status')!r}, not 'ok'", rc=1,
                       engine_status=d.get("status"), engine_code=d.get("code"),
+                      engine_message=d.get("message"),
                       survivors=d.get("survivors"), **extra)
 
 
@@ -255,7 +282,7 @@ def _record(repo: Path, run_dir: Path, writer: Path, worktree: Path | None) -> d
 
 def cmd_run(a) -> dict:
     repo = _toplevel(a.repo)
-    writer = Path(a.writer)
+    writer = _writer(a.writer, repo)
     tip = _tip(repo, a.branch)
     target_blob = _blob(repo, tip, TARGET_REL)
     engine_ref = a.engine_ref or tip
@@ -309,6 +336,10 @@ def cmd_run(a) -> dict:
         # 120426 ready-by-morning design 8a), so the self-record runs each test file alone.
         argv = [sys.executable, str(engine), TARGET_REL, "--changed-lines-only",
                 "--base", a.base, "--json", "--isolation", "--max-hours", str(a.max_hours)]
+        if a.timeout is not None:
+            argv += ["--timeout", str(a.timeout)]
+        if a.accept_estimate:
+            argv.append("--accept-estimate")
         if a.list:
             argv.append("--list")
         argv += ["--tests", *a.tests]
@@ -319,15 +350,13 @@ def cmd_run(a) -> dict:
              "engine_sha256": _sha(engine_bytes), "target_tree": str(target_tree),
              "target_sha256_before": _sha(target_blob), "trees_dir": str(trees),
              "backup_dir": str(backup), "argv": argv[1:], "started": _now()}
-        r = subprocess.run(argv, cwd=str(target_tree), env=_engine_env(target_tree, backup),
-                           capture_output=True)
-        (run_dir / "engine.stderr").write_bytes(r.stderr)
-        (run_dir / "run.json").write_bytes(r.stdout)
+        engine_exit, stdout = _run_engine(argv, target_tree, _engine_env(target_tree, backup),
+                                          run_dir)
         after = (target_tree / TARGET_REL).read_bytes() if target.is_file() else b""
         stranded = sorted(str(p) for p in [*backup.rglob("*" + BACKUP_SUFFIX),
                                             *target_tree.rglob("*" + BACKUP_SUFFIX)])
-        m.update({"ended": _now(), "engine_exit": r.returncode,
-                  "run_json_sha256": _sha(r.stdout), "target_sha256_after": _sha(after),
+        m.update({"ended": _now(), "engine_exit": engine_exit,
+                  "run_json_sha256": _sha(stdout), "target_sha256_after": _sha(after),
                   "target_restored": after == target_blob and not stranded,
                   "stranded_backups": stranded})
         if not stranded:
@@ -337,7 +366,7 @@ def cmd_run(a) -> dict:
         (run_dir / "manifest.json").write_text(json.dumps(m, indent=2))
         out = {"status": "ok", "run_dir": str(run_dir), "manifest": m}
         try:
-            d = json.loads(r.stdout)
+            d = json.loads(stdout)
         except json.JSONDecodeError:
             raise Refusal("engine_output_unparsed", "the engine's stdout is not one JSON "
                                                     "object; see run.json", rc=1,
@@ -363,7 +392,8 @@ def cmd_run(a) -> dict:
 
 
 def cmd_record(a) -> dict:
-    rec = _record(_toplevel(a.repo), Path(a.run_dir).resolve(), Path(a.writer), None)
+    repo = _toplevel(a.repo)
+    rec = _record(repo, Path(a.run_dir).resolve(), _writer(a.writer, repo), None)
     return {"status": "ok", "run_dir": str(Path(a.run_dir).resolve()), "record": rec}
 
 
@@ -375,6 +405,10 @@ def main(argv=None) -> int:
     r.add_argument("--base", required=True, help="--changed-lines-only base for the engine")
     r.add_argument("--tests", nargs="+", required=True)
     r.add_argument("--max-hours", type=float, default=2.0)
+    r.add_argument("--timeout", type=int, default=None,
+                   help="passed to the engine (default: the engine's own)")
+    r.add_argument("--accept-estimate", action="store_true",
+                   help="passed to the engine: start a run estimated past --max-hours")
     r.add_argument("--list", action="store_true", help="enumerate mutants, run nothing")
     r.add_argument("--no-record", action="store_true", help="run, but do not call the writer")
     r.add_argument("--engine", default=None,
@@ -385,13 +419,15 @@ def main(argv=None) -> int:
                         "(default: the tip)")
     r.add_argument("--target-tree", default=None,
                    help="an existing DETACHED checkout at the tip (default: a fresh one)")
-    r.add_argument("--writer", default=str(DEFAULT_WRITER))
+    r.add_argument("--writer", default=None,
+                   help="default: <main checkout>/tools/design_checklist.py")
     r.add_argument("--runs-dir", default=None,
                    help="default: <main checkout>/output/analysis/mutation-self")
     r.add_argument("--repo", default=".")
     rc = sub.add_parser("record", help="record a run directory made by `run --no-record`")
     rc.add_argument("--run-dir", required=True)
-    rc.add_argument("--writer", default=str(DEFAULT_WRITER))
+    rc.add_argument("--writer", default=None,
+                   help="default: <main checkout>/tools/design_checklist.py")
     rc.add_argument("--repo", default=".")
     a = ap.parse_args(argv)
     try:

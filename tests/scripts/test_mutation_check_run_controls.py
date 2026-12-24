@@ -58,7 +58,7 @@ STRONG_PLUS_ASSERTION_FREE = """
 
 def test_max_hours_zero_leaves_every_mutant_unfinished_and_fails(tmp_path):
     src, t = _pair(tmp_path, STRONG)
-    r = _run([str(src), "--tests", str(t), "--max-hours", "0"], tmp_path)
+    r = _run([str(src), "--tests", str(t), "--max-hours", "0", "--accept-estimate"], tmp_path)
     d = json.loads(r.stdout)
     assert d["status"] == "incomplete"
     assert d["killed"] == 0 and d["survived"] == 0, "an unrun mutant was scored"
@@ -271,7 +271,7 @@ def test_progress_interval_is_floored_at_one(tmp_path):
 def test_incomplete_survives_the_isolation_pass(tmp_path):
     # Codex commit-3 round 2 F1: --isolation must not overwrite "incomplete".
     src, t = _pair(tmp_path, STRONG)
-    r = _run([str(src), "--tests", str(t), "--max-hours", "0", "--isolation"], tmp_path)
+    r = _run([str(src), "--tests", str(t), "--max-hours", "0", "--accept-estimate", "--isolation"], tmp_path)
     d = json.loads(r.stdout)
     assert d["status"] == "incomplete" and "isolation_failures" in d
     assert r.returncode == 2
@@ -332,7 +332,7 @@ def test_a_capped_whole_file_run_measures_the_changed_lines_first(tmp_path):
     t.write_text("LIMIT = 1  # module-level test code: forces whole-file scope\n" + body,
                  encoding="utf-8")
     git("add", "-A"); git("commit", "-qm", "change")
-    r = _run([str(src), "--tests", str(t), "--base", base, "--max-hours", "0"], tmp_path)
+    r = _run([str(src), "--tests", str(t), "--base", base, "--max-hours", "0", "--accept-estimate"], tmp_path)
     d = json.loads(r.stdout)
     assert d["scope"]["mode"] == "whole_file", d["scope"]
     assert d["scope"]["changed_mutants"] >= 1
@@ -366,7 +366,7 @@ def test_the_no_line_map_fallback_also_measures_changed_lines_first(tmp_path):
                                      "def second(n):\n    if n > 1:"), encoding="utf-8")
     t.write_text(body + "def test_second_edge(): assert second(1) == 'd'\n", encoding="utf-8")
     git("add", "-A"); git("commit", "-qm", "change")
-    r = _run([str(src), "--tests", str(t), "--base", base, "--max-hours", "0",
+    r = _run([str(src), "--tests", str(t), "--base", base, "--max-hours", "0", "--accept-estimate",
               "--no-line-map"], tmp_path)
     d = json.loads(r.stdout)
     assert d["scope"]["mode"] == "whole_file", d["scope"]

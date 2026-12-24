@@ -166,6 +166,11 @@ def _no_main_at_all(root):
     _git(root, "branch", "-D", "main")
 
 
+def _landed_locally(root):
+    """Local main holds HEAD; origin/main is stale until the next push or fetch."""
+    _git(root, "branch", "-f", "main", "HEAD")
+
+
 ORDER = [
     # (name, setup, refused)
     ("no row", lambda r: None, True),
@@ -181,6 +186,7 @@ ORDER = [
     ("two families needed, both done", lambda r: _tier2(r, "openai", "xai"), False),
     ("two families needed, one twice", lambda r: _tier2(r, "openai", "openai"), True),
     ("landed work", _landed, False),
+    ("landed on local main, origin/main stale", _landed_locally, False),
     ("no ledger in this checkout", lambda r: (r / LEDGER).unlink(), False),
     ("no origin/main, local main used", _no_remote_ref, True),
     ("no main ref to compare with", _no_main_at_all, True),
@@ -222,6 +228,21 @@ def test_each_refusal_names_its_own_reason(repo, monkeypatch, name, setup, why):
     setup(repo)
     got = _refusal(repo, monkeypatch)
     assert got is not None and why in got["message"], got
+
+
+@pytest.mark.parametrize("setup,refused", [(_dirty_target, True), (_dirty_test, True),
+                                           (_review, False)],
+                         ids=["target edited", "inside test edited", "clean"])
+def test_a_test_path_outside_the_repo_does_not_empty_the_check(repo, tmp_path, monkeypatch,
+                                                               setup, refused):
+    outside = tmp_path / "test_outside.py"
+    outside.write_text("def test_x(): pass\n")
+    setup(repo)
+    got = _refusal(repo, monkeypatch,
+                   tests=[str(outside), "tests/scripts/test_subject.py"])
+    assert (got is not None) == refused, got
+    if refused:
+        assert "uncommitted changes" in got["message"]
 
 
 EXEMPT = [("--list", {"list": True}), ("--isolation-only", {"isolation_only": True}),

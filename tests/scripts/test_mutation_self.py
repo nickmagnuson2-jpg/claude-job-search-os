@@ -34,6 +34,14 @@ if log:
                                 "MUTATION_CHECK_ACTIVE", "MUTATION_SWEEP_ACTIVE",
                                 "MUTATION_CACHE_DIR"))}) + "\n")
 sys.stderr.write("stub-engine-stderr\n")
+sys.stderr.flush()
+if os.environ.get("STUB_WAIT_FOR"):
+    import time
+    end = time.time() + 20
+    while not os.path.exists(os.environ["STUB_WAIT_FOR"]):
+        if time.time() > end:
+            sys.exit("nobody read the progress line while the engine ran")
+        time.sleep(0.02)
 target = root / sys.argv[1]
 if mode == "dirty":
     target.write_text(target.read_text() + "# left mutated\n")
@@ -51,6 +59,10 @@ elif mode == "survivors":
                       "survivors": [{"line": 2, "op": "Gt->GtE"}], "unfinished": 0,
                       "target_matched_head_at_start": True}))
     sys.exit(2)
+elif mode == "refused":
+    print(json.dumps({"status": "error", "code": "run_projected_past_max_hours",
+                      "message": "too long"}))
+    sys.exit(1)
 elif mode == "notok":
     print(json.dumps({"status": "incomplete", "killed": 1, "survived": 0, "allowlisted": 0,
                       "survivors": [], "unfinished": 3}))
@@ -650,3 +662,57 @@ def test_the_default_runs_dir_is_the_main_checkouts_from_a_linked_worktree(fx):
         rc, out = _run(fx, *args)
         assert rc == 0, out
         assert Path(out["run_dir"]).resolve().parent == want, (repo, out["run_dir"])
+
+
+@pytest.mark.parametrize("flags,sent", [
+    ([], []), (["--timeout", "900"], ["--timeout", "900"]),
+    (["--accept-estimate"], ["--accept-estimate"]),
+], ids=["neither", "timeout", "accept-estimate"])
+def test_the_engine_options_are_passed_through_only_when_given(fx, flags, sent):
+    _run(fx, *_run_args(fx, *flags))
+    (e,) = _lines(fx["stub_log"])
+    got = [x for i, x in enumerate(e["argv"]) if x in ("--timeout", "--accept-estimate")
+           or e["argv"][i - 1] == "--timeout"]
+    assert got == sent
+
+
+def test_the_engines_progress_is_shown_while_it_runs(fx):
+    """The stub waits, after its progress line, for a file this test writes only once it has
+    read that line: a driver that prints at the end never shows it in time."""
+    seen = fx["tmp"] / "seen"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MUTATION_")}
+    env.update(PYTHONIOENCODING="utf-8", MUTATION_SELF_TREES_DIR=str(fx["trees"]),
+               STUB_LOG=str(fx["stub_log"]), WRITER_LOG=str(fx["writer_log"]),
+               STUB_WAIT_FOR=str(seen))
+    with subprocess.Popen([sys.executable, str(TOOL), *_run_args(fx)], cwd=str(fx["repo"]),
+                          env=env, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as p:
+        first = p.stderr.readline()
+        seen.write_text("x")
+        out = json.loads(p.stdout.read())
+    assert first == "stub-engine-stderr\n"
+    assert out["status"] == "ok", out
+    assert (Path(out["run_dir"]) / "engine.stderr").read_text() == "stub-engine-stderr\n"
+
+
+def test_the_default_writer_is_the_main_checkouts_own(fx):
+    """Asked from a linked worktree, and it carries what the run handed over: the default
+    once named an old worktree whose writer dropped the isolation result."""
+    main_writer = fx["repo"] / "tools" / "design_checklist.py"
+    main_writer.write_text(STUB_WRITER)
+    args = _run_args(fx)
+    at = args.index("--writer")
+    del args[at:at + 2]
+    args[args.index("--repo") + 1] = str(fx["frozen_wt"])
+    rc, out = _run(fx, *args)
+    assert rc == 0 and out["record"]["writer"] == str(main_writer), out
+    (w,) = _lines(fx["writer_log"])
+    assert w["argv"][0] == "mutation-record"
+    rc, out = _run(fx, "record", "--run-dir", out["run_dir"], "--repo", str(fx["repo"]))
+    assert rc == 0 and out["record"]["writer"] == str(main_writer), out
+
+
+def test_a_refused_engine_run_says_why(fx):
+    rc, out = _run(fx, *_run_args(fx), env_extra={"STUB_MODE": "refused"})
+    assert rc == 1 and out["engine_code"] == "run_projected_past_max_hours", out
+    assert out["engine_message"] == "too long"
