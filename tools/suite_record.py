@@ -2,7 +2,7 @@
 """suite_record.py -- run the FULL test suite on the merged tree of base + branch, and record
 a pass a gate can check.
 
-    run   --branch B [--base origin/main] [--timeout 3600] [--wait 0]
+    run   --branch B [--base origin/main] [--timeout S] [--wait 0]
                                                              build merged tree, run, record
     check --tip T    [--base origin/main]                    exit 0 if that tree has a pass
     status [--branch B]                                      exit 0 free / 1 held (per branch)
@@ -37,6 +37,24 @@ shares one ledger:
 
 skips_by_reason (2026-11-24) is also in every failure payload that has a report. Its counts
 sum to "skipped" (xfails are filed under <skipped> by JUnit, so they appear here too).
+
+A run that does not pass leaves a row too (2026-12-23; before that only passes did, so the
+suite hours of a swarm undercounted): kind "suite", verdict "fail", "timeout", "interrupted"
+(TERM) or "refused" (pytest never started), with the code, the message, the counts, "failing"
+(test ids; "failing_from" says whether the JUnit report or the log named them) and "log".
+is_pass_row alone decides what a pass is, and none of these is one. Two refusals leave no row:
+no git repository (there is no ledger to find) and an unreadable ledger.
+
+LOG: pytest writes to a file beside the branch locks (live_log_path), named in the holder
+record, so `status` reports the percent done, the passed count and the failing ids of a running
+suite. A pass deletes it; any other run keeps it, the newest KEEP_LOGS per ledger.
+
+TIME LIMIT: without --timeout, default_timeout: LIMIT_FACTOR times the longest of the newest
+RECENT_PASSES PASS rows, never under DEFAULT_TIMEOUT. On 2026-12-22 a passing suite ended 3.4 s
+under the fixed 3600 s limit and another was stopped by it.
+
+STOP: TERM to a `run` kills pytest's process group, frees the lock and exits 1 with code
+"interrupted".
 
 REUSE (suite-reuse-1202, 2026-12-02): `run --reuse` exits 0 with "reused": true and
 "recorded": false, writing no row, when a PASS row carries this merge's reuse_key (merged
@@ -80,6 +98,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from contextlib import ExitStack, contextmanager
@@ -93,7 +112,10 @@ import stack_check  # noqa: E402  (codify #3: one rule, shared with land_branch)
 from inbox_lock import LockTimeout, file_lock, held_fd, lock_path_for  # noqa: E402
 
 DEFAULT_BASE = "origin/main"
-DEFAULT_TIMEOUT = 3600
+DEFAULT_TIMEOUT = 3600   # the floor of default_timeout
+RECENT_PASSES = 20
+LIMIT_FACTOR = 1.5
+KEEP_LOGS = 20
 _IDENT = {"GIT_AUTHOR_NAME": "suite_record", "GIT_AUTHOR_EMAIL": "suite_record@localhost",
           "GIT_COMMITTER_NAME": "suite_record", "GIT_COMMITTER_EMAIL": "suite_record@localhost"}
 
@@ -111,6 +133,51 @@ class SuiteLocked(Exception):
 
     def __init__(self, holder: dict):
         self.holder = holder
+
+
+class Terminated(BaseException):
+    """TERM reached this run. A BaseException, so no `except Exception` swallows it."""
+
+
+class _Term:
+    """Turns TERM into Terminated, which _run_pytest's own interrupt path handles.
+
+    hold(): from here a TERM is only noted. release(): raises if one was noted. Held while the
+    temp worktree is made and pytest is started (a raise inside Popen would lose the pid of a
+    pytest that already runs), and from pytest's end on, when the run finishes in seconds."""
+
+    def __init__(self):
+        self.held = self.noted = False
+
+    def _on_term(self, signum, frame):
+        if self.held:
+            self.noted = True
+            return
+        self.held = True     # a second TERM must not interrupt the clean-up of the first
+        raise Terminated
+
+    def hold(self) -> None:
+        self.held = True
+
+    def release(self) -> None:
+        if self.noted:
+            raise Terminated
+        self.held = False
+
+    @contextmanager
+    def installed(self):
+        self.held = self.noted = False
+        if threading.current_thread() is not threading.main_thread():
+            yield            # only the main thread may set a signal handler
+            return
+        previous = signal.signal(signal.SIGTERM, self._on_term)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+
+_TERM = _Term()
 
 
 class Conflict(Exception):
@@ -254,6 +321,25 @@ def find_pass(path: Path, key: tuple) -> dict | None:
     return hits[-1] if hits else None
 
 
+def default_timeout(path: Path) -> int:
+    """The time limit of a run started without --timeout, from the newest PASS rows."""
+    try:
+        rows = read_rows(path)
+    except LedgerError:
+        return DEFAULT_TIMEOUT
+    recent = [r["duration_s"] for r in rows if is_pass_row(r)][-RECENT_PASSES:]
+    return max(DEFAULT_TIMEOUT, math.ceil(LIMIT_FACTOR * max(recent, default=0)))
+
+
+def append_row(ledger: Path, row: dict) -> None:
+    """One row, written with one write call: a reader takes no lock and must not meet half of a
+    row that lists many failing tests."""
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    line = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
+    with file_lock(append_target(ledger), timeout=60), ledger.open("ab", buffering=0) as f:
+        f.write(line)
+
+
 REUSED_FIELDS = ("recorded_at", "merged_commit", "branch", "branch_tip", "collected", "passed",
                  "skipped", "duration_s", "tool_version")
 
@@ -297,6 +383,35 @@ def junit_cases(path: Path) -> dict:
             "failing": failing}
 
 
+# One result line of `pytest -v`: "path::test[param] FAILED   [ 12%]", with an optional reason in
+# brackets. Greedy up to the last result word, so a parameter that spells one is not read as it.
+_RESULT_RE = re.compile(r"^(.+::.+) (PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)(?: \(.*\))?"
+                        r"\s*\[ *(\d+)%\]$")
+
+
+def live_progress(log) -> dict | None:
+    """{"percent", "passed", "failing", "log"} from a pytest -v log, finished or still being
+    written; None when there is no log to read. failing: test ids, each once, in the order they
+    failed. A test that passed and then failed in teardown is failing, not passed."""
+    if not log:
+        return None
+    try:
+        text = Path(log).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    percent, passed, failing = 0, set(), {}
+    for m in map(_RESULT_RE.match, text.splitlines()):
+        if m is None:
+            continue
+        percent = int(m[3])
+        if m[2] == "PASSED":
+            passed.add(m[1])
+        elif m[2] in ("FAILED", "ERROR"):
+            failing[m[1]] = None
+    return {"percent": percent, "passed": len(passed - set(failing)), "failing": list(failing),
+            "log": str(log)}
+
+
 def _tail(log: Path, n: int = 15) -> str:
     try:
         return "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
@@ -317,9 +432,12 @@ def _run_pytest(wt: Path, junit: Path, log: Path, timeout: int,
     Any interrupt while waiting (Ctrl-C, SystemExit) kills pytest's process group before it
     propagates (parked 1294.F1): pytest runs in its own session, so it would not get the
     terminal's SIGINT, and with the inherited lock fd it would keep the slot held after this
-    process unwound. LIMIT: SIGKILL of this process cannot be caught; that case is the
+    process unwound. TERM takes the same path: _TERM turns it into an exception, and a TERM held
+    since before the start is raised here, once the pid is known. LIMIT: SIGKILL of this
+    process cannot be caught; that case is the
     "has exited; its pytest is still running" refusal."""
-    argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+    # -v, not -q: -q names no test before the end, and live_progress reads the ids.
+    argv = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider",
             f"--junitxml={junit}"]
     env = child_env()
     with log.open("wb") as out:
@@ -329,6 +447,7 @@ def _run_pytest(wt: Path, junit: Path, log: Path, timeout: int,
         try:
             if on_start is not None:
                 on_start(proc.pid)
+            _TERM.release()
             return proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -418,6 +537,26 @@ def branch_target(ledger: Path, branch: str) -> Path:
     return branches_dir(ledger) / branch_key(branch)
 
 
+def live_log_path(ledger: Path, branch: str) -> Path:
+    """Where this process's run of `branch` writes pytest's output. Outside the repo and outside
+    the temp worktree, so it outlives a run that is killed."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    return branches_dir(ledger) / "logs" / f"{branch_key(branch)}-{stamp}-{os.getpid()}.log"
+
+
+def prune_logs(folder: Path, keep: int) -> None:
+    """Delete all but the newest `keep` logs. A running suite's log is among the newest: it is
+    being written."""
+    def written(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:      # another run passed and deleted its log since the glob
+            return 0
+    logs = sorted(folder.glob("*.log"), key=written, reverse=True)
+    for old in logs[keep:]:
+        old.unlink(missing_ok=True)
+
+
 def append_target(ledger: Path) -> Path:
     """The path file_lock locks for the one-line ledger append (runs can finish together)."""
     return ledger.with_name(ledger.name + ".append")
@@ -483,13 +622,16 @@ def running_holders(ledger: Path) -> list[dict]:
     return sorted(found, key=lambda h: str(h.get("started_at", "")))
 
 
-def _note_pytest_pid(ledger: Path, pid: int, branch: str | None = None) -> None:
-    """Add pytest's pid to this run's holder record. Called under the lock by its holder."""
+def _note_pytest_pid(ledger: Path, pid: int, branch: str | None = None,
+                     log: Path | None = None) -> None:
+    """Add pytest's pid and its live log to this run's holder record. Called under the lock by
+    its holder."""
     h = read_holder(ledger, branch)
     if h.get("pid") == os.getpid():
         hp = holder_path(ledger, branch)
         tmp = hp.with_name(hp.name + ".tmp")
-        tmp.write_text(json.dumps({**h, "pytest_pid": pid}), encoding="utf-8")
+        tmp.write_text(json.dumps({**h, "pytest_pid": pid,
+                                   **({"log": str(log)} if log else {})}), encoding="utf-8")
         os.replace(tmp, hp)
 
 
@@ -581,16 +723,62 @@ def _fail(code: str, message: str, **extra) -> int:
                  **extra}, 1)
 
 
-def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0,
+class _Attempt:
+    """One `run` that has a ledger. fail() is its only way to end without a pass, so every such
+    end leaves a row."""
+
+    def __init__(self, ledger: Path, branch: str, base: str):
+        self.ledger = ledger
+        self.ids = {"branch": branch, "base": base}
+        self.log: Path | None = None        # set once pytest is about to start
+        self.started: float | None = None
+
+    def fail(self, code: str, message: str, **extra) -> int:
+        _TERM.hold()        # a TERM from here on would leave a second row for one run
+        verdict = (code if code in ("timeout", "interrupted") else
+                   "refused" if self.started is None else "fail")
+        facts = {**self.ids, **extra}
+        if self.started is not None:
+            progress = live_progress(self.log) or {}
+            junit = "collected" in facts        # a readable report beats the log
+            facts = {"duration_s": round(time.monotonic() - self.started, 1),
+                     **({**progress, **facts} if junit else {**facts, **progress}),
+                     "failing_from": "junit" if junit else "log"}
+        row = {"kind": "suite", "verdict": verdict, "code": code, "message": message[:500],
+               **{k: v for k, v in facts.items() if k not in ("output_tail", "holder")},
+               "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+               "tool_version": TOOL_VERSION}
+        if code != "ledger_unreadable":     # never append to a ledger that does not parse
+            try:
+                append_row(self.ledger, row)
+            except OSError as e:            # the run's own outcome is still what is reported
+                facts["row_error"] = str(e)
+        return _fail(code, message, **facts)
+
+
+def cmd_run(root: Path, branch: str, base: str, timeout: int | None = None, wait: float = 0,
             reuse: bool = False) -> int:
     try:
         common_git = common_dir(root)
     except GitError as e:
         return _fail("git_error", str(e))
     ledger = common_git.parent / LEDGER
+    if timeout is None:
+        timeout = default_timeout(ledger)
+    attempt = _Attempt(ledger, branch, base)
+    with _TERM.installed():
+        try:
+            return _run_in_slot(root, common_git, attempt, branch, base, timeout, wait, reuse)
+        except Terminated:
+            # Raised through suite_lock, so pytest is gone and the locks are free by now.
+            return attempt.fail("interrupted", "stopped by TERM")
+
+
+def _run_in_slot(root: Path, common_git: Path, attempt: _Attempt, branch: str, base: str,
+                 timeout: int, wait: float, reuse: bool) -> int:
     try:
-        with suite_lock(ledger, branch, wait, lock_keys(root, branch)) as keys:
-            return _run_locked(root, common_git, ledger, branch, base, timeout, keys,
+        with suite_lock(attempt.ledger, branch, wait, lock_keys(root, branch)) as keys:
+            return _run_locked(root, common_git, attempt, branch, base, timeout, keys,
                                reuse=reuse)
     except SuiteLocked as e:
         h = e.holder
@@ -599,16 +787,16 @@ def cmd_run(root: Path, branch: str, base: str, timeout: int, wait: float = 0,
         if h and not _alive(h.get("pid")):
             who += (" (that process has exited; its pytest is still running and holds the "
                     "lock until it finishes)")
-        return _fail("suite_locked", f"another suite is running: {who}. Retry later, or pass "
-                     "--wait SECONDS to queue behind it.", holder=h, branch=branch,
-                     waited_s=wait)
+        return attempt.fail("suite_locked", f"another suite is running: {who}. Retry later, or "
+                            "pass --wait SECONDS to queue behind it.", holder=h, waited_s=wait)
 
 
 def _holder_view(h: dict) -> dict:
     pid = h.get("pid") if h else None
     return {"branch": h.get("branch") if h else None,
             "started_at": h.get("started_at") if h else None, "pid": pid,
-            "pid_alive": _alive(pid) if pid is not None else None}
+            "pid_alive": _alive(pid) if pid is not None else None,
+            "progress": live_progress(h.get("log")) if h else None}
 
 
 def _probe(target: Path) -> bool:
@@ -638,7 +826,9 @@ def cmd_status(root: Path, branch: str | None = None) -> int:
     that has not named itself) the list is empty and the top-level fields are null. The
     top-level branch / started_at / pid / pid_alive name the oldest holder, as before.
     pid_alive false means the run that took the lock has exited while its pytest still holds
-    it. With --branch B it asks only B's own lock (every spelling of B takes one lock): exit 0
+    it. progress (live_progress) is null until pytest starts and for a run of a copy older than
+    2026-12-23, whose record names no log. With --branch B it asks only B's own lock (every
+    spelling of B takes one lock): exit 0
     means B's lock is free. B may still not start: a run from a copy made before S11 holds
     the ledger exclusively and refuses every new run (Fable r1 F3).
     LIMIT: the probe holds the lock for an instant, so a `run` started at that same instant
@@ -738,105 +928,108 @@ def _gate_verdict(cross_model_gate, merge_chain, main: Path, base_sha: str, tip_
     return None, v.message
 
 
-def _run_locked(root: Path, common_git: Path, ledger: Path, branch: str, base: str,
-                timeout: int, keys: list[str] | None = None, reuse: bool = False) -> int:
-    keys = keys or [branch]
+def _run_locked(root: Path, common_git: Path, attempt: _Attempt, branch: str, base: str,
+                timeout: int, keys: list[str], reuse: bool = False) -> int:
+    ledger = attempt.ledger
     base_sha = resolve_commit(root, base)
     tip_sha = resolve_commit(root, branch)
     if base_sha is None or tip_sha is None:
         missing = base if base_sha is None else branch
-        return _fail("git_error", f"{missing} is not a commit in {root}")
+        return attempt.fail("git_error", f"{missing} is not a commit in {root}")
     try:
         stale = stack_check.check(str(root), branch, base_sha)  # codify #3
     except stack_check.StackCheckError as e:
-        return _fail("git_error", str(e))
+        return attempt.fail("git_error", str(e))
     if stale:
-        return _fail("stale_stack", stack_check.format_refusals(branch, stale),
-                     parents=[r.parent for r in stale])
+        return attempt.fail("stale_stack", stack_check.format_refusals(branch, stale),
+                            parents=[r.parent for r in stale])
     try:
         tree = merged_tree(root, base_sha, tip_sha)
     except Conflict as e:
-        return _fail("merge_conflict", f"merge conflict in: {', '.join(e.paths)}",
-                     paths=e.paths)
+        return attempt.fail("merge_conflict", f"merge conflict in: {', '.join(e.paths)}",
+                            paths=e.paths)
     except GitError as e:
-        return _fail("git_error", str(e))
+        return attempt.fail("git_error", str(e))
     ct = _git(root, "commit-tree", tree, "-p", base_sha, "-p", tip_sha, "-m",
               f"suite_record: merge {branch} into {base}", env=_IDENT)
     if ct.returncode != 0:
-        return _fail("git_error", f"git commit-tree failed: {ct.stderr.strip()}")
+        return attempt.fail("git_error", f"git commit-tree failed: {ct.stderr.strip()}")
     merged_commit = ct.stdout.strip()
     ids = {"tree": tree, "branch": branch, "base": base, "base_sha": base_sha,
            "branch_tip": tip_sha, "merged_commit": merged_commit}
+    attempt.ids = ids
     refuse, gate = gate_verdict(common_git.parent, base_sha, tip_sha, merged_commit)
     if refuse:
-        return _fail(refuse, gate, **ids)
+        return attempt.fail(refuse, gate)
     if reuse:
         # After the stack check, the merge and the gate, all unchanged: reuse skips pytest
         # only. The key is this merge's (tree, base_sha), with base_sha resolved just above.
         try:
             hit = find_pass(ledger, reuse_key(tree, base_sha))
         except LedgerError as e:
-            return _fail("ledger_unreadable", str(e), **ids)
+            return attempt.fail("ledger_unreadable", str(e))
         if hit is not None:
             return _out({"status": "ok", "action": "run", **ids, "recorded": False,
                          "reused": True, "reused_row": {k: hit.get(k) for k in REUSED_FIELDS},
                          "ledger": str(ledger), "gate": gate}, 0)
 
+    _TERM.hold()        # until _run_pytest has pytest's pid
     tmp = Path(tempfile.mkdtemp(prefix="suite-record-"))
     wt = tmp / "wt"
     admin = None
     try:
         add = _git(root, "worktree", "add", "--detach", str(wt), merged_commit)
         if add.returncode != 0:
-            return _fail("git_error", f"git worktree add failed: {add.stderr.strip()}", **ids)
+            return attempt.fail("git_error", f"git worktree add failed: {add.stderr.strip()}")
         # Read git's record of this worktree now, before the merged tree's code runs in it:
         # that code can rewrite wt/.git, so it must not choose what cleanup deletes.
         admin = admin_dir(wt, common_git)
-        junit, log = tmp / "junit.xml", tmp / "pytest.log"
-        start = time.monotonic()
+        junit, log = tmp / "junit.xml", live_log_path(ledger, branch)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        prune_logs(log.parent, KEEP_LOGS - 1)
+        attempt.log, attempt.started = log, time.monotonic()
         fds = tuple(fd for fd in [held_fd(branch_target(ledger, k)) for k in keys]
                     + [shared_fd(ledger)] if fd is not None)
 
         def noted(pid: int) -> None:
             for k in keys:
-                _note_pytest_pid(ledger, pid, k)
+                _note_pytest_pid(ledger, pid, k, log)
         rc = _run_pytest(wt, junit, log, timeout, keep_fds=fds, on_start=noted)
-        duration = round(time.monotonic() - start, 1)
+        _TERM.hold()
+        duration = round(time.monotonic() - attempt.started, 1)
         if rc is None:
-            return _fail("timeout", f"timeout after {timeout} s", duration_s=duration, **ids)
+            return attempt.fail("timeout", f"timeout after {timeout} s", duration_s=duration)
         counts = parse_junit(junit)
         cases = junit_cases(junit)
         skips = cases["skips_by_reason"]
-        # Every failing test by name: the log and report die with the temp dir, and the
-        # 15-line output_tail named 14 of S12's 19 failures (ORG ae route, 2026-11-30).
+        # Every failing test by name: the report dies with the temp dir, and the 15-line
+        # output_tail named 14 of S12's 19 failures (ORG ae route, 2026-11-30).
         common = {"returncode": rc, "duration_s": duration, "output_tail": _tail(log),
-                  **ids, **(counts or {}), "skips_by_reason": skips,
+                  **(counts or {}), "skips_by_reason": skips,
                   "failing": cases["failing"]}
         if rc == 5:
-            return _fail("pytest_exit_5", "pytest exit 5: collected 0 tests", **common)
+            return attempt.fail("pytest_exit_5", "pytest exit 5: collected 0 tests", **common)
         if counts is None:
-            return _fail("no_report", f"pytest exit {rc} wrote no readable JUnit report",
-                         **common)
+            return attempt.fail("no_report", f"pytest exit {rc} wrote no readable JUnit report",
+                                **common)
         # The report is the evidence, not the exit code: a hook can force exit 0.
         if counts["failed"] or counts["errors"]:
-            return _fail("tests_failed",
-                         f"{counts['failed']} failed, {counts['errors']} errors, "
-                         f"{counts['passed']} passed", **common)
+            return attempt.fail("tests_failed",
+                                f"{counts['failed']} failed, {counts['errors']} errors, "
+                                f"{counts['passed']} passed", **common)
         if rc != 0:
-            return _fail(f"pytest_exit_{rc}", f"pytest exit {rc}", **common)
+            return attempt.fail(f"pytest_exit_{rc}", f"pytest exit {rc}", **common)
         if counts["collected"] <= 0:
-            return _fail("zero_collected", "collected 0 tests", **common)
+            return attempt.fail("zero_collected", "collected 0 tests", **common)
         if counts["skipped"] >= counts["collected"]:
-            return _fail("all_skipped", f"all {counts['collected']} collected tests skipped",
-                         **common)
+            return attempt.fail("all_skipped", f"all {counts['collected']} collected tests skipped",
+                                **common)
         row = {"kind": "suite", "verdict": "pass", **ids, **counts, "skips_by_reason": skips,
                "duration_s": duration,
                "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "tool_version": TOOL_VERSION}
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        with file_lock(append_target(ledger), timeout=60), \
-                ledger.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        append_row(ledger, row)
+        log.unlink(missing_ok=True)
         return _out({"status": "ok", "action": "run", **row, "recorded": True,
                      "ledger": str(ledger), "gate": gate}, 0)
     finally:
@@ -889,7 +1082,9 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run")
     run.add_argument("--branch", required=True)
     run.add_argument("--base", default=DEFAULT_BASE)
-    run.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    run.add_argument("--timeout", type=int, default=None,
+                     help=f"seconds pytest may run (default: {LIMIT_FACTOR} times the longest of "
+                          f"the last {RECENT_PASSES} passes, at least {DEFAULT_TIMEOUT})")
     run.add_argument("--wait", type=_nonneg, default=0.0,
                      help="seconds to queue behind a running suite (default 0: refuse)")
     run.add_argument("--reuse", action="store_true",

@@ -135,7 +135,7 @@ def test_a_second_run_refuses_and_names_the_holder(sr, repo, lockdir, tmp_parent
     assert out["holder"]["branch"] == "feat"
     assert out["holder"]["started_at"]
     assert "feat" in out["message"] and str(holder.pid) in out["message"]
-    assert _rows(repo) == []
+    assert [r["verdict"] for r in _rows(repo)] == ["refused"]
     # Refused before any work: no temp worktree was created.
     assert list(tmp_parent.iterdir()) == []
 
@@ -172,7 +172,7 @@ def test_wait_that_expires_refuses_with_the_holder(sr, repo, lockdir, tmp_parent
     assert out["code"] == "suite_locked"
     assert out["holder"]["pid"] == holder.pid
     assert waited >= 0.4
-    assert _rows(repo) == []
+    assert [r["verdict"] for r in _rows(repo)] == ["refused"]
 
 
 def test_the_holder_record_names_this_run_while_it_runs(sr, repo, lockdir, tmp_parent,
@@ -591,7 +591,7 @@ def test_an_old_copy_run_still_excludes_a_new_run(sr, repo, lockdir, tmp_parent,
         old.kill()
         old.wait()
     assert code == 1 and out["code"] == "suite_locked"
-    assert _rows(repo) == []
+    assert [r["verdict"] for r in _rows(repo)] == ["refused"]
 
 
 def test_a_new_run_holds_the_old_lock_shared_so_an_old_copy_sees_it_held(sr, repo, lockdir):
@@ -670,7 +670,7 @@ def test_every_spelling_of_a_running_branch_is_refused(sr, repo, lockdir, tmp_pa
         holder.wait()
     assert code == 1 and out["code"] == "suite_locked", out
     assert out["holder"]["pid"] == holder.pid
-    assert _rows(repo) == []
+    assert [r["verdict"] for r in _rows(repo)] == ["refused"]
 
 
 def test_lock_keys_name_the_canonical_ref(sr, repo):
