@@ -686,6 +686,40 @@ def test_a_repo_with_no_main_is_not_a_failed_read(tmp_path, repo):
     assert check(tmp_path, repo, [], "trunk")["rounds"] == 1
 
 
+@pytest.mark.parametrize("how,said", [
+    ("nonzero exit", "exit 128"),
+    ("timeout", f"timed out after {rr.GIT_TIMEOUT} s or could not start"),
+    ("cannot start", f"timed out after {rr.GIT_TIMEOUT} s or could not start"),
+])
+def test_the_refusal_says_how_the_read_failed(tmp_path, repo, monkeypatch, how, said):
+    rows, branch = case_squash(repo)
+    _fail_read(monkeypatch, repo, rows, ("cherry",), how)
+    assert f"(subcommand cherry: {said})" in check(tmp_path, repo, rows, branch)["problem"]
+
+
+def test_a_same_name_row_counts_when_git_cannot_say_its_squash_landed(tmp_path, repo):
+    """A pruned reviewed commit, and a repo with no main: the branch name alone counts the row."""
+    rows = capped(repo)
+    commit(repo, "f.txt", "v3\n")
+    pruned = "%040x" % 7
+    gone = [dict(rows[0], head=pruned)]
+    assert check(tmp_path, repo, gone, "feat-x")["rounds"] == 2
+    assert rr.Lineage(repo, rows[0]["head"]).squash_landed(pruned) is False
+    assert rr.Lineage(repo, rows[0]["head"]).squash_landed(rows[0]["head"]) is False
+    sh(repo, "branch", "-M", "main", "trunk")
+    assert check(tmp_path, repo, rows, "feat-x")["rounds"] == 4
+
+
+def test_one_count_makes_no_git_read_twice(tmp_path, repo, monkeypatch):
+    rows, branch = case_same_name_recut_and_nothing_landed(repo)
+    seen, real = [], rr._run
+    monkeypatch.setattr(rr, "_run", lambda root, *a, stdin=None: (
+        seen.append((a, stdin)), real(root, *a, stdin=stdin))[1])
+    assert check(tmp_path, repo, rows, branch)["rounds"] == 4
+    twice = [a for i, a in enumerate(seen) if a in seen[:i]]
+    assert seen and twice == []
+
+
 # ------------------------------------------------------------------- a folder that is no repo
 def _name_only_rows():
     return [{"branch": "feat", "tree": c * 40, "head": None} for c in "ba"]

@@ -142,6 +142,13 @@ def test_refuses_send_without_audit_pii_record(work, sent, capsys, name, setup, 
         assert ("could not be read" in err) is (name == "an unreadable ledger")
 
 
+def test_a_covered_or_audited_review_gets_an_empty_refusal(work):
+    """The text of a refusal, so "nothing to refuse" is "" and not None."""
+    assert cv.refuse_without_audit(work, ["output/swarm-010126/brief.md"], tree(work)) == ""
+    clean(work)
+    assert cv.refuse_without_audit(work, [], tree(work)) == ""
+
+
 def test_a_record_in_the_main_checkout_covers_its_worktree(work, sent, tmp_path):
     clean(work)
     sh(work, "checkout", "-q", "main")
@@ -213,6 +220,20 @@ def test_every_claim_sent_gets_its_verdict(tmp_path, name, text, want):
     assert [c["verdict"] for c in got] == want
     assert [(c["claim"], c["text"]) for c in got] == [(1, CLAIMS[0]), (2, CLAIMS[1])]
     assert cv.has_findings_block(report) and cv.parse_findings(report) == []
+
+
+UNPROVEN_2 = {"claim": 2, "text": "t", "verdict": "UNPROVEN", "why": ""}
+
+
+@pytest.mark.parametrize("claims,taken,ids", [
+    ([UNPROVEN_2], ["C2-claim"], ["C2"]),
+    ([UNPROVEN_2], ["C2", "C2-claim"], ["C2-claim-claim"]),
+    ([UNPROVEN_2, UNPROVEN_2], [], ["C2", "C2-claim"]),
+], ids=["only the longer id is taken", "both are taken", "one number twice"])
+def test_no_two_findings_of_a_row_share_an_id(claims, taken, ids):
+    """finding_write.py addresses a finding by its id. Kept above the tests that run a whole
+    review: a wrong loop condition ends here in a failure and there in an endless loop."""
+    assert [f["id"] for f in cv.unproven_findings(claims, [{"id": t} for t in taken])] == ids
 
 
 def review(root, monkeypatch, body, claims=CLAIMS, mode="verify", rc=0, write=True):
