@@ -335,6 +335,87 @@ def test_sanitize(raw, clean):
     assert ds.sanitize(raw) == clean
 
 
+# A company or person named like a domain keeps its name; what a name cell must never pass
+# on (emails, phones, URLs, paths, meeting hosts) still goes.
+@pytest.mark.parametrize("raw,clean", [
+    ("zorp.ai", "zorp.ai"),
+    ("Zorp.AI", "Zorp.AI"),
+    ("zorp.app", "zorp.app"),
+    ("zorp.so", "zorp.so"),
+    ("zorp.com", "zorp.com"),
+    ("zorp-labs.io", "zorp-labs.io"),
+    ("Northwind (zorp.ai)", "Northwind (zorp.ai)"),
+    ("Jordan Sample, zorp.ai", "Jordan Sample, zorp.ai"),
+    ("Acme AI", "Acme AI"),
+    ("Acme — Northwind", "Acme - Northwind"),
+    ("Jordan jordan@zorp.ai", "Jordan"),
+    ("jordan@mail.zorp.ai", ""),
+    ("jordan @ zorp.ai", "jordan @"),
+    ("Jordan @zorp.ai", "Jordan @"),
+    ("jordan(at)zorp.ai", "jordan(at)"),
+    ("Jordan foo/zorp.ai", "Jordan foo/"),
+    ("Jordan foo\\zorp.ai", "Jordan foo\\"),
+    ("[zorp.ai] founder", "[zorp.ai] founder"),
+    ("Jordan 415-555-0134", "Jordan"),
+    ("https://zorp.ai", ""),
+    ("https://zorp.ai/jobs", ""),
+    ("mailto:jordan@zorp.ai", ""),
+    ("zorp.ai/jobs", ""),
+    ("zorp.ai/", ""),
+    ("www.zorp.ai", ""),
+    ("Acme meet.zorp.ai", "Acme"),
+    ("Acme output/zorp.ai/notes.md", "Acme"),
+    ("Acme /Users/jordan/zorp.ai", "Acme"),
+    ("Acme ~/zorp.ai", "Acme"),
+    ("Acme notes.pdf", "Acme"),
+    ("Acme $95K", "Acme"),
+])
+def test_sanitize_name(raw, clean):
+    assert ds.sanitize_name(raw) == clean
+
+
+def test_a_domain_shaped_name_shows_in_every_name_cell_and_only_there(repo):
+    d = repo / "data"
+    pipe = d / "job-pipeline.md"
+    pipe.write_text(pipe.read_text(encoding="utf-8")
+                    .replace("| Acme AI |", "| zorp.ai |")
+                    .replace("| Globex |", "| northwind.app |")
+                    .replace("Panel interview", "Panel interview at hooli.io"), encoding="utf-8")
+    todos = d / "job-todos.md"
+    todos.write_text(todos.read_text(encoding="utf-8")
+                     .replace("@ Acme AI", "@ zorp.ai")
+                     .replace("Follow up: Casey Doe", "Follow up: umbrella.so"), encoding="utf-8")
+    text = ds.build_snapshot(repo, TODAY)
+    head = text.split("\n## ")[0]
+    assert "Priority companies: Initech, northwind.app, zorp.ai" in head
+    assert "umbrella.so" in head.split("Priority people:")[1]
+    assert "- zorp.ai - Deployment Lead" in _section(text, 1)
+    assert "- northwind.app - Ops Manager" in text
+    assert "[pipeline] zorp.ai: Panel interview" in _section(text, 2)
+    assert "follow up with umbrella.so:" in _section(text, 2)
+    assert "- Jordan Lee (zorp.ai) |" in _section(text, 3)
+    assert "hooli.io" not in text      # a free-text cell still loses its domains
+
+
+@pytest.mark.parametrize("name", ["Jordan https://zorp.ai/jordan", "Jordan zorp.ai/jordan"])
+def test_a_url_in_a_person_name_is_not_rebuilt_by_the_priority_list(name):
+    """The list splits "A/B" names on the slash, which cuts a URL into a bare domain."""
+    todos = {"due_soon": [{"due": TODAY, "task": "", "follow_up":
+                           {"name": name, "company": "", "action": "send notes"}}],
+             "waiting": {}, "stale_count": 0}
+    assert "zorp.ai" not in ds.render(TODAY, [], [], todos, [])
+
+
+@pytest.mark.parametrize("name,people", [
+    ("Jordan Sample", ["Jordan Sample"]),
+    ("Jordan Sample/Casey Doe", ["Jordan Sample", "Casey Doe"]),
+    ("Jordan Sample (Acme)/Casey Doe", ["Jordan Sample", "Casey Doe"]),
+    ("zorp.ai", ["zorp.ai"]),
+])
+def test_the_priority_list_has_one_entry_per_person(name, people):
+    assert ds._list_people(name) == people
+
+
 def test_sanitize_truncates_on_a_word():
     out = ds.sanitize("word " * 50, limit=20)
     assert out == "word word word word..."

@@ -33,8 +33,9 @@ figure of four or more digits, so "PST 2pm" stays; K-shorthand like "9K" or "1.5
 thousands grouped by comma, dot, apostrophe or any space, and ranges of any of these; a
 bare figure grouped in threes by any of those separators, or of 5+ digits); URLs of any
 scheme with "://" or a mailto, tel, sms, data, urn, geo or magnet URI, and domains with
-a path; and file paths (a known repo directory, an extension from a fixed list of common
-document, image, media, archive and calendar types, three or more segments, Unix
+a path (a company or person name cell keeps a plain "name.tld", because that is how some
+companies are named); and file paths (a known repo directory, an extension from a fixed
+list of common document, image, media, archive and calendar types, three or more segments, Unix
 absolute with two or more segments or a bare system root like /tmp, Windows, UNC; an
 absolute path's inner segments may hold spaces, "My Drive/notes", but its last segment
 ends at the first space, since what follows cannot be told from prose). It is a pattern
@@ -105,12 +106,20 @@ _ISO_DATE = re.compile(r"(\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b
 _CODES = ("USD|EUR|GBP|CAD|AUD|NZD|CHF|JPY|CNY|INR|SGD|HKD|SEK|NOK|DKK|MXN|BRL|ZAR|RUB"
           "|KRW|ILS|AED|PLN|CZK|TRY")
 
+_TLD = (r"\.(?:com|ai|io|co|org|net|dev|app|so|us|me|ly|gg|tv|fm"
+        r"|xyz|info|biz|uk|ca|de|fr|eu)\b")
+_BARE_DOMAIN = re.compile(r"\b[\w-]+(?:\.[\w-]+)*" + _TLD, re.IGNORECASE)
+# In a name cell "zorp.ai" is the company's name. A host with a subdomain ("meet.zorp.ai")
+# is an address there too, and goes; so does a domain that an at sign, a slash or a closing
+# bracket stands before ("jordan @ zorp.ai", "foo/zorp.ai", "jordan(at)zorp.ai").
+_NAME_DOMAIN = re.compile(r"\b[\w-]+(?:\.[\w-]+)+" + _TLD
+                          + r"|(?:(?<=@ )|(?<=[@/\\)]))[\w-]+" + _TLD, re.IGNORECASE)
+
 _SCRUB = [
     re.compile(r"[\w.+'-]+@(?:\[[^\]\s]+\]|[\w-]+(?:\.[\w-]+)*)"),         # email, any host form
     re.compile(r"\b[a-zA-Z][\w+.-]*://[^\s)]+"),                        # url, any scheme
     re.compile(r"\b[\w-]+(?:\.[\w-]+)+/[^\s)]*"),                       # domain with a path
-    re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.(?:com|ai|io|co|org|net|dev|app|so|us|me|ly|gg|tv|fm"
-               r"|xyz|info|biz|uk|ca|de|fr|eu)\b", re.IGNORECASE),     # bare domain
+    _BARE_DOMAIN,
     re.compile(r"(?:~|\b(?:output|data|tools|coaching|framework|memory|docs|tests))"
                r"(?:(?: [\w.-]+)*/[\w.-]*)+"),                          # repo or ~ path, spaced segments
     re.compile(r"\b[\w./-]+\.(?:" + _EXTENSIONS + r")\b", re.IGNORECASE),     # file name
@@ -137,6 +146,7 @@ _SCRUB = [
     re.compile(r"\b\d{1,3}(?:[.'\u00a0\u202f\u2009\u2007 ]\d{3})+\b"),               # "120 000", "1.000.000", "120'000"
     re.compile(r"\b\d{5,}\b"),                                          # long figure or id
 ]
+_SCRUB_NAME = [_NAME_DOMAIN if rx is _BARE_DOMAIN else rx for rx in _SCRUB]
 # A URI without "//" goes first, before the phone pass can empty "tel:+1415...".
 _URI = re.compile(r"\b(?:mailto|tel|sms|data|urn|geo|magnet):[^\s)]+", re.IGNORECASE)
 # Any phone shape: 9+ digits joined by spaces, dots, dashes or brackets, optional +.
@@ -154,14 +164,14 @@ def _strip_phones(s: str) -> str:
                    for part in _ISO_DATE.split(s))
 
 
-def sanitize(text: str, limit: int = MAX_ACTION_CHARS) -> str:
+def sanitize(text: str, limit: int = MAX_ACTION_CHARS, scrub: list = _SCRUB) -> str:
     """Strip private tokens, replace dashes, collapse whitespace, truncate on a word."""
     s = (text or "").replace("—", "-").replace("–", "-")
     # Collapse every whitespace run first, so no rule has to allow "USD  950" or a tab
     # (round 24). No-break spaces survive: they are thousands separators, not runs.
     s = re.sub(r"[^\S\u00a0\u202f\u2009\u2007]+", " ", s)
     s = _strip_phones(_URI.sub("", s))
-    for rx in _SCRUB:
+    for rx in scrub:
         s = rx.sub("", s)
     s = re.sub(r"[\s,;-]+\)", ")", s)
     s = re.sub(r"\(\s*\)", "", s)
@@ -170,6 +180,11 @@ def sanitize(text: str, limit: int = MAX_ACTION_CHARS) -> str:
     if len(s) > limit:
         s = s[:limit].rsplit(" ", 1)[0].rstrip(" ,;-") + "..."
     return s
+
+
+def sanitize_name(text: str) -> str:
+    """sanitize() for a company or person name, which may itself look like a domain."""
+    return sanitize(text, 60, _SCRUB_NAME)
 
 
 def _fmt(d: date) -> str:
@@ -219,13 +234,21 @@ def _last_interaction(contact: dict, today: date) -> date | None:
 
 
 def _who(name: str, company: str) -> str:
-    c = sanitize(company, 60)
-    return sanitize(name, 60) + (f" ({c})" if c else "")
+    c = sanitize_name(company)
+    return sanitize_name(name) + (f" ({c})" if c else "")
 
 
 def _list_name(text: str) -> str:
     """Name for the priority list: parenthetical notes dropped ("Acme (former)")."""
-    return sanitize(re.sub(r"\s*\([^)]*\)", "", text), 60)
+    return sanitize_name(re.sub(r"\s*\([^)]*\)", "", text))
+
+
+def _list_people(name: str) -> list[str]:
+    """One entry per person of an "A/B" name. The split cuts a URL into a bare domain, so
+    the parts of a name with a slash lose their domains as free text does."""
+    if "/" not in name:
+        return [_list_name(name)]
+    return [sanitize(_list_name(n), 60) for n in name.split("/")]
 
 
 def classify_todos(active: list, today: date, contacts: dict) -> dict:
@@ -301,7 +324,7 @@ def render(today: date, in_process: list, on_radar: list, todos: dict,
                        | {_list_name(r["company"]) for r in waiting})
     names = [r["name"] for r in waiting] + [e["follow_up"]["name"]
                                             for e in todos["due_soon"] if e["follow_up"]]
-    people = sorted({_list_name(n) for name in names for n in name.split("/")})
+    people = sorted({p for name in names for p in _list_people(name)})
     L = [
         f"# Job search snapshot - {_fmt(today)}",
         "",
@@ -318,7 +341,7 @@ def render(today: date, in_process: list, on_radar: list, todos: dict,
         "",
     ]
     for e in in_process:
-        L.append(f"- {sanitize(e['company'], 60)} - {sanitize(e['role'], 70)} | "
+        L.append(f"- {sanitize_name(e['company'])} - {sanitize(e['role'], 70)} | "
                  f"stage: {sanitize(e['stage'], MAX_STAGE_CHARS)} | "
                  f"next: {_action_or_none(e['next_action'])}")
     if not in_process:
@@ -326,7 +349,7 @@ def render(today: date, in_process: list, on_radar: list, todos: dict,
     if on_radar:
         L += ["", f"On the radar, not yet in process ({len(on_radar)}):"]
         for r in on_radar:
-            L.append(f"- {sanitize(r['company'], 60)} - {sanitize(r['role'], 70)} | "
+            L.append(f"- {sanitize_name(r['company'])} - {sanitize(r['role'], 70)} | "
                      f"stage: {sanitize(r['stage'], MAX_STAGE_CHARS)} | "
                      f"next: {_action_or_none(r['next_action'])}")
 
@@ -334,7 +357,7 @@ def render(today: date, in_process: list, on_radar: list, todos: dict,
               f"from the last {OVERDUE_LOOKBACK_DAYS}", ""]
     for u in upcoming:
         d = datetime.strptime(u["date"], "%Y-%m-%d").date()
-        L.append(f"- {_fmt(d)} [pipeline] {sanitize(u['company'], 60)}: "
+        L.append(f"- {_fmt(d)} [pipeline] {sanitize_name(u['company'])}: "
                  f"{_action_or_none(u['next_action'])}")
     for e in todos["due_soon"]:
         flag = " OVERDUE" if e["due"] < today else ""
