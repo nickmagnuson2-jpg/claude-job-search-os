@@ -21,7 +21,8 @@ The branch is never deleted.
 LIMIT. "No swarm window is open" is read from the swarm launch records. It does not cover a
 session outside a swarm's section list (a lane), or one that works on after its swarm's ends_at.
 
-Exit 0 removed, or a dry run; 1 refused; 2 usage error. Output is one JSON object.
+Exit 0 removed, or a dry run; 1 refused; 2 usage error. Output is one JSON object; the dry run's
+counts go to stderr.
 """
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import count_report  # noqa: E402
 import swarm_events  # noqa: E402
 import swarm_lessons_write as lessons  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
@@ -205,8 +207,10 @@ def dry_run(main: Path) -> dict:
     rows = [check(main, w, []) for w in linked(main)]
     for v in rows:
         v["files"] = len(v["files"])
-    return {"count": len(rows), "passed": sum(not v["refused"] for v in rows),
-            "refused_for_all": windows, "worktrees": rows}
+    refused = sum(bool(v["refused"]) for v in rows)
+    count_report.report("linked worktrees git lists, included = nothing of their own refuses them",
+                        len(rows), len(rows) - refused, {"refused": refused}, file=sys.stderr)
+    return {"refused_for_all": windows, "worktrees": rows}
 
 
 def main(argv: list[str] | None = None, root: Path | None = None) -> int:

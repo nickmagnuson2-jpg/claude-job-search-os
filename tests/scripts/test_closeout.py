@@ -309,15 +309,17 @@ def test_the_dry_run_gives_one_verdict_per_linked_worktree_and_writes_nothing(re
     gone = repo.add("gone")
     subprocess.run(["rm", "-r", str(gone)], check=True)
     before = sorted(str(p) for p in repo.main.rglob("*") if ".git" not in p.parts)
-    code, out = run(repo, capsys)
-    assert code == 0
+    code = closeout.main([], root=repo.main)
+    text = capsys.readouterr()
+    out = json.loads(text.out)
+    assert code == 0 and "population 3 | included 1 | excluded: refused 2" in text.err
     got = {Path(v["path"]).name: v for v in out["worktrees"]}
     assert set(got) == {"wt", "unlanded", "gone"}
     assert got["wt"]["refused"] == [] and got["wt"]["landed"] is True
     only(got["unlanded"]["refused"], "not on GitHub")
     assert got["unlanded"]["landed"] is False
     only(got["gone"]["refused"], "folder is missing")
-    assert out["count"] == 3 and out["passed"] == 1
+    assert out["refused_for_all"] == []
     assert sorted(str(p) for p in repo.main.rglob("*") if ".git" not in p.parts) == before
     assert repo.wt.is_dir() and unlanded.is_dir()
 
