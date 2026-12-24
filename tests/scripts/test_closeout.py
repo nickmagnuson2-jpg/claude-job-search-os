@@ -12,11 +12,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import closeout  # noqa: E402
+import learning_ledger  # noqa: E402
 
 LEDGER = "tools/.cross-model-ledger.jsonl"
 WHY = ["--why", "superseded", "--evidence", "ruling Q1"]
 LESSON = ["--lesson", "1223:1"]
 NOT_BACKED_UP = "not in the pushed backup"
+DISPOSITION = learning_ledger.make_disposition("drop", "a reason long enough", "s6-abc123",
+                                               "2026-12-23T10:00:00+00:00")
 
 
 def git(cwd, *args):
@@ -50,7 +53,8 @@ class Repo:
         row = {"at": "2026-12-23T10:00:00+00:00", "swarm": "1223", "session": "s6-abc123",
                "kind": "mistake", "lesson": "a lesson that is long enough"}
         lessons.write_text("\n".join(map(json.dumps, (
-            row, {**row, "kind": "bogus"}, {**row, "type": "dispose"}))) + "\n")
+            row, {**row, "kind": "bogus"}, {**row, "type": "dispose", "line": 1, "lesson_sha": "a" * 16,
+                                        "disposition": DISPOSITION}))) + "\n")
         # The private backup: its own git folder over the main checkout.
         self.backup = tmp / "backup.git"
         git(tmp, "init", "-q", "--bare", str(self.backup))
@@ -192,7 +196,7 @@ def test_a_reason_outside_the_list_is_a_usage_error(repo):
 @pytest.mark.parametrize("lesson", [
     None, "", "1223", "1223:x", "1223:0", "1223:9", "1299:1",
     "1223:2",       # a row that breaks the schema
-    "1223:3",       # a disposition, not a lesson
+    "1223:3",       # a valid disposition, not a lesson
 ])
 def test_refuses_without_lesson(repo, capsys, lesson):
     only(refused(repo, capsys, repo.wt, *([] if lesson is None else ["--lesson", lesson])),
@@ -239,10 +243,15 @@ def test_refuses_while_a_swarm_window_is_open(repo, capsys, ends, is_open):
     only(refused(repo, capsys, repo.wt, *LESSON), "window" if is_open else NOT_BACKED_UP)
 
 
-@pytest.mark.parametrize("name", [".env", ".env.local", "output/.ENV", ".secrets", ".secrets.d/key"])
+@pytest.mark.parametrize("name", [
+    ".env", ".env.local", "output/.ENV", ".secrets", ".secrets.d/key",
+    # The OAuth files .gitignore names by stem: a temp file and a Finder copy hold the token too.
+    "tools/gmail_token.json", "tools/gmail_token.json.tmp", "tools/gmail_token 2.json",
+    "tools/gmail_credentials.json", "tools/calendar_token.json",
+    "tools/calendar_write_token.json", "output/saved/gmail_token.json"])
 def test_refuses_a_secrets_file_and_never_reads_it(repo, capsys, name):
     p = repo.wt / name
-    p.parent.mkdir(exist_ok=True)
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("never-shown")
     p.chmod(0)              # reading it would raise PermissionError
     try:
@@ -267,6 +276,17 @@ def test_a_symlink_is_archived_as_a_link_and_not_followed(repo, capsys, target):
     copy = rec.parent / "files" / "link"
     assert copy.is_symlink() and os.readlink(copy) == str(to)
     assert json.loads(rec.read_text())["files"]["link"] == f"link to {to}"
+
+
+def test_an_archive_path_that_is_a_link_is_never_written_through(repo, capsys):
+    refused(repo, capsys, repo.wt, *LESSON)
+    dest = records(repo)[0].parent
+    elsewhere = repo.tmp / "elsewhere"
+    elsewhere.mkdir()
+    dest.with_name(dest.name + ".partial").symlink_to(elsewhere)
+    with pytest.raises(OSError):
+        closeout.main(["remove", str(repo.wt), *LESSON], root=repo.main)
+    assert list(elsewhere.iterdir()) == [] and repo.wt.is_dir()
 
 
 def test_refuses_a_nested_git_repo_among_the_ignored_files(repo, capsys):
@@ -330,3 +350,9 @@ def test_worktrees_with_one_folder_name_and_tip_get_their_own_archive(repo, caps
     for wt in (repo.wt, other):
         refused(repo, capsys, wt, *LESSON)
     assert {json.loads(r.read_text())["path"] for r in records(repo)} == {str(repo.wt), str(other)}
+
+
+def test_the_disposition_row_used_above_is_a_valid_one(repo):
+    """Otherwise the 1223:3 case is refused as broken, not as a disposition."""
+    rows = dict(closeout.lessons.read_rows(closeout.lessons.path_for(repo.main, "1223")))
+    assert closeout.lessons.is_event(rows[3]) and closeout.lessons.validate(rows[3]) == []

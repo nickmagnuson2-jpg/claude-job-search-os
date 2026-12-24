@@ -46,7 +46,10 @@ REASONS = ("superseded", "abandoned at round cap", "owner ruling", "blocked on d
            "scratch only", "other")
 ARCHIVE = Path("output") / "worktree-archive"
 CACHES = {"__pycache__", ".pytest_cache", ".mutation-cache"}
-SECRETS = (".env", ".secrets")      # name prefixes: never opened, copied or hashed
+# Name prefixes, never opened, copied or hashed. The OAuth stems are .gitignore's: a temp file or
+# a copy of a token holds the token too.
+SECRETS = (".env", ".secrets", "gmail_token", "gmail_credentials", "calendar_token",
+           "calendar_write_token")
 MAIN_REF = "refs/remotes/origin/main"
 BACKUP_REF = "refs/remotes/origin/master"
 
@@ -137,12 +140,13 @@ def lesson_problem(main: Path, ref: str | None) -> str | None:
 
 def archive(main: Path, v: dict, a: argparse.Namespace) -> Path:
     """Copy the ignored files, links as links, and write record.json. Returns its path. The
-    folder is built beside the old one and swapped in, so no copy goes through an old link."""
+    folder is built new each time and renamed at the end, so a stopped run leaves no record."""
     wt = Path(v["path"])
     key = hashlib.sha256(v["path"].encode("utf-8", "surrogateescape")).hexdigest()[:8]
     dest = main / ARCHIVE / f"{wt.name}-{key}-{v['tip'][:8]}"
     new = dest.with_name(dest.name + ".partial")
-    shutil.rmtree(new, ignore_errors=True)
+    if os.path.lexists(new):
+        shutil.rmtree(new)          # raises on a link, so nothing is written through one
     hashes = {}
     for f in v["files"]:
         copy = new / "files" / f
@@ -157,7 +161,8 @@ def archive(main: Path, v: dict, a: argparse.Namespace) -> Path:
         "landing_sha": landing_sha(main, v["tip"]) if v["landed"] else None,
         "why": a.why, "evidence": a.evidence, "lesson": a.lesson, "files": hashes,
     }, indent=1) + "\n", encoding="utf-8")
-    shutil.rmtree(dest, ignore_errors=True)
+    if os.path.lexists(dest):
+        shutil.rmtree(dest)
     new.rename(dest)
     return dest / "record.json"
 
