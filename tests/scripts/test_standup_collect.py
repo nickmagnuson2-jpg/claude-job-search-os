@@ -387,6 +387,9 @@ def test_two_calls_with_one_company_at_two_times_are_two_lines(tmp_path):
     "Prepare the chat 1/9",
     "You may 9 times out of ten skip the call",          # not the month
     "Interview with Janet 9 slides",                     # a name that starts like a month
+    "Call happened 1/9 2pm",                             # over, or a deadline
+    "Call was Fri 1/9 2:00 PM PT",
+    "Interview case due 1/9 2pm",
 ])
 def test_a_date_that_is_not_a_call_is_not_listed(tmp_path, text):
     assert _listed(_calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text))) == []
@@ -400,10 +403,70 @@ def test_a_date_that_is_not_a_call_is_not_listed(tmp_path, text):
     ("Next: video with Sam, Fri 1/9 8:00 AM PT", "8:00 AM PT"),
     ("Call with Sam Fri Jan 9 at 2:30 PM PT", "2:30 PM PT"),
     ("Interview January 9, 2pm", "2pm"),
+    ("Interview Jan 9th 2pm", "2pm"),
+    ("interview jan 9, 2pm", "2pm"),
+    ("Interview 1/9 at 2 p.m. with Sam", "2 pm"),
+    ("Interview at 2:30 P.M. on 1/9", "2:30 Pm"),
+    ("Interview 1/9 at noon", "12pm"),
+    ("Call confirmed 1/9 2pm", "2pm"),
+    ("Call scheduled 1/9", None),
 ])
 def test_other_words_for_a_call_and_a_written_month_are_read(tmp_path, text, clock):
     assert _listed(_calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text))) == [
         ("Acme", "2026-01-09", clock)]
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("Interview Friday 2pm", None),
+    ("Round 2 thu at 11:00-11:30 AM PT", None),
+    ("Slides for the 3pm call", None),
+    ("Interview TODAY 3:10pm PT", None),
+    ("Call 9 Jan 2pm", None),
+    ("Interview with Sam; Friday 2pm", "Friday 2pm"),
+    ("Sent notes 1/5, interview Friday 2pm", None),      # the date is the notes'
+    ("Interview Friday 2pm (confirmed 1/5)", None),      # the date is the confirmation's
+    ("Notes sent 1/5, call tomorrow (2pm)", None),
+    ("Sent notes 1/5, interview 2pm Friday", None),
+    ("Sent notes 1/5, interview 2pm on Friday", None),
+    ("Interview Friday 2 p.m.", "Interview Friday 2 pm"),
+    ("Interview Friday at noon", "Interview Friday at 12pm"),
+    ("Call 13/1 2pm", None),                             # no such month
+    ("Reply sent 1/5; call tomorrow at 2pm", "call tomorrow at 2pm"),
+])
+def test_a_call_with_a_clock_time_and_no_readable_date_is_shown_as_not_understood(tmp_path, text, shown):
+    """One line per such text, whatever the spelling, so a missed date is never silent."""
+    out = sc.calls_without_prep(_calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text)), "2026-01-08")
+    assert out["undated"] == [{"who": "Acme", "source": "data/job-pipeline.md", "text": shown or text}]
+    assert out["calls"] == [] and out["prepared"] == [] and out["unreadable"] == {}
+
+
+def test_undated_calls_are_read_from_all_three_files_with_a_prep_file_or_not(tmp_path):
+    out = sc.calls_without_prep(_calls_repo(
+        tmp_path, pipe=_pipe_row("Acme", stage="Screen Friday 9am"),
+        todo=_todo_row("Beta call Friday 10am") + _todo_row("Gamma", "Call moved to Friday 11am"),
+        contacts="| Lee Sample | Echo | PM | peer | 2026-01-01 | 2026-01-06 | — |\n",
+        log="### Lee Sample — Echo\n\n#### 2026-01-06 | email | booked\n"
+            "**Follow-up:** Call Friday noon or 1pm\n", files=["output/acme/010826-prep.md"]), "2026-01-08")
+    assert [(u["who"], u["text"]) for u in out["undated"]] == [
+        ("Acme", "Screen Friday 9am"), ("Beta call Friday 10am", "Beta call Friday 10am"),
+        ("Gamma", "Call moved to Friday 11am"), ("Lee Sample (Echo)", "Call Friday 12pm or 1pm")]
+
+
+@pytest.mark.parametrize("text", [
+    "Call Fri 1/2 2pm",                                  # a readable date outside the two days
+    "Call 1/2 (Fri) 2pm",
+    "Call Fri 2pm, 1/2",
+    "Call Fri 2pm on 1/2",
+    "1/2 interview at 2pm",
+    "Call 2pm Fri 1/2",
+    "Call 1/2, 2pm Friday",
+    "Friday 2pm call cancelled",
+    "Ship the deck Friday 2pm",                          # a time, no call
+    "Interview Friday",                                  # no clock time
+])
+def test_a_text_with_a_readable_date_or_without_a_timed_call_is_not_shown_as_undated(tmp_path, text):
+    out = sc.calls_without_prep(_calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text)), "2026-01-08")
+    assert out["undated"] == [] and out["calls"] == []
 
 
 def test_a_deadline_in_front_does_not_hide_the_call_in_the_same_text(tmp_path):
@@ -517,7 +580,7 @@ def test_the_collector_puts_the_list_in_its_output_and_a_crash_is_named(tmp_path
     monkeypatch.setattr(sc, "calls_without_prep", boom)
     out = sc.collect(root, "2026-01-08")
     assert out["calls_without_prep"] == {
-        "calls": [], "prepared": [], "unreadable": {"calls_without_prep": "RuntimeError: broken"}}
+        "calls": [], "prepared": [], "undated": [], "unreadable": {"calls_without_prep": "RuntimeError: broken"}}
     assert out["ok"] == ["a"]
 
 
@@ -527,3 +590,4 @@ def test_the_standup_skill_shows_the_list_above_everything_else():
     first = template[template.index("```markdown\n") + len("```markdown\n"):].splitlines()[0]
     assert "calls_without_prep" in first
     assert template.index("calls_without_prep") < template.index("## Morning Brief")
+    assert "calls_without_prep.undated" in template[:template.index("## Morning Brief")]

@@ -47,7 +47,9 @@ the brief, above automation health, the checkout nudge and the date header.** Th
 call of today and tomorrow in the pipeline, the open to-dos and the follow-up lines, and looks for
 its prep file. Do not rebuild the list yourself. One line per entry of `calls`, in its order; a
 `newest_prep` that is not null is a file of an earlier call, so name it as old. One line per entry of
-`unreadable`: an unread source is not "no calls". When both are empty, print nothing.
+`undated`: a text with a call and a clock time whose date the script could not read, so it may be
+today. One line per entry of `unreadable`: an unread source is not "no calls". When all three are
+empty, print nothing.
 
 **On `workstream_state.py` — the registry, and the one rule that makes it honest.**
 
@@ -735,6 +737,7 @@ Output the brief in this exact format:
 
 ```markdown
 [Per entry of calls_without_prep.calls: 🚨 **No prep file:** [who], [day] [time, or "time not given"] → `/prep-interview [company]` [If newest_prep: (newest is [newest_prep], from an earlier call)]]
+[Per entry of calls_without_prep.undated: ⚠️ Call date not understood: [who], "[text]" → write the date in [source]]
 [Per entry of calls_without_prep.unreadable: ⚠️ Calls not checked in [file]: [reason]]
 
 ## Morning Brief — [Today's date, spelled out: e.g., Tuesday, February 25]

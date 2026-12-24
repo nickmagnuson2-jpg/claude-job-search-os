@@ -24,14 +24,16 @@ sandboxes it. Read-only covers what this collector and its scripts write; a prob
 writes a file is that probe's defect.
 
 Output (stdout, one JSON object):
-  {"calls_without_prep": {"calls": [...], "prepared": [...], "unreadable": {file: reason}},
+  {"calls_without_prep": {"calls": [...], "prepared": [...], "undated": [...],
+                           "unreadable": {file: reason}},
    "target_date": "...", "ok": [names], "partial": [names], "failed": [names],
    "results": {name: {"rc": int, "data": <parsed JSON> | null, "text": <stdout if not JSON>,
                       "stderr": <last 2000 chars, only when rc != 0>}}}
 
 `calls_without_prep` is every call of the target date and the day after that has no prep file,
 soonest first (calls_without_prep below). It is read from the pipeline, the open to-dos and the
-contacts' newest follow-up lines; Google Calendar is not read here.
+contacts' newest follow-up lines; Google Calendar is not read here. `undated` is every text there
+with a call word and a clock time whose date the script cannot read ("Interview Friday 2pm").
 
 `partial` is a script that exited nonzero but printed parseable JSON (workstream_state exits 1
 when one of its probes errored): use its data and say what its stderr reports. `failed` is a
@@ -191,7 +193,7 @@ def collect(root: Path, target_date: str, read_only: bool = False) -> dict:
     try:
         calls = calls_without_prep(root, target_date)
     except Exception as e:  # noqa: BLE001 -- named in the output; it must not cost the brief
-        calls = {"calls": [], "prepared": [],
+        calls = {"calls": [], "prepared": [], "undated": [],
                  "unreadable": {"calls_without_prep": f"{type(e).__name__}: {e}"}}
     return {"calls_without_prep": calls, "target_date": target_date, "read_only": read_only,
             "ok": [n for n in results if n not in failed and n not in partial],
@@ -213,7 +215,7 @@ _TIME_RE = re.compile(
     r"(?:\s*[PMCE][SD]?T\b)?", re.I)
 # A date right after one of these is a deadline or a past action, not a call.
 _NOT_A_CALL_DATE_RE = re.compile(
-    r"(?:\b(?:by|before|until|after|since|from|sent|done|held)|~)\s*(?:on\s+)?"
+    r"(?:\b(?:by|before|until|after|since|from|sent|done|held|happened|was|due)|~)\s*(?:on\s+)?"
     r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s*)?$", re.I)
 # One of these between the call word and the date gives the date to something else.
 _OTHER_ACTION_RE = re.compile(
@@ -222,8 +224,14 @@ _OTHER_ACTION_RE = re.compile(
 _TIMED_CALL_RE = re.compile(r"\b(?:round|chat|coffee|zoom|video)\b", re.I)
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 _MONTH_DATE_RE = re.compile(
-    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?"
-    r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?![\d:])")
+    r"\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|(?-i:May)|June?|July?|Aug(?:ust)?"
+    r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
+    r"\s+(\d{1,2})(?:st|nd|rd|th)?(?![\d:]|\s*[ap]m\b)", re.I)
+# A day's name right before or right after a clock time, with no date between them.
+_DAY_NAME = (r"\b(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?"
+             r"|today|tonight|tomorrow)\b")
+_DAY_BEFORE_RE = re.compile(_DAY_NAME + r"[\s.,:()@]*(?:at\s+)?$", re.I)
+_DAY_AFTER_RE = re.compile(r"[\s,(]*(?:on\s+)?" + _DAY_NAME, re.I)
 
 
 def _event_ends(text: str) -> list[int]:
@@ -245,18 +253,42 @@ def _start_minutes(m: re.Match) -> int:
     return hour * 60 + int(m["m"] or 0) + (720 if half == "pm" else 0)
 
 
+def _undated_clock(clause: str, dates: list[re.Match]) -> bool:
+    """Has `clause` a clock time without a date: no date at all, or a day's name beside the time
+    and no date beside the two ("sent 1/5, interview Friday 2pm")?"""
+    for clock in _TIME_RE.finditer(clause):
+        if not dates:
+            return True
+        before = _DAY_BEFORE_RE.search(clause[:clock.start()])
+        after = _DAY_AFTER_RE.match(clause, clock.end())
+        if not (before or after):
+            continue
+        start = before.start() if before else clock.start()
+        end = after.end() if after else clock.end()
+        gaps = [clause[d.end():start] if d.end() <= start else clause[end:d.start()] for d in dates]
+        if not any(re.fullmatch(r"[\s.,(]*(?:on\s+)?", gap) for gap in gaps):
+            return True
+    return False
+
+
 def _calls_in(text: str, days: list[date]) -> list[dict]:
-    """Every call that `text` places on one of `days`: {date, time, minutes}.
+    """Every call that `text` places on one of `days`: {date, time, minutes}. A clause with a call's
+    clock time but no date this can read gives {date: None, time, text}, so no call is dropped
+    without a word.
 
     A date is a call's when its clause also has a call word, or when it has a clock time and
     the text has a call word elsewhere or the clause has one of _TIMED_CALL_RE."""
-    text = _MONTH_DATE_RE.sub(lambda m: str(_MONTHS.index(m[1][:3]) + 1) + "/" + m[2],
+    text = _MONTH_DATE_RE.sub(lambda m: str(_MONTHS.index(m[1][:3].title()) + 1) + "/" + m[2],
                               _NAME_RE.sub(" ", text))
+    text = re.sub(r"\bnoon\b", "12pm", re.sub(r"(\d\s*[ap])\.m\b\.?", r"\1m", text, flags=re.I),
+                  flags=re.I)
     found = []
     for clause in _CLAUSE_RE.split(text):
         if re.search(r"\bcancel", clause, re.I):
             continue
-        dates = list(_DATE_RE.finditer(clause))
+        dates = [m for m in _DATE_RE.finditer(clause) if tdm._extract_dates(m.group(0), days[0])]
+        if _undated_clock(clause, dates) and (_event_ends(text) or _TIMED_CALL_RE.search(clause)):
+            found.append({"date": None, "time": True, "text": " ".join(clause.split())})
         for i, m in enumerate(dates):
             day = next((d for d in tdm._extract_dates(m.group(0), days[0]) if d in days), None)
             before = clause[:m.start()]
@@ -327,7 +359,8 @@ def calls_without_prep(root: Path, target_date: str) -> dict:
     """The calls of target_date and the day after, split by whether a prep file exists.
 
     Sources: the pipeline's Next Action and Stage, open to-dos, and each contact's newest
-    follow-up line. A source that cannot be read is named in `unreadable`, so an empty list is
+    follow-up line. A call whose date cannot be read is in `undated`, with a prep file or not.
+    A source that cannot be read is named in `unreadable`, so an empty list is
     never taken for "no calls". A call whose company is not known counts as having no prep."""
     today = datetime.strptime(target_date, "%Y-%m-%d").date()
     days = [today, today + timedelta(days=1)]
@@ -367,9 +400,13 @@ def calls_without_prep(root: Path, target_date: str) -> dict:
                       "data/networking.md", _calls_in(line, days)))
 
     merged: list[dict] = []
+    undated = []
     for who, slugs, source, calls in found:
         slugs = slugs or {slugify(who)}
         for call in calls:
+            if call["date"] is None:
+                undated.append({"who": who, "source": source, "text": call["text"]})
+                continue
             same = next((m for m in merged if m["date"] == call["date"] and m["slugs"] & slugs
                          and (None in (m["minutes"], call["minutes"])
                               or m["minutes"] == call["minutes"])), None)
@@ -380,7 +417,7 @@ def calls_without_prep(root: Path, target_date: str) -> dict:
             if same["minutes"] is None:
                 same.update(time=call["time"], minutes=call["minutes"])
 
-    out: dict = {"calls": [], "prepared": [], "unreadable": unreadable}
+    out: dict = {"calls": [], "prepared": [], "undated": undated, "unreadable": unreadable}
     for m in sorted(merged, key=lambda m: (m["date"], m["minutes"] is None, m["minutes"] or 0)):
         ready, doc = _prep_file(root, m["slugs"], m["date"])
         out["prepared" if ready else "calls"].append({
