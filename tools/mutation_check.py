@@ -47,7 +47,8 @@ EXIT CODES
     2  at least one mutant SURVIVED or TIMED OUT, or an isolation run failed, or a test
        file never ran alone (isolation timed out or was refused: isolation_unmeasured)
     1  usage / setup error (no tests mapped, unparseable target, ...), a full run before
-       the review round on HEAD's tree is complete (review_round_required), or the target
+       the review round on HEAD's tree is complete (review_round_required), a run estimated
+       past --max-hours (run_projected_past_max_hours), or the target
        could not be put back: `code` is target_diverged (another process edited it
        during the run, and it was left as found) or target_not_restored
 
@@ -110,6 +111,18 @@ from conftest_guard import (  # noqa: E402
     CONFTEST_REFUSAL, backup_dir, backup_path, prune_orphans,
 )
 DEFAULT_TIMEOUT = 300
+# Seconds of test time allowed per mapped file, so the limit grows with the mapping: 78 to
+# 101 mapped files timed out at a flat 300 s with 0 mutants measured (2026-12-22). 12 s is
+# the 90th percentile of baseline seconds per file over the 28 saved runs with 10 to 24
+# test files (output/analysis, 2026-12-23), so the limit starts to grow at 26 files.
+TIMEOUT_PER_FILE = 12
+
+
+def default_timeout(n_files: int) -> int:
+    """The limit when --timeout is not given. One number for the baseline and every mutant:
+    a mutant that reaches the full set needs as long as the baseline did."""
+    return max(DEFAULT_TIMEOUT, TIMEOUT_PER_FILE * n_files)
+
 
 # Pytest's own short-summary lines: `FAILED path::test_name - reason` / `ERROR path`.
 # Used to name the failing test in a baseline_red verdict, because a verdict without
@@ -492,6 +505,10 @@ def control_kills(output: str) -> int:
 class _ControlInert(Exception):
     """Raised inside main()'s mutation try-block so the target is restored by the same
     finally that protects every mutant before the refusal is printed."""
+
+
+class _EstimateRefused(Exception):
+    """As _ControlInert, for the estimate made once the line map has settled the scope."""
 
 
 # Held for the life of the process. flock is released by the OS when the fd closes, so
@@ -2431,14 +2448,22 @@ def _env_without_git() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def run_inputs(args) -> set[str]:
+def run_inputs(args, skip_outside: bool = False) -> set[str]:
     """The files a run reads, as repo-relative paths: the target, its mapped tests and any
     --tests paths. Read from argparse's own result, so option order cannot hide the
-    target (review 747.F1 / 749.F1)."""
+    target (review 747.F1 / 749.F1). A --tests path outside the repo raises ValueError, or
+    is left out with skip_outside: this repo's git cannot say whether it changed, and it
+    must not hide the paths git can answer for (Grok round 3 F1 on mutation-order-1222)."""
     def rel(a: str) -> str:
         return _in_repo(a if Path(a).is_absolute() else str(REPO_ROOT / a))
 
-    inputs = {rel(a) for a in [args.target, *(args.tests or [])]}
+    inputs = {rel(args.target)}
+    for t in args.tests or []:
+        try:
+            inputs.add(rel(t))
+        except ValueError:
+            if not skip_outside:
+                raise
     target = REPO_ROOT / rel(args.target)
     if not args.tests and target.exists():   # explicit --tests replace the mapping
         inputs |= {rel(str(x)) for x in map_tests(target, REPO_ROOT)}
@@ -2587,6 +2612,70 @@ def live_wired_refusal(target: Path, args) -> dict | None:
             "message": LIVE_WIRED_MESSAGE.format(name=target.name)}
 
 
+# The pace check: after this many mutants, a run with --max-hours is stopped when its own pace
+# projects past PACE_MARGIN times the limit. Set on 705 saved runs whose end is known
+# (2026-12-23): stopping at 25 mutants with this margin stops 12 of the 17 that ran past
+# 2 h and 1 that did not; a margin of 1 stops 14 and 8. Earlier than 25 is not measured,
+# because runs print their time only every 25 mutants.
+PACE_AFTER = 25
+PACE_MARGIN = 1.25
+
+
+def estimate_run(baseline_seconds: float, mutants: int, line_map: bool) -> float:
+    """Estimated seconds of a run after its baseline: one full pass of the test files per
+    mutant, one for files_that_run and one for the line map when it is built. An ESTIMATE,
+    not a bound: most mutants fail early under -x and cost less, while a survivor of the
+    first tier costs up to two passes."""
+    return baseline_seconds * (mutants + 1 + int(line_map)) if mutants else 0.0
+
+
+def estimate_refusal(args, baseline_seconds: float, mutants: int, line_map: bool,
+                     test_files: list) -> dict | None:
+    """Refuse a run estimated past --max-hours, before its first mutant. A run stopped by the
+    limit is never a record: 181 minutes of such runs in one night (2026-12-22)."""
+    seconds = estimate_run(baseline_seconds, mutants, line_map)
+    if args.max_hours is None or args.accept_estimate or seconds <= args.max_hours * 3600:
+        return None
+    return {"code": "run_projected_past_max_hours",
+            "message": f"estimated {seconds / 3600:.1f} h for {mutants} mutants at a "
+                       f"{baseline_seconds} s baseline, over --max-hours {args.max_hours:g}. No "
+                       "mutant was run. Name fewer or faster files with --tests, or narrow the "
+                       "scope. The estimate is often high, because most mutants fail early: "
+                       "--accept-estimate starts the run anyway, and the pace check after "
+                       f"{PACE_AFTER} mutants still stops one that is too slow.",
+            "estimate_seconds": round(seconds, 1), "baseline_seconds": baseline_seconds,
+            "mutants": mutants, "max_hours": args.max_hours,
+            "tests": [str(t) for t in test_files]}
+
+
+def pace_stop(done: int, total: int, setup_seconds: float, loop_seconds: float,
+              max_hours: float | None) -> dict | None:
+    """The projection that stops a run at PACE_AFTER mutants, or None to go on."""
+    if max_hours is None or done != PACE_AFTER:
+        return None
+    projected = setup_seconds + loop_seconds / done * total
+    if projected <= PACE_MARGIN * max_hours * 3600:
+        return None
+    return {"after_mutants": done, "projected_seconds": round(projected, 1),
+            "note": f"a projection from the first {done} of {total} mutants, not a "
+                    "measurement: they may be slower or faster than the rest"}
+
+
+def output_dir_refusal(target: Path) -> dict | None:
+    """Refuse a target under output/ of a main checkout, also inside a clone kept there.
+    While such a run is in flight tests/conftest.py refuses every test run of that checkout,
+    landings included (2026-12-22: S8's run in output/ refused S3's landing check twice)."""
+    for d in target.resolve().parents:
+        if d.name == "output" and (d.parent / ".git").is_dir():
+            return {"code": "target_under_output",
+                    "message": f"{target} is under {d}. A run there makes every test run of "
+                               f"{d.parent} refuse to start. Put the tree outside the "
+                               "checkout, for example under "
+                               f"{Path.home() / 'Library' / 'Caches' / 'claude-worktrees'}, "
+                               "and run it there."}
+    return None
+
+
 def review_order_refusal(args, root: Path) -> dict | None:
     """Refuse a full run on a tree whose review round is not complete (RULING Q364 b,
     2026-12-21: review first, then one mutation run on the stable tip).
@@ -2630,14 +2719,16 @@ def review_order_refusal(args, root: Path) -> dict | None:
                            "mutation once on it. To check your own lines during a build, "
                            "pass --changed-lines-only."}
 
-    main_ref = next((r for r in ("origin/main", "main")
-                     if ask("rev-parse", "--verify", "--quiet", r)), None)
-    if main_ref is None:
+    main_refs = [r for r in ("origin/main", "main")
+                 if ask("rev-parse", "--verify", "--quiet", r)]
+    if not main_refs:
         return refuse("neither origin/main nor main resolves, so unreviewed work cannot be "
                       "told from landed work")
-    unlanded = ask("rev-list", "--count", f"{main_ref}..HEAD")
-    if unlanded == "0":
+    # Either ref: origin/main is stale until the next fetch or push, and a landing moves
+    # local main first (Codex round 3 F1 on mutation-order-1222).
+    if any(ask("rev-list", "--count", f"{r}..HEAD") == "0" for r in main_refs):
         return None
+    main_ref = main_refs[0]
     head, tree = ask("rev-parse", "HEAD"), ask("rev-parse", "HEAD^{tree}")
     branch = ask("symbolic-ref", "--quiet", "--short", "HEAD")
     if tree is None or tree not in review_rounds.review_rounds(ledgers, root, branch, head,
@@ -2652,10 +2743,7 @@ def review_order_refusal(args, root: Path) -> dict | None:
     if not gate.families_cover(families, need, [], "", []):
         return refuse(f"the review round on HEAD ({head[:8]}) is not complete: verified "
                       f"reviews from {sorted(families) or 'no family'}, {need} needed")
-    try:
-        dirty = uncommitted_inputs(root, only=run_inputs(args))
-    except ValueError:
-        dirty = []          # a path outside the repo: main() refuses it by its own code
+    dirty = uncommitted_inputs(root, only=run_inputs(args, skip_outside=True))
     if dirty:
         return refuse("uncommitted changes that no review saw: " + ", ".join(dirty))
     return None
@@ -2698,10 +2786,19 @@ def main() -> int:
                          "firing) and on assertion-free / tautological tests. Off by "
                          "default: some code legitimately signals by raising, and a noisy "
                          "gate gets disabled, which is worse than no gate.")
-    ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
+    ap.add_argument("--timeout", type=int, default=None,
+                    help="seconds one pass of the test files may take, for the baseline and "
+                         f"for each mutant (default: {DEFAULT_TIMEOUT}, or {TIMEOUT_PER_FILE} "
+                         "per test file when that is more)")
     ap.add_argument("--max-hours", type=float, default=None,
                     help="stop starting new mutants after this many hours; the rest are "
-                         "reported as unfinished (status 'incomplete'), never as killed")
+                         "reported as unfinished (status 'incomplete'), never as killed. A "
+                         "run estimated past the limit is refused before its first mutant, "
+                         f"and one whose pace over the first {PACE_AFTER} mutants projects "
+                         f"past {PACE_MARGIN:g} times the limit is stopped there")
+    ap.add_argument("--accept-estimate", action="store_true",
+                    help="start a run whose estimate is over --max-hours; the pace check and "
+                         "the limit still apply")
     ap.add_argument("--wait", type=float, default=DEFAULT_RUN_LOCK_WAIT,
                     help="seconds to wait for the tree lock before giving up "
                          "(0 = fail immediately, the pre-2026-09-07 behaviour)")
@@ -2814,7 +2911,8 @@ def main() -> int:
                                      "tests/scripts/test_mutation_check.py instead."}))
         return 1
 
-    refusal = live_wired_refusal(target, args) or review_order_refusal(args, REPO_ROOT)
+    refusal = (None if args.list else output_dir_refusal(target)) \
+        or live_wired_refusal(target, args) or review_order_refusal(args, REPO_ROOT)
     if refusal:
         print(json.dumps({"status": "error", **refusal}))
         return 1
@@ -2900,6 +2998,9 @@ def main() -> int:
                           "message": "--allow-source-only names files that are not in --tests: "
                                      + ", ".join(stray), "files": stray}))
         return 1
+
+    if args.timeout is None:
+        args.timeout = default_timeout(len(test_files))
 
     points = enumerate_mutants(tree)
     allow = load_allowlist()
@@ -2989,6 +3090,17 @@ def main() -> int:
                           "tests": [str(t) for t in test_files]}))
         return 1
 
+    # With changed tests the scope is not final until the line map: the mutants on changed
+    # lines are in it whatever the map says, so they are checked now and the rest after it.
+    builds_map = not args.no_line_map and bool(args.line_map or pending_tests)
+    known = changed_first(catalog, spans, scope, _function_spans(tree))[1] \
+        if pending_tests else len(catalog)
+    refusal = estimate_refusal(args, baseline_seconds, known, builds_map, test_files)
+    if refusal:
+        print(json.dumps({"status": "error", "target": rel, **refusal}))
+        return 1
+
+    pace = None
     survived, killed, allowed, weak = [], 0, [], []
     unclassified, timed_out = [], []
     ignored_timeouts: list = []     # allowlist entries matching a timed-out mutant
@@ -3091,6 +3203,11 @@ def main() -> int:
         catalog, n_changed = changed_first(catalog, spans, scope, _function_spans(tree))
         changed_ids = {id(e) for e in catalog[:n_changed]}
         scope_out["changed_mutants"] = n_changed
+        if pending_tests and not diverged:
+            refusal = estimate_refusal(args, baseline_seconds, len(catalog), builds_map,
+                                       test_files)
+            if refusal:
+                raise _EstimateRefused()
 
         def subset_is_valid(argv: tuple) -> bool:
             """Does this subset pass on the UNMUTATED source? Asked once per subset. A
@@ -3103,9 +3220,18 @@ def main() -> int:
                 sel["subsets_validated"] += 1
             return subset_ok[argv]
 
+        loop_started = time.monotonic()
         for n, entry in enumerate([] if diverged else catalog):
             if args.max_hours is not None and \
                     time.monotonic() - run_started > args.max_hours * 3600:
+                unfinished = catalog[n:]
+                break
+            pace = pace_stop(n, len(catalog), loop_started - run_started,
+                             time.monotonic() - loop_started, args.max_hours)
+            if pace:
+                print(f"mutation_check: stopped after {n}/{len(catalog)} mutants: projected "
+                      f"{pace['projected_seconds'] / 3600:.1f} h, over --max-hours "
+                      f"{args.max_hours:g} ({pace['note']})", file=sys.stderr, flush=True)
                 unfinished = catalog[n:]
                 break
             if done and done % PROGRESS_EVERY == 0:
@@ -3236,7 +3362,7 @@ def main() -> int:
                     weak.append({**entry, "killed_by": kind})
                 elif kind == "unknown":
                     unclassified.append({**entry, "killed_by": kind})
-    except _ControlInert:
+    except (_ControlInert, _EstimateRefused):
         pass
     finally:
         outcome = _restore_in_flight()
@@ -3261,6 +3387,10 @@ def main() -> int:
             "backup": (outcome or {}).get("backup"),
             "target_matched_head_at_start": head_matched,
             "tests": [str(t) for t in test_files]}))
+        return 1
+
+    if refusal:
+        print(json.dumps({"status": "error", "target": rel, **refusal}))
         return 1
 
     if control_refusal is not None:
@@ -3323,6 +3453,9 @@ def main() -> int:
         "baseline_seconds": baseline_seconds,
         "run_seconds": round(time.monotonic() - run_started, 1),
         "max_hours": args.max_hours,
+        "estimate_seconds": round(estimate_run(baseline_seconds, len(catalog), builds_map), 1),
+        # Set when the pace check stopped the run (status incomplete), with its projection.
+        "pace_stop": pace,
         "unfinished": len(unfinished),
         "unfinished_mutants": [e["key"] for e in unfinished],
         # The first tier (see files_that_run). null when the target could not be

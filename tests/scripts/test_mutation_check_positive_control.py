@@ -184,7 +184,7 @@ def test_a_file_that_runs_the_target_but_expects_it_to_fail_is_not_refused(tmp_p
         def test_rejects_bad():
             assert subprocess.run([sys.executable, r'{src}', 'bad']).returncode != 0
     """), encoding="utf-8")
-    r = _run([str(src), "--tests", str(t), "--json", "--max-hours", "0"], tmp_path)
+    r = _run([str(src), "--tests", str(t), "--json", "--max-hours", "0", "--accept-estimate"], tmp_path)
     d = json.loads(r.stdout)
     assert d.get("code") != "control_inert", r.stdout + r.stderr
     assert d["control_kills_per_file"] == {str(t): 0}
@@ -229,7 +229,7 @@ def test_auto_mapped_tests_with_one_live_file_are_not_refused(tmp_path):
     src = _target(tmp_path)
     good = _mapped(tmp_path, "test_subject.py", tmp_path / "tools")
     bad = _mapped(tmp_path, "test_subject_inert.py", _elsewhere_copy(tmp_path))
-    r = _run([str(src), "--json", "--whole-file", "--max-hours", "0"], tmp_path)
+    r = _run([str(src), "--json", "--whole-file", "--max-hours", "0", "--accept-estimate"], tmp_path)
     d = json.loads(r.stdout)
     assert d.get("code") != "control_inert", r.stdout + r.stderr
     assert d["control_kills_per_file"][str(good)] >= 1
@@ -336,6 +336,6 @@ def test_a_file_named_twice_as_source_only_is_recorded_once(tmp_path):
     reads = _reads_source(tmp_path, src)
     r = _run([str(src), "--tests", str(good), str(reads), "--allow-source-only", str(reads),
               "--allow-source-only", str(tmp_path / "." / reads.name), "--json",
-              "--max-hours", "0"], tmp_path)
+              "--max-hours", "0", "--accept-estimate"], tmp_path)
     d = json.loads(r.stdout)
     assert d["source_only_tests"] == [str(reads)], r.stdout + r.stderr
