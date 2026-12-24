@@ -660,12 +660,14 @@ def test_the_backlog_header_and_separator_rows_are_not_checked_as_items(run_dir)
     (4, "at its default scope and without `--cache`"),
     (4, "`/audit-pii` on the branch, including its commit-message step"),
     (4, "refuses a run that started from uncommitted edits"),
-    (4, "giving the reviewers the section text and the mutation report"),
+    (4, "review first, then one mutation run and one full suite on the reviewed tip"),
     (10, "(check mode, no suite run), which refuses if main or any tip moved"),
     (10, "No review, fix or test run happens in the morning."),
     (17, "Round 3 is the last"),
     (17, "register one design question with `tools/decision_write.py add` (rule 7)"),
-    (17, "so rule 4 steps 2 to 4 run again on the new tip"),
+    (17, "so rule 4 step 3 runs again on the new tip"),
+    (4, "when round 3 is already used, do not commit"),
+    (5, "the builder runs rule 4 steps 2 to 6 on that installed tip"),
 ])
 def test_a_brief_missing_a_rule_addition_is_refused(run_dir, n, sentence):
     t = filled_template()
@@ -1717,7 +1719,8 @@ def test_a_legacy_section_needs_none_still_trips_the_done_when_rule(run_dir, leg
 @pytest.mark.parametrize("phrase", [
     "untouched committed tip",                      # L43, rule 17
     # L49 (narrow `--tests`) and L26 (review before the long mutation run) were superseded by
-    # C1 ready-by-morning, 2026-12-04 (design §4): mutation at the default scope, review last.
+    # C1 ready-by-morning, 2026-12-04 (design §4): mutation at the default scope. RULING Q364 b
+    # (2026-12-21) then put review before mutation; the order has its own test below.
     "at its default scope and without `--cache`",   # C1, rule 4
     "review that committed tip under rule 17",      # C1, rule 4
     "SIGTERM",                                      # L51, Org work
@@ -1729,6 +1732,22 @@ def test_a_legacy_section_needs_none_still_trips_the_done_when_rule(run_dir, leg
 ])
 def test_the_template_carries_the_11_29_rulings(phrase):
     assert phrase in TEMPLATE.read_text(), phrase
+
+
+def test_rule_4_puts_review_before_mutation_and_the_suite_last():
+    """RULING Q364 b, the order mutation_check.review_order_refusal enforces. Each numbered step is
+    read on its own, so a swapped number, a swapped text or a full mutation run in the build fails."""
+    rule = ls._rule_lines(TEMPLATE.read_text())[4]
+    parts = re.split(r"\((\d)\) ", rule[rule.index("**Order of work"):])
+    assert parts[1::2] == list("123456")
+    steps = ["with tests written as tables", "codex_verify.py --sweep", "`/audit-pii` on the branch",
+             "review that committed tip under rule 17", "mutation_check.py \"$(cat -- <file:file>)\" --isolation",
+             "one full suite on the final tip"]
+    for n, (mark, text) in enumerate(zip(steps, parts[2::2]), 1):
+        assert mark in text and rule.count(mark) == 1, (n, mark)
+    assert "pass `--changed-lines-only` to `mutation_check.py`" in parts[2]
+    assert [n for n, text in zip(parts[1::2], parts[2::2]) if "mutation_check.py" in text] == ["1", "5"]
+    assert "Mutation comes before review" not in rule and "review last" not in rule
 
 
 def test_parse_brief_reads_the_owner_path(run_dir):
@@ -2085,13 +2104,6 @@ def test_the_review_ask_carries_the_simplicity_clause():
 ])
 def test_the_old_order_of_work_is_gone_from_the_template(gone):
     assert gone not in TEMPLATE.read_text()
-
-
-def test_rule_4_orders_build_mutation_audit_then_review():
-    rule = ls._rule_lines(TEMPLATE.read_text())[4]
-    marks = ["red first", "mutation_check.py", "/audit-pii", "review that committed tip"]
-    at = [rule.index(m) for m in marks]
-    assert at == sorted(at), at
 
 
 def test_the_template_section_carries_the_requirements_line():
