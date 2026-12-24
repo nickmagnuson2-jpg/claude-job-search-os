@@ -89,3 +89,18 @@ def test_during_a_hold_nothing_is_written_and_the_message_says_held(log, monkeyp
 def test_a_missing_log_file_is_refused(log, capsys):
     assert cw.main(_args(log.with_name("absent.md"))) == 2
     assert capsys.readouterr().out == ""
+
+
+def test_the_file_runs_as_a_command_and_hands_over_its_exit_code(log):
+    before = log.read_bytes()
+    p = subprocess.run([sys.executable, str(ROOT / "tools" / "checkin_write.py"),
+                        *_args(log, changed="done at 07:4x")], text=True, capture_output=True, timeout=60)
+    assert p.returncode == 2 and p.stdout == "" and "Nothing was written" in p.stderr
+    assert log.read_bytes() == before
+
+
+def test_importable_as_a_package_module_from_the_repo_root():
+    """Its sibling modules resolve there only through the module's own sys.path insert."""
+    p = subprocess.run([sys.executable, "-c", "import tools.checkin_write"], cwd=ROOT, text=True,
+                       capture_output=True, timeout=60)
+    assert p.returncode == 0, p.stderr

@@ -153,3 +153,17 @@ def test_the_command_exits_1_when_a_source_is_not_read(root, capsys):
     assert len(capsys.readouterr().out.splitlines()) == 3
     (root / QUEUE).unlink()
     assert st.main(["--repo-root", str(root)]) == 1
+
+
+def test_the_file_runs_as_a_command_and_hands_over_its_exit_code(root):
+    (root / QUEUE).unlink()
+    p = subprocess.run([sys.executable, str(ROOT / "tools" / "swarm_status.py"), "--repo-root",
+                        str(root)], text=True, capture_output=True, timeout=60)
+    assert p.returncode == 1 and "NOT READ: decision queue" in p.stdout.splitlines()[0]
+
+
+def test_importable_as_a_package_module_from_the_repo_root():
+    """Its sibling modules resolve there only through the module's own sys.path insert."""
+    p = subprocess.run([sys.executable, "-c", "import tools.swarm_status"], cwd=ROOT, text=True,
+                       capture_output=True, timeout=60)
+    assert p.returncode == 0, p.stderr
