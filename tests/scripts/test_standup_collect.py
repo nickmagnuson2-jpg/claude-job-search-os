@@ -364,6 +364,12 @@ def test_one_call_in_two_files_is_one_line(tmp_path):
     assert _listed(root) == [("Acme", "2026-01-09", "2:30 PM PT")]
 
 
+def test_a_later_file_adds_the_time_to_a_call_named_without_one(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Call Fri 1/9"),
+                       todo=_todo_row("Acme call Fri 1/9 2:30 PM PT"))
+    assert _listed(root) == [("Acme", "2026-01-09", "2:30 PM PT")]
+
+
 def test_two_calls_with_one_company_at_two_times_are_two_lines(tmp_path):
     root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Call Fri 1/9 2:30 PM PT"),
                        todo=_todo_row("Acme panel Fri 1/9 4:00 PM PT"))
@@ -373,6 +379,8 @@ def test_two_calls_with_one_company_at_two_times_are_two_lines(tmp_path):
 @pytest.mark.parametrize("text", [
     "Thank-you for the call; nudge 1/9",                 # the date belongs to the nudge
     "No reply about the call by Fri 1/9: one nudge",     # a deadline, not a call
+    "Interview went well, nudge 1/9",                    # the same clause: the date is the action's
+    "Call with Sam, follow up 1/9",
     "Intro call done 1/8",                               # already held
     "Asked for a 15 min call, sent 1/8",
     "Debrief 1/9",                                       # writing a debrief is not a call
@@ -483,7 +491,7 @@ def test_a_moved_call_is_listed_at_its_new_time_only(tmp_path):
 
 @pytest.mark.parametrize("clock, order", [
     ("11:45 AM-12:00 PM PT", 705), ("11:45-12:15 PM", 705), ("1:00-1:20 PM PT", 780),
-    ("9-10 AM", 540), ("2:30", 870), ("9:30", 570), ("12:00 PM", 720)])
+    ("9-10 AM", 540), ("7:00-7:30 PM", 1140), ("6-6:30 AM", 360), ("2:30", 870), ("9:30", 570), ("12:00 PM", 720)])
 def test_a_clock_time_is_read_whole_and_sorts_by_its_start(clock, order):
     day = sc.date(2026, 1, 9)
     assert sc._calls_in(f"Call Fri 1/9 {clock}, video", [day]) == [
@@ -564,6 +572,18 @@ def test_a_source_that_cannot_be_read_is_named_and_the_others_still_count(tmp_pa
     out = sc.calls_without_prep(root, "2026-01-08")
     assert list(out["unreadable"]) == [f"data/{name}"] and out["unreadable"][f"data/{name}"]
     assert len(out["calls"]) == {"job-pipeline.md": 1, "job-todos.md": 1, "networking.md": 2}[name]
+
+
+def test_the_undated_check_answers_true_or_false():
+    assert [sc._undated_clock(text, []) for text in ("Call 2pm", "Call with Sam")] == [True, False]
+
+
+def test_a_pipeline_table_with_changed_columns_is_named_as_unreadable(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Call Fri 1/9 2pm"))
+    path = root / "data" / "job-pipeline.md"
+    path.write_text(path.read_text(encoding="utf-8").replace("| Next Action |", "| Next Step |"),
+                    encoding="utf-8")
+    assert list(sc.calls_without_prep(root, "2026-01-08")["unreadable"]) == ["data/job-pipeline.md"]
 
 
 def test_the_collector_puts_the_list_in_its_output_and_a_crash_is_named(tmp_path, monkeypatch):
