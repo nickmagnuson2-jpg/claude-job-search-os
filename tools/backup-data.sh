@@ -146,14 +146,40 @@ GIT="git --git-dir=$GIT_DIR --work-tree=$WORK_TREE"
 # a bare gitlink, not its files. --delete-excluded removes a .git an older run copied in.
 MIRROR_EXCLUDE=(--exclude=.git --delete-excluded)
 
+# A failed copy is named and counted, and the run goes on: the other mirrors and data/ do
+# not depend on it, and older backup commits still hold what it missed. The count makes the
+# run end non-zero without "Done".
+failed_copies=0
+copy_failed() {
+  echo "ERROR: could not copy $1 (exit $2, message above)." >&2
+  failed_copies=$((failed_copies + 1))
+}
+
+# mirror_dir SOURCE DEST. One retry, because ~/.claude is live and macOS rsync exits 23 both
+# for a file deleted during the copy and for one it cannot read: only the second fails again.
+# 24 (other rsync builds) means only that files vanished; every file still there was copied.
+mirror_dir() {
+  local try rc
+  mkdir -p "$2" || { copy_failed "$1" $?; return; }
+  for try in 1 2; do
+    rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$1/" "$2/"
+    rc=$?
+    [ "$rc" -eq 0 ] && return
+  done
+  if [ "$rc" -eq 24 ]; then
+    echo "WARNING: files under $1 vanished while they were copied; the rest was copied." >&2
+  else
+    copy_failed "$1" "$rc"
+  fi
+}
+
 # The canonical auto-memory sidecar lives outside the repo entirely (Claude Code's
 # actual session-loaded memory dir), so it's invisible to the git add below unless
 # mirrored in first. rsync into a repo-local subfolder (gitignored from the PUBLIC
 # repo like the rest of memory/) so the existing add/commit/push picks it up as-is.
 if [ -d "$CANONICAL_MEMORY" ]; then
   echo "Mirroring canonical memory sidecar..."
-  mkdir -p "$WORK_TREE/memory/canonical-sidecar"
-  rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$CANONICAL_MEMORY/" "$WORK_TREE/memory/canonical-sidecar/"
+  mirror_dir "$CANONICAL_MEMORY" "$WORK_TREE/memory/canonical-sidecar"
 else
   echo "WARNING: canonical memory sidecar not found at $CANONICAL_MEMORY" >&2
 fi
@@ -181,14 +207,14 @@ if [ -d "$GLOBAL_CLAUDE" ]; then
   mkdir -p "$GLOBAL_MIRROR"
   for sub in hooks skills; do
     if [ -d "$GLOBAL_CLAUDE/$sub" ]; then
-      mkdir -p "$GLOBAL_MIRROR/$sub"
-      rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$GLOBAL_CLAUDE/$sub/" "$GLOBAL_MIRROR/$sub/"
+      mirror_dir "$GLOBAL_CLAUDE/$sub" "$GLOBAL_MIRROR/$sub"
     else
       echo "WARNING: $GLOBAL_CLAUDE/$sub not found -- not mirrored" >&2
     fi
   done
   if [ -f "$GLOBAL_CLAUDE/settings.json" ]; then
-    cp "$GLOBAL_CLAUDE/settings.json" "$GLOBAL_MIRROR/settings.json"
+    cp "$GLOBAL_CLAUDE/settings.json" "$GLOBAL_MIRROR/settings.json" \
+      || copy_failed "$GLOBAL_CLAUDE/settings.json" $?
   else
     echo "WARNING: $GLOBAL_CLAUDE/settings.json not found -- hooks would restore unwired" >&2
   fi
@@ -201,10 +227,10 @@ if [ -d "$GLOBAL_CLAUDE" ]; then
   for mem in "$GLOBAL_CLAUDE"/projects/*/memory; do
     [ -d "$mem" ] || continue
     [ "$mem" = "$CANONICAL_MEMORY" ] && continue
-    [ -n "$(ls -A "$mem")" ] || continue
+    # An unreadable folder is not an empty one: it goes on to the copy, which fails and counts.
+    if listing=$(ls -A "$mem") && [ -z "$listing" ]; then continue; fi
     slug=$(basename "$(dirname "$mem")")
-    mkdir -p "$GLOBAL_MIRROR/projects/$slug/memory"
-    rsync -a --delete "${MIRROR_EXCLUDE[@]}" "$mem/" "$GLOBAL_MIRROR/projects/$slug/memory/"
+    mirror_dir "$mem" "$GLOBAL_MIRROR/projects/$slug/memory"
   done
 else
   echo "WARNING: $GLOBAL_CLAUDE not found -- global Claude config NOT backed up" >&2
@@ -296,6 +322,11 @@ fi
 echo "Pushing..."
 if ! $GIT push origin master; then
   echo "ERROR: the push failed. The backup is committed locally and is NOT on the remote." >&2
+  exit 1
+fi
+
+if [ "$failed_copies" -gt 0 ]; then
+  echo "ERROR: the backup is INCOMPLETE: $failed_copies copy(ies) failed (named above). The rest was pushed." >&2
   exit 1
 fi
 

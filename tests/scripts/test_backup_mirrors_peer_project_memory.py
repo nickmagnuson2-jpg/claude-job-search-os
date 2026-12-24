@@ -2,7 +2,7 @@
 
 Other project repos keep their Claude Code memory under
 ~/.claude/projects/<slug>/memory, outside any repo, and until this loop existed nothing
-backed them up. The test runs the loop itself from the script against fake directories.
+backed them up. The test runs the loop and its copy helpers from the script against fake directories.
 """
 import subprocess
 from pathlib import Path
@@ -15,7 +15,8 @@ def _loop() -> str:
     text = SCRIPT.read_text(encoding="utf-8")
     start = text.index('  for mem in "$GLOBAL_CLAUDE"/projects/*/memory; do')
     end = text.index("\n  done", start) + len("\n  done")
-    return text[start:end]
+    helpers = text[text.index("failed_copies=0"):text.index("# The canonical auto-memory sidecar")]
+    return helpers + text[start:end]
 
 
 def _run(tmp_path: Path) -> Path:
