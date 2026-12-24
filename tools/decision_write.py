@@ -59,7 +59,8 @@ Usage:
       --predict a --predict-reason "..." [--usd N|unknown] [--commitment] [--by <session>] \
       [--lean "a: <why>" (shown) | --blind (the default)] --rests-on <path>:<line> [--rests-on ...] --if-nothing "..." \
       --group time-bound|role|policy [--by-date YYYY-MM-DD (time-bound only)]
-      [--why-not-answered "<why the cited ruling does not cover this>"]
+      [--why-not-answered "<why the cited ruling does not cover this>"] \
+      [--plain "<the question in plain words>" (required in a live swarm)] [--urgent "<reason>"]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py topic-add --key <slug> --pattern <regex> \
       [--pattern ...] --file <repo-relative path> --anchor "<text on exactly one line>" [--replace]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py list [--owner X] [--json]
@@ -127,6 +128,15 @@ by default in decision_write add" as the forward fix). `add` with no --lean regi
 blind on any class, exactly as --blind does (lean_required is gone); --lean is the flag that says
 otherwise. --blind stays as an explicit, accepted spelling, and every check above applies to the
 default path: a blank --lean is refused, and a question whose lean was shown is not re-asked blind.
+
+The question limit (S8, swarm 122326): open questions to Nick were the longest measured wait.
+While a swarm is live (live_swarm), `add` refuses a non-urgent question when IN_FLIGHT_CAP of them,
+registered since the swarm's first launch, are still open. `--urgent "<reason>"` passes and takes
+no place. In a live swarm `--plain "<text>"` is also required: the question in plain words, shown by
+every listing. `check` reports an open question of the live swarm that its NEEDS-OWNER.md and
+MORNING.md do not name. No command refuses by the hour: Nick ruled on 2026-12-23 that every open
+question is shown whenever he writes in the organizer window. A question asked only in a chat box
+does not pass through here, so the limit does not reach it.
 """
 import argparse
 import hashlib
@@ -176,6 +186,12 @@ LAPSE_DAYS = 30
 # 2026-11-28: "when I have those recommended ones and then I do correct, those corrections should
 # be weighted maybe even more". This switch is the ONLY place that rule lives; tests run both.
 SHOWN_CORRECTION_DEMOTES = False
+# Non-urgent questions of a live swarm that may be open at once (NEEDS-OWNER row 3 of swarm 122326).
+IN_FLIGHT_CAP = 3
+# review_rounds.ASK_COMMAND prints an add for this class with no --plain; remove the exemption when
+# that command carries the flag.
+PLAIN_EXEMPT = {"round-cap"}
+OWNER_PAGES = ("NEEDS-OWNER.md", "MORNING.md")   # where a live swarm's questions reach Nick
 SPEND_THRESHOLD_USD = 5.0          # Nick, 2026-11-07: the total a decision commits
 ORG = "org"
 ORG_FILE = "orchestration"         # the organizer's rulings live in its own workstream
@@ -402,7 +418,8 @@ def routing(p: dict):
 def public_view(q: dict) -> dict:
     """The only form in which a question is ever printed. No prediction field exists here."""
     return {k: q.get(k) for k in ("id", "owner", "class", "kind", "question", "options", "acts",
-                                  "usd", "at", "by", *LEAN_FIELDS, "not_answered")}
+                                  "usd", "at", "by", *LEAN_FIELDS, "not_answered", "plain",
+                                  "urgent")}
 
 
 def picked_ids(events: list) -> set:
@@ -589,6 +606,46 @@ def parse_usd(cls: str, raw):
     return usd
 
 
+def live_swarm(p: dict) -> dict | None:
+    """The swarm running now: its folder and the time of its first launch, else None. Of the briefs
+    whose end is ahead and that have a launch row, it is the one that ends last. The next swarm's
+    brief is written while this one runs and has no launch row yet, so it does not count."""
+    import launch_swarm                                    # lazy, as newest_brief
+    import swarm_events
+    at = _instant(now())
+    found = []
+    for f in sorted((p["main"] / "output").glob("swarm-*/brief.md")):
+        end, _ = launch_swarm.brief_end(f.read_text(encoding="utf-8"))
+        if end is None or at >= swarm_events.parse_end(end):
+            continue
+        stem = swarm_events.stem_of_brief(f"output/{f.parent.name}/brief.md")
+        times = [_instant(swarm_events.launch_time(r))
+                 for r in swarm_events.read(p["main"], "launch", stem)] if stem else []
+        times = [t for t in times if t is not None]
+        if times:
+            found.append((swarm_events.parse_end(end), f.parent.name, min(times)))
+    if not found:
+        return None
+    _, folder, since = max(found, key=lambda x: x[0])
+    return {"folder": folder, "since": since}
+
+
+def asked_since(events: list, since: datetime) -> list:
+    """The open questions registered at or after `since`, in file order."""
+    return [q for q in open_questions(events).values()
+            if (at := _instant(q.get("at"))) is not None and at >= since]
+
+
+def refuse_over_cap(events: list, live: dict) -> None:
+    held = [q["id"] for q in asked_since(events, live["since"]) if not q.get("urgent")]
+    if len(held) >= IN_FLIGHT_CAP:
+        raise Refusal("too_many_open", f"{len(held)} non-urgent questions of {live['folder']} are "
+                      f"still open ({', '.join(held)}); the limit is {IN_FLIGHT_CAP}. Next step: "
+                      f"write this question and its default in output/{live['folder']}/"
+                      f"{OWNER_PAGES[0]}, go on with the default, and register it when a place "
+                      "frees up. If it cannot wait, pass --urgent \"<why>\"", open=held)
+
+
 def cmd_add(p: dict, a) -> dict:
     owner = canonical_owner(a.owner)
     if not owner_file(p, owner).is_file() and owner != ORG:
@@ -599,8 +656,9 @@ def cmd_add(p: dict, a) -> dict:
         raise Refusal("unknown_class", f"{a.cls!r} is not a codified class; pass --class one of: "
                                        f"{', '.join(CLASSES)}")
     checks = [("question", a.question), ("acts", a.acts), ("predict-reason", a.predict_reason)]
-    if a.why_not_answered is not None:
-        checks.append(("why-not-answered", a.why_not_answered))
+    checks += [(name, val) for name, val in (("why-not-answered", a.why_not_answered),
+                                             ("plain", a.plain), ("urgent", a.urgent))
+               if val is not None]
     for name, val in checks:
         if not val.strip():
             raise Refusal("blank_field", f"--{name} is blank")
@@ -626,6 +684,10 @@ def cmd_add(p: dict, a) -> dict:
         raise Refusal("bad_prediction", f"--predict must be one of {labels}{hint}")
     usd = parse_usd(a.cls, a.usd)
     lean = lean_fields(p, a, labels)
+    live = live_swarm(p)
+    if live and a.plain is None and a.cls not in PLAIN_EXEMPT:
+        raise Refusal("plain_required", "a question asked during a swarm needs --plain \"<the "
+                                        "question in plain words, as Nick will read it>\"")
 
     # A corrupt queue refuses every add before anything is matched or written, the citing path
     # included (T8; Grok r1 F1: the refusal path appended cited events past a corrupt line).
@@ -662,6 +724,8 @@ def cmd_add(p: dict, a) -> dict:
                 raise Refusal("lean_already_shown", f"{shown} asked this with a shown lean; a question "
                                                     "whose lean was shown is never re-asked blind",
                               existing=shown)
+        if live and a.urgent is None:
+            refuse_over_cap(events, live)
         # Ids come from BOTH files: an add interrupted between its two appends leaves a prediction
         # with no question, and its id must never be handed out again.
         used = [e["id"] for e in events if e.get("type") == "asked"] + [x.get("id") for x in preds]
@@ -677,6 +741,8 @@ def cmd_add(p: dict, a) -> dict:
         q.update(lean)
         if not_answered:
             q["not_answered"] = not_answered
+        q.update({k: v.strip() for k, v in (("plain", a.plain), ("urgent", a.urgent))
+                  if v is not None})
         return sealed(q), pred
 
     extra = {**({"not_answered": not_answered} if not_answered else {}),
@@ -809,6 +875,8 @@ def cmd_list(p: dict, a) -> None:
                  else f"answer in {q['route']}'s window" + (f" only (big: {q['class']})"
                                                             if q["kind"] == "big" else ""))
         print(f"{q['id']} [{q['class']}] {q['question']} -> {where}")
+        if q["plain"]:
+            print(f"    plain: {q['plain']}")
         for opt in q["options"]:
             print(f"    {opt}")
     print(f"routing: {source}")
@@ -1222,7 +1290,7 @@ def cmd_resolve(p: dict, a) -> dict:
 
 
 def newest_brief(p: dict) -> tuple:
-    """(folder name, organizer) of the swarm brief whose 'Ends at' time is the latest, or None.
+    """(folder name, organizer, end) of the swarm brief whose 'Ends at' is the latest, or None.
     A folder name (MMDDYY) does not sort by date across a year end. launch_swarm reads both
     lines, and brief_write keeps the Organizer line current on a handover. A brief with no
     readable end is not counted."""
@@ -1233,9 +1301,9 @@ def newest_brief(p: dict) -> tuple:
         text = f.read_text(encoding="utf-8")
         end, _ = launch_swarm.brief_end(text)
         if end is not None:
-            found.append((swarm_events.parse_end(end), f.parent.name,
-                          launch_swarm.parse_brief(text).org))
-    return max(found, key=lambda x: x[0])[1:] if found else None
+            found.append((f.parent.name, launch_swarm.parse_brief(text).org,
+                          swarm_events.parse_end(end)))
+    return max(found, key=lambda x: x[2]) if found else None
 
 
 def cmd_takeover(p: dict, a) -> dict:
@@ -1561,6 +1629,14 @@ def cmd_check(p: dict) -> tuple[dict, int]:
             f, intact = r.message, False
         if not intact:
             problems.append(f"{e['id']}: ruling line changed or missing in {f}")
+    live = live_swarm(p)
+    if live:
+        pages = [p["main"] / "output" / live["folder"] / name for name in OWNER_PAGES]
+        named = {f"Q{n}" for f in pages if f.is_file()
+                 for n in QID_RE.findall(f.read_text(encoding="utf-8"))}
+        problems += [f"{q['id']}: open, and not named in {' or '.join(OWNER_PAGES)} of "
+                     f"output/{live['folder']}" for q in asked_since(events, live["since"])
+                     if q["id"] not in named]
     topics, topic_problems = read_lines(p["topics"])
     problems += topic_problems
     current = {}
@@ -1636,6 +1712,12 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--by-date", default=None, help="time-bound only: YYYY-MM-DD")
     add.add_argument("--why-not-answered", default=None,
                      help="why the cited prior ruling does not cover this question (recorded)")
+    add.add_argument("--plain", default=None,
+                     help="the question in plain words, as Nick will read it; required while a swarm "
+                          f"is live (not for class {', '.join(sorted(PLAIN_EXEMPT))})")
+    add.add_argument("--urgent", default=None,
+                     help="why this cannot wait; passes the limit of "
+                          f"{IN_FLIGHT_CAP} open questions in a live swarm")
     ta = sub.add_parser("topic-add")
     ta.add_argument("--key", required=True)
     ta.add_argument("--pattern", action="append", default=[])
