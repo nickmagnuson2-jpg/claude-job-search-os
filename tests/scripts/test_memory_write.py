@@ -763,3 +763,45 @@ def test_start_count_bad_values_are_refused_and_nothing_written(bare, args, rc, 
 def test_start_count_refuses_without_claudecode(bare):
     rc, out, _ = run(START, bare, claudecode=None)
     assert rc == 1 and _bare_text(bare) == BARE
+
+
+# ------------------------------------------------------------------ --gate (Nick, 2026-12-24)
+# Harm: a fire that got past a closed rule's gate is counted, but nothing brings the rule back.
+
+CLOSED = RULE.replace("promoted: no", "promoted: hook, 2026-11-25\n  promoted_date: 2026-11-25")
+
+
+@pytest.mark.parametrize("answer, field", [("past", "2026-12-09, 2026-12-18"),
+                                           ("stopped", "2026-12-09"), ("unknown", "2026-12-09")])
+def test_bump_gate_counts_every_fire_and_dates_only_those_past_the_gate(mem, answer, field):
+    import yaml
+    (mem / "feedback_example_rule.md").write_text(CLOSED.replace(
+        "  last_cited", '  past_gate: "2026-12-09"\n  last_cited'), encoding="utf-8")
+    code, _, p = run(["bump", "feedback_example_rule.md", "--fire", "2026-12-18: again",
+                      "--gate", answer], mem)
+    assert code == 0, p.stdout + p.stderr
+    meta = yaml.safe_load(text(mem).split("---")[1])["metadata"]
+    assert (meta["occurrences"], meta["past_gate"]) == (3, field)
+    assert f"2026-12-18: again [gate: {answer}]" in text(mem)
+
+
+def test_bump_on_a_closed_rule_must_say_what_the_gate_did(mem):
+    (mem / "feedback_example_rule.md").write_text(CLOSED, encoding="utf-8")
+    code, out, _ = run(["bump", "feedback_example_rule.md", "--fire", "2026-12-18: it's back"], mem)
+    assert code == 1 and out["action"] == "refused"
+    assert text(mem) == CLOSED
+    # The printed command, with a choice put in, is accepted as it stands.
+    import shlex
+    words = shlex.split(out["reasons"][0].split("tools/memory_write.py ")[1])
+    code, _, p = run([w.replace("CHOICE", "past") for w in words], mem)
+    assert code == 0, p.stdout + p.stderr
+
+
+def test_bump_from_lessons_lists_a_closed_rules_fire_as_not_said(mem, swarm):
+    (mem / "feedback_example_rule.md").write_text(CLOSED, encoding="utf-8")
+    code, plan, _ = run(["bump-from-lessons", "--repo-root", str(swarm), "--dry-run"], mem)
+    assert plan["bump"][0]["command"].endswith(" --gate unknown")   # it runs as printed
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["occurrences"] for b in out["bumped"]] == [3]
+    assert [x["rule"] for x in out["gate_not_said"]] == ["feedback_example_rule.md"]

@@ -319,3 +319,26 @@ def test_scanner_lists_a_refused_close_once_with_its_count(tmp_path):
     assert got[0]["occurrences"] == 3 and got[0]["gate_state"] == "due"
     assert got[0]["description"].startswith("contract: ")
 
+
+# ---- a closed rule is due again after two later fires that got past its gate (Nick, 2026-12-24)
+# Harm: a mistake that keeps repeating behind a closed rule is on no list anyone reads.
+
+@pytest.mark.parametrize("past_gate, promoted_date, due", [
+    ("2026-12-09, 2026-12-18", "2026-11-25", True),
+    ("2026-12-09, 2026-12-18", None, True),               # no date to compare: show it
+    ("2026-12-18", "2026-11-25", False),                  # one is not two
+    ("2026-12-09, 2026-12-18", "2026-12-18", False),      # closed again: the rule can leave
+])
+def test_a_closed_rule_is_due_after_two_later_fires_past_its_gate(tmp_path, past_gate,
+                                                                  promoted_date, due):
+    root, mem = _contract_world(tmp_path)
+    (root / "framework").mkdir()
+    (root / "framework" / "notes.md").write_text("A written rule lives here.\n")
+    (mem / "feedback_closed.md").write_text(
+        "---\nname: feedback_closed\npromoted: 'doc, framework/notes.md \"A written rule lives "
+        "here\"'\noccurrences: 5\n" + (f"promoted_date: {promoted_date}\n" if promoted_date else "")
+        + f'past_gate: "{past_gate}"\n---\nbody\n')
+    assert ("feedback_closed.md" in _due(_ll.collect(root, mem), "memory")) is due
+    scanner = [c["file"] for c in _spc.candidates_of(mem, repo_root=root)
+               if c["gate_state"] == "due"]
+    assert ("feedback_closed.md" in scanner) is due

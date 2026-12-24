@@ -164,6 +164,18 @@ _SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 _SURFACE_FILE_RE = re.compile(r"[\w./-]+\.(?:py|sh|js|ts|md|json|jsonl|yaml|yml|txt)\b")
 _RULING_ID_RE = re.compile(r"\bRULING (Q\d+)\b|\b(Q\d+)\b")
 _GATE_TOOL_RE = re.compile(r"\btools/[\w./-]+\.py\b")
+# A closed rule is due again after this many later fires that got past its gate (Nick, 2026-12-24).
+PAST_GATE_LIMIT = 2
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def past_gate_since_close(fields: dict) -> list[str]:
+    """The dates in a memory rule's `past_gate` that are later than its promoted_date, so a new
+    promoted_date clears the old ones. With no readable promoted_date every date counts: the rule
+    shows rather than hides."""
+    closed = _DAY_RE.search(str(fields.get("promoted_date") or ""))
+    return [d for d in _DAY_RE.findall(str(fields.get("past_gate") or ""))
+            if closed is None or d > closed.group()]
 
 
 def memory_close_kind(fields: dict) -> str | None:
@@ -402,6 +414,11 @@ def close_defects(lane: str, kind, record: dict, *, repo_root: Path | None = Non
     if contract is None:
         known = "|".join(CLOSE_CONTRACTS.get(lane, {})) or "none"
         return [f"close kind {kind!r} is not a {lane} close kind; the {lane} kinds are {known}"]
+    if lane == "memory" and CONTRACT_CLASS[contract] == "promoted":
+        past = past_gate_since_close(record.get("fields") or {})
+        if len(past) >= PAST_GATE_LIMIT:
+            return [f"{len(past)} fires got past the gate after it closed ({', '.join(past)}); fix "
+                    "the gate, then close it again with a new promoted_date"]
     detail = str(record.get("detail") or "").strip()
     roots = _roots(repo_root, memory_dir)
     root = _git_root(Path(repo_root) if repo_root is not None else REPO_ROOT)
