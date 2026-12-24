@@ -100,19 +100,50 @@ def test_a_block_is_a_hit_of_the_hook_and_not_of_the_command_it_stopped(tmp_path
 
 @pytest.mark.parametrize("command", [
     "python3 tools/widget.py", "PYTHONIOENCODING=utf-8 python3 -u tools/widget.py x",
-    'cd /x && python3 "tools/widget.py"', "bash widget.py", "python3.12 /a/b/tools/widget.py"])
+    'cd /x && python3 "tools/widget.py"', "bash widget.py", "python3.12 /a/b/tools/widget.py",
+    "python3 -X dev tools/widget.py", "python3 -W ignore tools/widget.py", "tools/widget.py x",
+    "timeout 60 python3 tools/widget.py", "bash -c 'python3 tools/widget.py x'",
+    'bash -lc "cd /x && python3 tools/widget.py"', "bash -x widget.py", "out=$(python3 tools/widget.py)",
+    "echo $(python3 tools/widget.py)", "eval 'python3 tools/widget.py'",
+    "for f in a b; do python3 tools/widget.py $f; done", "true | python3 tools/widget.py"])
 def test_each_way_to_run_a_tool_is_a_hit(tmp_path, command):
     _write(tmp_path / "a.jsonl", [_call("t1", command), _result("t1")])
     assert _count(tmp_path)["tools"]["widget.py"]["hits"] == 1
+
+
+@pytest.mark.parametrize("command", [
+    'grep -rn "python3 tools/widget.py" docs/', "rg 'bash tools/widget.py' .", "echo python3 tools/widget.py",
+    "python3 -c 'import x' tools/widget.py", "python3 -m pytest tools/widget.py", "bash", "bash -c", "eval",
+    "bash other.sh tools/widget.py", "python3 other.py tools/widget.py", "X=1"])
+def test_a_command_that_names_a_tool_and_does_not_run_it_is_no_hit(tmp_path, command):
+    _write(tmp_path / "a.jsonl", [_call("t1", command), _result("t1")])
+    got = _count(tmp_path)
+    assert (got["tools"]["widget.py"]["hits"], got["scope"]["failed_results"]) == (0, 1)
+
+
+def test_a_shell_script_is_a_hit_with_and_without_its_shell(tmp_path):
+    _write(tmp_path / "a.jsonl", [_call("t1", "bash tools/gadget.sh x"), _result("t1"),
+                                  _call("t2", "./tools/gadget.sh x"), _result("t2")])
+    assert _count(tmp_path, ("gadget.sh",))["tools"]["gadget.sh"]["hits"] == 2
+
+
+@pytest.mark.parametrize("deep,hits", [(6, 1), (7, 0)])
+def test_a_command_nested_deeper_than_the_limit_is_not_read(tmp_path, deep, hits):
+    command = "python3 tools/widget.py"
+    for _ in range(deep):
+        command = f"echo $({command})"
+    _write(tmp_path / "a.jsonl", [_call("t1", command), _result("t1")])
+    assert _count(tmp_path)["tools"]["widget.py"]["hits"] == hits
 
 
 def test_a_result_copied_into_a_second_transcript_counts_once(tmp_path):
     rows = [_call("t1", "python3 tools/widget.py"), _result("t1")]
     _write(tmp_path / "a.jsonl", rows)
     _write(tmp_path / "a" / "subagents" / "b.jsonl", rows)
+    _write(tmp_path / "c.jsonl", rows)
     got = _count(tmp_path)
     assert got["tools"]["widget.py"]["hits"] == 1
-    assert (got["scope"]["files"], got["scope"]["top_level"]) == (2, 1)
+    assert (got["scope"]["files"], got["scope"]["top_level"]) == (3, 2)
 
 
 def test_citations_stop_at_three_and_sessions_are_counted_apart(tmp_path):
@@ -177,7 +208,45 @@ def test_a_planted_term_in_an_excluded_file_counts_zero(tmp_path, name):
     assert got["scope"]["files"] == 0
 
 
-@pytest.mark.parametrize("extra", [f"../{SEALED}/note.md", "app/.env.local", "x\n.env",
+def _one_line(*results):
+    """The results of parallel calls as Claude Code writes them: several blocks on one line."""
+    return {**results[0], "message": {"content": [b for r in results for b in r["message"]["content"]]}}
+
+
+@pytest.mark.parametrize("command,text,err", [
+    (f"cat ../{SEALED}/note.md", "Exit code 1\nboom", True),
+    (f"cat ../{SEALED}/note.md", "words", False),
+    ("ls ..", f"{SEALED}", False),
+    ("cat .env", "words", False),
+])
+def test_a_failure_on_one_line_with_a_sealed_call_or_result_is_not_counted_or_cited(tmp_path, command, text, err):
+    """A citation names the whole line, so the whole line decides (3491.F1)."""
+    _write(tmp_path / "a.jsonl", [
+        _call("t1", "python3 tools/widget.py"), _call("t2", command),
+        _one_line(_result("t1"), _result("t2", text, err=err)),
+        _call("t3", "python3 tools/widget.py"), _result("t3")])
+    got = _count(tmp_path)
+    assert (got["tools"]["widget.py"]["hits"], got["tools"]["widget.py"]["citations"]) == (
+        1, [f"{tmp_path / 'a.jsonl'}:5"])
+    assert (got["scope"]["failed_results"], got["scope"]["excluded"]) == (1, 1 + err)
+
+
+def test_two_failures_on_one_clean_line_are_two_hits(tmp_path):
+    _write(tmp_path / "a.jsonl", [_call("t1", "python3 tools/widget.py"), _call("t2", "python3 tools/widget.py"),
+                                  _one_line(_result("t1"), _result("t2"))])
+    got = _count(tmp_path)
+    assert (got["tools"]["widget.py"]["hits"], got["scope"]["excluded"]) == (2, 0)
+
+
+def test_the_copy_of_a_result_outside_its_message_is_checked_too(tmp_path):
+    line = {**_result("t1"), "toolUseResult": {"stdout": f"../{SEALED}/note.md"}}
+    _write(tmp_path / "a.jsonl", [_call("t1", "python3 tools/widget.py"), line])
+    got = _count(tmp_path)
+    assert (got["tools"]["widget.py"]["hits"], got["scope"]["excluded"]) == (0, 1)
+
+
+@pytest.mark.parametrize("extra", [f"../{SEALED}/note.md", "app/.env.local", "x\n.env", "x\r.env",
+                                   "x\f.env", "x\\n.env",
                                    *(f"tools/{x}" for x in CREDENTIAL_FILES)])
 @pytest.mark.parametrize("where", ["command", "result"])
 def test_a_call_or_result_that_touches_an_excluded_path_counts_zero(tmp_path, extra, where):

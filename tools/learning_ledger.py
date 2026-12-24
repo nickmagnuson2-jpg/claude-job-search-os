@@ -1725,20 +1725,20 @@ SWEEP_MIN_HITS = 20
 SWEEP_CITATIONS = 3
 SWEEP_HOW = ("rows: one per open next item of the workstream files that parse and per due ledger "
              "record; rows_measured: those that name a .py or .sh tool; rows_over_*: of rows_measured; "
-             "failed_results and excluded: the tool results in the window that "
+             "tool_results: every tool result in the window, each tool_use_id once; "
+             "failed_results and excluded: those that "
              "swarm_retro.classify_result labels, less those denied or rejected before the call "
-             "ran, each tool_use_id once, without and with a "
-             "sealed or credential path, both of tool_results; files: transcripts changed since the "
-             "window's start, in the folders of project_dirs; "
+             "ran; excluded are the ones on a transcript line where any call or result, failed or "
+             "not, touches a sealed or credential path, failed_results the others, both of "
+             "tool_results; files: transcripts changed since the window's start, in the folders of "
+             "project_dirs, less those with a sealed or credential name; top_level: those directly "
+             "in a folder, of files; bytes: the size of files; "
              "unread: workstream files with no readable next block, of unread_of")
 SWEEP_REF_RE = re.compile(r"evidence-sweep/([\w.\-]+\.json)#([0-9a-f]{12})\b")
 _TOOL_NAME_RE = re.compile(r"(?<![\w.\-])[\w\-]+\.(?:py|sh)(?![\w\-])")
-# A tool a command runs, not one it only reads: `grep x tools/a.py` exits 1 on no match.
-_RUN_TOOL_RE = re.compile(r"\b(?:python[\d.]*|bash|zsh|sh)\s+(?:-\S+\s+)*[\"']?(?:[^\s\"']*/)?"
-                          r"([\w\-]+\.(?:py|sh))(?![\w\-])")
-# The stems of .gitignore's credential lines, each with any ending, and every .env file. A line break
-# in a command is the two characters \n here, because the call is searched as JSON.
-_CREDENTIAL_RE = re.compile(r"(?:(?<!\w)|(?<=\\[nt]))\.env(?!iron)|gmail_(?:credentials|token)"
+# The stems of .gitignore's credential lines, each with any ending, and every .env file. Text that
+# quotes JSON holds a line break as the two characters \n, so .env may follow those too.
+_CREDENTIAL_RE = re.compile(r"(?:(?<!\w)|(?<=\\[nrt]))\.env(?!iron)|gmail_(?:credentials|token)"
                             r"|calendar_(?:write_)?token", re.I)
 
 
@@ -1754,6 +1754,36 @@ def sweep_id(lane: str, ref: str, what: str) -> str:
 
 def _named_tools(text: str) -> list[str]:
     return sorted({t for t in _TOOL_NAME_RE.findall(text) if not t.startswith("test_")})
+
+
+def scripts_run(command: str, depth: int = 0) -> set[str]:
+    """File names of the scripts that `command` runs, read at command position by the parser of
+    check_heavy_grant.py. A name that is only searched for, printed or passed on is not one:
+    `grep "python3 tools/a.py"` exits 1 on no match."""
+    from check_heavy_grant import MAX_DEPTH, _script
+    from check_network_git import SHELLS, _strip_prefix
+    from shell_tokens import simple_commands
+    out: set[str] = set()
+    if depth > MAX_DEPTH:
+        return out
+    for sc in simple_commands(command):
+        for inner in sc.subs:
+            out |= scripts_run(inner, depth + 1)
+        words = _strip_prefix(sc.words)
+        head = Path(words[0]).name if words else ""
+        if head == "eval":
+            out |= scripts_run(" ".join(words[1:]), depth + 1)
+        elif head in SHELLS:
+            at = next((i for i, w in enumerate(words) if i and not w.startswith("-")), None)
+            if at and any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w) for w in words[1:at]):
+                out |= scripts_run(words[at], depth + 1)
+            elif at:
+                out.add(Path(words[at]).name)
+        elif head.endswith(".sh"):
+            out.add(head)
+        elif words and (ran := _script(words)):
+            out.add(Path(ran[0]).name)
+    return out
 
 
 def sweep_items(repo_root: Path, records: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -1785,7 +1815,8 @@ def count_failures(project_dirs: list, tools: set, since, until, markers=None) -
     A hit is a failed tool result inside the window whose command ran the tool, or a block or crash
     of the hook with that name (the blocked command itself never ran). A result copied into a
     second transcript counts once. Left out: sealed and credential files, and every failed result
-    whose call or text touches one (counted in scope.excluded)."""
+    on a line where any call or result, failed or not, touches one (counted in scope.excluded).
+    The line decides, because a citation names the line."""
     import run_metrics as rm
     import swarm_retro as sr
     markers = sr.load_markers() if markers is None else markers
@@ -1828,9 +1859,8 @@ def count_failures(project_dirs: list, tools: set, since, until, markers=None) -
                 at = sr.record_time(d.get("timestamp"))
                 if at is None or not isinstance(content, list):
                     continue
-                for b in content:
-                    if not isinstance(b, dict):
-                        continue
+                blocks = [b for b in content if isinstance(b, dict)]
+                for b in blocks:
                     if b.get("type") == "tool_use":
                         calls[b.get("id")] = (at, b.get("input") or {})
                     tid = b.get("tool_use_id")
@@ -1845,12 +1875,13 @@ def count_failures(project_dirs: list, tools: set, since, until, markers=None) -
                     kind, _, hook = label.partition(":")
                     if not label or kind == "harness":   # denied or rejected: the call never ran
                         continue
-                    if excluded(f"{json.dumps(inp, ensure_ascii=False)}\n{text}"):
+                    made = [calls.get(x.get("tool_use_id"), (at, {}))[1] for x in blocks]
+                    if excluded("\n".join(rm._strings([d, made]))):
                         scope["excluded"] += 1
                         continue
                     scope["failed_results"] += 1
                     ran = {hook} if kind in ("hook-block", "hook-crash") \
-                        else set(_RUN_TOOL_RE.findall(cmd))
+                        else scripts_run(cmd)
                     for t in ran & found.keys():
                         c = found[t]
                         c["hits"] += 1
