@@ -165,11 +165,13 @@ def test_the_organizer_named_in_the_brief_counts_whatever_its_name(root):
     assert len(_run(root)["unlogged"]) == 1
 
 
-@pytest.mark.parametrize("call,action,named", [
-    (("Agent", {"description": "read it", "prompt": "p"}), "child agent", "one agent reads it"),
-    (("Bash", {"command": "python3 tools/open_successor.py --org x"}), "handover", "hands over to x"),
+@pytest.mark.parametrize("call,action,what,named", [
+    (("Agent", {"description": "read it", "prompt": "p"}), "child agent", "Agent", "one agent reads it"),
+    (("Bash", {"command": "python3 tools/open_successor.py --org x"}), "handover", "open_successor.py",
+     "hands over to x"),
 ])
-def test_a_transcript_adds_agent_calls_and_handovers(root, tmp_path, call, action, named):
+def test_a_transcript_adds_agent_calls_and_handovers(root, tmp_path, call, action, what, named):
+    """The output names the tool only: no text of the call, which can be private."""
     t = T._write(tmp_path / "org.jsonl", [
         T._asst(_at("10:05").isoformat(), "t1", *call),
         T._asst(_at("10:05").isoformat(), "t2", "Bash", {"command": "grep open_successor.py notes.md"}),
@@ -178,7 +180,8 @@ def test_a_transcript_adds_agent_calls_and_handovers(root, tmp_path, call, actio
         T._asst(_at("11:05").isoformat(), "t3", *call)])
     _log(root, ("10:10", "ORG: x"))
     assert _run(root)["unlogged"] == []           # without the transcript they are not known
-    assert [(u["at"][-5:], u["action"]) for u in _run(root, transcripts=[t])["unlogged"]] == [("10:05", action)]
+    assert _run(root, transcripts=[t])["unlogged"] == [
+        {"at": "2026-12-24 10:05", "action": action, "what": what}]
     _log(root, ("10:10", "ORG: x", named))
     assert _run(root, transcripts=[t])["unlogged"] == []
 

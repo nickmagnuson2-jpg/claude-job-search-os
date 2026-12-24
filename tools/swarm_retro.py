@@ -1426,8 +1426,7 @@ def _org_actions(key: tuple, root: Path, transcripts: list) -> list:
                     continue
                 what = b.get("input") or {}
                 if b.get("name") == "Agent":
-                    out.append((d.get("timestamp"), "child agent", str(what.get("description")),
-                                ["agent", "agents"]))
+                    out.append((d.get("timestamp"), "child agent", "Agent", ["agent", "agents"]))
                 elif re.search(r"python3 tools/open_successor\.py\b", str(what.get("command"))):
                     out.append((d.get("timestamp"), "handover", "open_successor.py",
                                 ["hands over", "handover", "takes over"]))
