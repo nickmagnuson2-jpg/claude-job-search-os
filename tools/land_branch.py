@@ -667,11 +667,13 @@ def audit_check(tools: Path | None, wt: Path, tip: str) -> dict:
 
 
 def changed_files(wt: Path, base: str, tip: str) -> list[str] | None:
-    """The added and modified files, or None when git could not list them."""
+    """The added and modified files, or None when git could not list them. --no-renames: a
+    renamed and edited file has status R otherwise, and the A/M filter drops it."""
     rc, mb, _ = git(["merge-base", base, tip], wt)
     if rc != 0:
         return None
-    rc, out, _ = git(["diff", "--name-only", "--diff-filter=AM", f"{mb.strip()}..{tip}"], wt)
+    rc, out, _ = git(["diff", "--name-only", "--no-renames", "--diff-filter=AM",
+                      f"{mb.strip()}..{tip}"], wt)
     return [ln for ln in out.splitlines() if ln.strip()] if rc == 0 else None
 
 

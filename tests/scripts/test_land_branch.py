@@ -416,6 +416,17 @@ def test_pii_scan_is_given_only_added_or_modified_files(repo, monkeypatch, tmp_p
     assert sorted(seen["files"]) == ["new.py", "shared.json"]
 
 
+def test_a_renamed_and_edited_file_is_scanned(repo):
+    lines = "".join(f"line {n}\n" for n in range(40))
+    wt, base = branch(repo, "feat", {"old.py": lines})
+    sh(wt, "mv", "old.py", "new.py")
+    (wt / "new.py").write_text(lines + "a new line\n")
+    sh(wt, "add", "new.py")
+    sh(wt, "commit", "-qm", "rename and edit")
+    tip = sh(wt, "rev-parse", "HEAD")
+    assert lb.changed_files(wt, base, tip) == ["new.py"]
+
+
 def test_a_git_error_while_listing_the_files_refuses_the_branch(repo, monkeypatch):
     branch(repo, "feat", {"f.py": "x = 1\n"})
     real = lb.git
