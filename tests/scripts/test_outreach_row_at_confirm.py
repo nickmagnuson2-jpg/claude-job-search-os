@@ -464,6 +464,54 @@ def test_a_reconfirm_leaves_a_row_that_moved_on_alone(tmp_path):
     assert new_rows(tmp_path)[0]["status"] == "Replied"
 
 
+def _set_row(tmp_path, status):
+    row = new_rows(tmp_path)[0]
+    code, out = outreach_status.set_status(tmp_path / "data/outreach-log.md", "Jane Doe",
+                                           row["date"], None, status)
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("artifact", ["none", "page:output/acme/BUILD-LOG.md"])
+@pytest.mark.parametrize("later", ["Replied", "Bounced", "No reply"])
+def test_a_resend_after_a_forced_not_sent_leaves_a_row_that_moved_on_alone(
+        tmp_path, later, artifact):
+    cid = capture()
+    log_draft(tmp_path, cid, artifact=artifact)
+    confirm(cid, "unchanged")
+    confirm(cid, "not-sent", force=True)
+    _set_row(tmp_path, later)
+    out = confirm(cid, "unchanged", force=True)
+    assert new_rows(tmp_path)[0]["status"] == later
+    assert "reverted" not in out["outreach_row"]
+    assert "reverted" not in dc.read_meta(cid)["outreach_row"]
+
+
+@pytest.mark.parametrize("artifact", ["none", "page:output/acme/BUILD-LOG.md"])
+@pytest.mark.parametrize("later", ["Replied", "Bounced", "No reply"])
+def test_a_forced_not_sent_leaves_a_row_that_moved_on_alone_and_says_so(
+        tmp_path, capsys, later, artifact):
+    cid = capture()
+    log_draft(tmp_path, cid, artifact=artifact)
+    confirm(cid, "unchanged")
+    _set_row(tmp_path, later)
+    assert dc.main(["confirm", cid, "not-sent", "--force"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert f"the outreach-log row says {later}, so it was left alone" in out["message"]
+    assert out["capture_status"] == "not-sent"
+    assert new_rows(tmp_path)[0]["status"] == later
+    assert "reverted" not in dc.read_meta(cid)["outreach_row"]
+
+
+@pytest.mark.parametrize("later", ["Delivered", "Drafted"])
+def test_a_forced_not_sent_sets_an_open_row_to_drafted(tmp_path, later):
+    cid = capture()
+    log_draft(tmp_path, cid)
+    confirm(cid, "unchanged")
+    _set_row(tmp_path, later)
+    assert confirm(cid, "not-sent", force=True)["outreach_row_status"] == "Drafted"
+    assert new_rows(tmp_path)[0]["status"] == "Drafted"
+
+
 def test_the_reverted_flag_is_set_by_not_sent_and_cleared_by_a_resend(tmp_path):
     cid = capture()
     log_draft(tmp_path, cid)
@@ -497,6 +545,67 @@ def test_a_failed_status_rewrite_is_reported_and_not_marked_reverted(tmp_path, m
     out = confirm(cid, "not-sent", force=True)
     assert out["outreach_row_status"] == "ERROR: refused"
     assert "reverted" not in dc.read_meta(cid)["outreach_row"]
+
+
+@pytest.mark.parametrize("artifact", [
+    "none", "page:output/acme/BUILD-LOG.md", "cv:output/acme/cv.pdf",
+    "demo:https://example.com/demo", "note:a:b"])
+def test_a_forced_not_sent_reaches_the_row_whatever_its_artifact_cell(tmp_path, artifact):
+    """set_status matches the type of the Artifact cell. It was given the whole cell, so only
+    a row whose cell is its own type (`none`) stopped saying Sent."""
+    cid = capture()
+    log_draft(tmp_path, cid, artifact=artifact)
+    confirm(cid, "unchanged")
+    assert [r["status"] for r in new_rows(tmp_path)] == ["Sent"]
+    out = confirm(cid, "not-sent", force=True)
+    assert out["outreach_row_status"] == "Drafted"
+    assert [(r["status"], r["artifact"]) for r in new_rows(tmp_path)] == [("Drafted", artifact)]
+    confirm(cid, "unchanged", force=True)
+    assert [r["status"] for r in new_rows(tmp_path)] == ["Sent"]
+
+
+def test_cli_not_sent_exits_1_while_the_row_still_says_sent_and_a_rerun_finishes(
+        tmp_path, monkeypatch, capsys):
+    cid = capture()
+    log_draft(tmp_path, cid, artifact="page:output/acme/BUILD-LOG.md")
+    confirm(cid, "unchanged")
+    real = outreach_status.set_status
+    monkeypatch.setattr(outreach_status, "set_status",
+                        lambda *a: (2, {"ok": False, "reason": "refused by test"}))
+    assert dc.main(["confirm", cid, "not-sent", "--force"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "error" and out["capture_status"] == "not-sent"
+    assert "refused by test" in out["message"]
+    assert f"confirm {cid} not-sent --force" in out["message"]
+    assert new_rows(tmp_path)[0]["status"] == "Sent"
+    monkeypatch.setattr(outreach_status, "set_status", real)
+    assert dc.main(["confirm", cid, "not-sent", "--force"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "not-sent"
+    assert new_rows(tmp_path)[0]["status"] == "Drafted"
+
+
+def test_cli_resend_exits_1_while_the_row_still_says_drafted(tmp_path, monkeypatch, capsys):
+    """The other direction: the send is recorded again but its row could not go back to Sent."""
+    cid = capture()
+    log_draft(tmp_path, cid)
+    confirm(cid, "unchanged")
+    confirm(cid, "not-sent", force=True)
+    monkeypatch.setattr(dc, "_set_row_status", lambda meta, status: "ERROR: refused by test")
+    monkeypatch.setattr(sent_check, "default_service", lambda: FakeGmail(
+        [gmail_message(f"m{next(_ids)}", ROSTER, subject="Re: intro")]))
+    assert dc.main(["confirm", cid, "unchanged", "--force"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "error" and out["capture_status"] == "unchanged"
+    assert "refused by test" in out["message"] and "outreach-row" in out["message"]
+    assert dc.read_meta(cid)["outreach_row"]["reverted"] is True
+
+
+def test_cli_not_sent_of_a_never_sent_draft_is_ok(tmp_path, capsys):
+    cid = capture()
+    log_draft(tmp_path, cid, artifact="page:output/acme/BUILD-LOG.md")
+    assert dc.main(["confirm", cid, "not-sent"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "not-sent"
+    assert new_rows(tmp_path) == []
 
 
 # --- proof of a send: survivors in _record_networking, _set_row_status and main -------------------

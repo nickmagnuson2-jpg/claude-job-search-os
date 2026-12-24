@@ -60,7 +60,8 @@ send was confirmed first (the /draft-email multi-round order). The drafting skil
 append a row of their own: that second step was the one skipped (some confirmed sends) or
 written as Sent before any send (workstream record). Every check the
 row needs runs before anything is written; a write that still fails after the send is
-recorded is reported (exit 1), and `outreach-row <id>` writes it. A link made before this
+recorded is reported (exit 1), and `outreach-row <id>` writes it. A forced `not-sent` whose row
+could not be set to Drafted also exits 1; the same command run again finishes it. A link made before this
 date carries no artifact, and its send already has a skill-appended row, so it writes none.
 
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py outreach-row <id>
@@ -513,8 +514,10 @@ def write_outreach_row(capture_id: str) -> dict | None:
     if meta.get("outreach_row"):
         # A row set to Drafted by a forced not-sent goes back to Sent on a forced re-send,
         # and only then: a row since moved to Replied is left alone.
-        if meta["outreach_row"].get("reverted") and \
-                _set_row_status(meta, ROW_STATUS) == ROW_STATUS:
+        if meta["outreach_row"].get("reverted"):
+            result = _set_row_status(meta, ROW_STATUS)
+            if result.startswith("ERROR"):
+                raise CaptureError(result.removeprefix("ERROR: "))
             meta["outreach_row"] = {k: v for k, v in meta["outreach_row"].items()
                                     if k != "reverted"}
             _write_meta(store_dir() / capture_id, meta)
@@ -533,8 +536,10 @@ def write_outreach_row(capture_id: str) -> dict | None:
 
 
 def _set_row_status(meta: dict, status: str) -> str:
-    """Set the status of the row this capture wrote, in process. Returns the status, or an
-    ERROR string when the row could not be changed. Sent needs the entry's proof line."""
+    """Set the status of the row this capture wrote, in process. Returns the status that the
+    row has now, or an ERROR string when it could not be changed. Sent needs the entry's proof
+    line. A row that moved on (Replied, Bounced) is left alone: that is right for a re-send,
+    and an ERROR for a send taken back, because the row still counts as a send."""
     import outreach_status
     link = meta.get("networking") or {}
     row = meta.get("outreach_row") or {}
@@ -547,19 +552,28 @@ def _set_row_status(meta: dict, status: str) -> str:
             code, out = outreach_status.set_sent_with_proof(
                 root / OUTREACH_LOG, root / "data" / "networking.md", link["name"], row["date"])
         else:
+            # set_status matches the type of the Artifact cell, not the whole `type:ref`.
+            kind = link["artifact"].split(":", 1)[0]
             code, out = outreach_status.set_status(root / OUTREACH_LOG, who, row["date"],
-                                                   link["artifact"], status)
+                                                   kind, status, True)
     except outreach_status.LogError as exc:
         return f"ERROR: the outreach-log row could not be set to {status} ({exc})"
     if code != 0 or not out.get("ok"):
         return (f"ERROR: the outreach-log row could not be set to {status} "
                 f"({out.get('reason') or 'refused'})")
-    return status
+    if status != ROW_STATUS and out["after"] != status:
+        return f"ERROR: the outreach-log row says {out['after']}, so it was left alone"
+    return out["after"]
 
 
 def _row_failure(capture_id: str, exc: Exception) -> str:
     return (f"ERROR: the send is recorded but its outreach-log row is not ({exc}). Run "
             f"`draft_capture.py outreach-row {capture_id}` to write it.")
+
+
+def _revert_failure(capture_id: str, problem: str) -> str:
+    return (f"{problem}. The capture is recorded as not-sent. When the row can be changed, run "
+            f"`draft_capture.py confirm {capture_id} not-sent --force` again to finish.")
 
 
 def resolve(capture_id: str) -> str:
@@ -820,6 +834,12 @@ def main(argv: list[str] | None = None) -> int:
             # The send is recorded; its row is not. Say so and fail, never a quiet success.
             print(json.dumps({**meta, "status": "error", "capture_status": meta["status"],
                               "message": meta["outreach_row"]}, indent=2))
+            return 1
+        if str(meta.get("outreach_row_status", "")).startswith("ERROR"):
+            # The capture says not sent; its row still says Sent and would count as a send.
+            print(json.dumps({**meta, "status": "error", "capture_status": meta["status"],
+                              "message": _revert_failure(meta["id"],
+                                                         meta["outreach_row_status"])}, indent=2))
             return 1
         print(json.dumps({"status": "ok", **meta}, indent=2))
         return 0
