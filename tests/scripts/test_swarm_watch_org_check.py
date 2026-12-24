@@ -158,6 +158,20 @@ def test_brief_narrows_the_check_to_one_swarm(root, capsys):
     assert "swarm-122326" in out and "swarm-122226" not in out
 
 
+@pytest.mark.parametrize("args, said", [
+    (["--org-check", "--brief", "notes/brief.md"], "--brief is not in a swarm folder: notes/brief.md"),
+    (["--since", "2026-12-22 18:00"], "--brief is required (only --org-check runs without it)"),
+], ids=["brief-outside-a-run-folder", "tick-without-a-brief"])
+def test_a_wrong_or_missing_brief_is_a_usage_error(root, capsys, args, said):
+    """A stale swarm exists, so a check that ignored the wrong --brief would report it."""
+    _run_dir(root, beat=NOW - timedelta(hours=3))
+    _launch(root)
+    with pytest.raises(SystemExit) as e:
+        sw.main([*args, "--now", f"{NOW:%Y-%m-%d %H:%M}"])
+    got = capsys.readouterr()
+    assert e.value.code == 2 and said in got.err and got.out == ""
+
+
 def test_the_reopen_script_holds_the_launchers_window_command(root):
     run = _run_dir(root, beat=NOW - timedelta(hours=3))
     _launch(root)
@@ -180,7 +194,7 @@ def test_with_no_successor_prompt_the_report_says_so_and_writes_no_script(root, 
 
 
 @pytest.mark.parametrize("sent, rc", [(True, 0), (False, 1)])
-def test_notify_sends_the_command_and_opens_no_session(root, monkeypatch, sent, rc):
+def test_notify_sends_the_command_and_opens_no_session(root, monkeypatch, capsys, sent, rc):
     """Exit 0 once Nick was told (a launchd job that did its work), 1 when he was not."""
     calls = []
 
@@ -192,9 +206,25 @@ def test_notify_sends_the_command_and_opens_no_session(root, monkeypatch, sent, 
     run = _run_dir(root, beat=NOW - timedelta(hours=3))
     _launch(root)
     assert _check("--notify") == rc
+    assert capsys.readouterr().err == ("" if sent else "notification not sent for swarm-122226\n")
     (argv,) = calls
     assert argv[0] == "osascript" and "display notification" in " ".join(argv)
     assert f"bash {run / 'reopen-org.sh'}" in argv[-1]
+
+
+@pytest.mark.parametrize("error", [OSError("no osascript"), subprocess.TimeoutExpired("osascript", 30)],
+                         ids=["cannot-start", "timeout"])
+def test_notify_is_false_when_osascript_does_not_finish(root, monkeypatch, capsys, error):
+    def fake(*a, **k):
+        raise error
+    monkeypatch.setattr(sw.subprocess, "run", fake)
+    assert sw.notify("title", "body") is False
+    _run_dir(root, beat=NOW - timedelta(hours=3))
+    _launch(root)
+    assert _check("--notify") == 1
+    got = capsys.readouterr()
+    assert "swarm-122226: the organizer has stopped" in got.out
+    assert got.err == "notification not sent for swarm-122226\n"
 
 
 def test_notify_with_nothing_stale_sends_nothing(root, monkeypatch):
@@ -270,6 +300,27 @@ def test_a_parked_section_is_not_stale_until_it_is_relaunched(root, capsys, park
     assert rows["S2"].get("parked") == ("waits for the owner" if flag == "parked" else None)
 
 
+def test_parking_says_what_was_parked_and_until_when(root, capsys):
+    _run_dir(root)
+    assert _park(root, reason="waits for\n the owner") == 0
+    assert capsys.readouterr().out == "parked S2 until its next launch: waits for the owner\n"
+
+
+def test_no_park_file_parks_nothing(tmp_path):
+    assert sw.parked_sections(tmp_path, {}) == {}
+
+
+@pytest.mark.parametrize("bad", ["not json", "[]", '{"section": "S1"}'],
+                         ids=["not-json", "not-an-object", "keys-missing"])
+def test_a_park_line_that_does_not_parse_parks_nothing_and_hides_no_other(tmp_path, bad):
+    good = json.dumps({"section": "S2", "at": "2026-12-23T07:00:00-08:00", "reason": "waits"})
+    path = tmp_path / sw.PARKED
+    path.write_text(f"{bad}\n", encoding="utf-8")
+    assert sw.parked_sections(tmp_path, {}) == {}
+    path.write_text(f"{bad}\n{good}\n{bad}\n", encoding="utf-8")
+    assert sw.parked_sections(tmp_path, {}) == {"S2": "waits"}
+
+
 def test_the_state_file_shows_the_park_reason(root):
     run = _run_dir(root)
     _launch(root, "S2")
@@ -288,6 +339,14 @@ def test_a_park_needs_a_section_of_the_brief_and_a_reason(root, args):
     with pytest.raises(SystemExit) as e:
         sw.main(["--brief", str(run / "brief.md"), *args[:2], *reason])
     assert e.value.code == 2 and not (run / "parked.jsonl").exists()
+
+
+def test_a_reason_file_that_cannot_be_read_is_a_usage_error(root, capsys):
+    run = _run_dir(root)
+    with pytest.raises(SystemExit) as e:
+        sw.main(["--brief", str(run / "brief.md"), "--park", "S2", "--reason-file", str(root / "none.txt")])
+    assert e.value.code == 2 and "cannot read --reason-file:" in capsys.readouterr().err
+    assert not (run / "parked.jsonl").exists()
 
 
 @pytest.mark.parametrize("s2_row, extra, flag", [
