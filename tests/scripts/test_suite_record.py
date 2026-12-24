@@ -29,7 +29,9 @@ FAILING = "def test_bad():\n    assert False\n"
 
 
 @pytest.fixture
-def sr():
+def sr(tmp_path, monkeypatch):
+    # The lock folder also holds the logs of runs that did not pass.
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(tmp_path / "locks"))
     sys.path.insert(0, str(ROOT / "tools"))
     try:
         mod = importlib.import_module("suite_record")
@@ -63,7 +65,8 @@ def repo(tmp_path):
     _git(r, "config", "user.email", "t@example.com")
     _git(r, "config", "user.name", "T")
     _git(r, "config", "commit.gpgsign", "false")
-    _commit(r, {"tests/test_base.py": PASSING, "README": "base\n"}, "base")
+    _commit(r, {"tests/test_base.py": PASSING, "README": "base\n",
+                ".gitignore": f"{LEDGER}\n"}, "base")
     return r
 
 
@@ -100,6 +103,11 @@ def _ledger_rows(repo):
     if not p.exists():
         return []
     return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def _passes(repo):
+    """The PASS rows: since 2026-12-23 a run that does not pass leaves a row of its own."""
+    return [r for r in _ledger_rows(repo) if r["verdict"] == "pass"]
 
 
 def _merged_tree(repo, base, tip):
@@ -157,7 +165,7 @@ def test_failing_test_does_not_record(sr, repo, tmp_parent, capsys):
     assert out["status"] == "fail" and out["code"] == "tests_failed"
     assert out["failed"] == 1 and out["passed"] == 1 and out["collected"] == 2
     assert "1 failed" in out["message"]
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
     ccode, cout = _check(sr, repo, capsys, "bad")
     assert ccode == 1 and cout["recorded"] is False
 
@@ -169,7 +177,7 @@ def test_pytest_exit_5_does_not_record(sr, repo, tmp_parent, capsys):
     assert out["status"] == "fail" and out["code"] == "pytest_exit_5"
     assert out["returncode"] == 5
     assert "collected 0 tests" in out["message"]
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_zero_collected_with_exit_0_does_not_record(sr, repo, tmp_parent, capsys):
@@ -181,7 +189,7 @@ def test_zero_collected_with_exit_0_does_not_record(sr, repo, tmp_parent, capsys
     assert code == 1
     assert out["returncode"] == 0
     assert out["code"] == "zero_collected" and out["message"] == "collected 0 tests"
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_all_skipped_does_not_record(sr, repo, tmp_parent, capsys):
@@ -192,7 +200,7 @@ def test_all_skipped_does_not_record(sr, repo, tmp_parent, capsys):
     assert code == 1
     assert out["returncode"] == 0 and out["collected"] == 1 and out["skipped"] == 1
     assert out["code"] == "all_skipped"
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_timeout_does_not_record_and_cleans_up(sr, repo, tmp_parent, capsys):
@@ -203,7 +211,7 @@ def test_timeout_does_not_record_and_cleans_up(sr, repo, tmp_parent, capsys):
     assert time.monotonic() - start < 40, "pytest was not killed at the timeout"
     assert code == 1
     assert out["code"] == "timeout" and out["message"] == "timeout after 3 s"
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
     assert list(tmp_parent.iterdir()) == []
     assert len(_worktrees(repo)) == 1
 
@@ -217,7 +225,7 @@ def test_merge_conflict_names_paths_and_does_not_record(sr, repo, tmp_parent, ca
     assert out["code"] == "merge_conflict"
     assert out["paths"] == ["README"]
     assert "README" in out["message"]
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
     assert list(tmp_parent.iterdir()) == []
     ccode, cout = _check(sr, repo, capsys, "left")
     assert ccode == 1 and cout["code"] == "merge_conflict"
@@ -227,7 +235,7 @@ def test_unknown_branch_is_a_git_error(sr, repo, tmp_parent, capsys):
     code, out = _run(sr, repo, capsys, "no-such-branch", "--base", "main")
     assert code == 1
     assert out["code"] == "git_error" and "no-such-branch" in out["message"]
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_check_on_a_different_tree_exits_1(sr, repo, tmp_parent, capsys):
@@ -237,11 +245,16 @@ def test_check_on_a_different_tree_exits_1(sr, repo, tmp_parent, capsys):
     _git(repo, "checkout", "-q", "feat")
     _commit(repo, {"tests/test_more.py": PASSING}, "more")
     _git(repo, "checkout", "-q", "main")
+    # Each check reads a ledger that holds the pass: only its tree is another one.
+    row, = _passes(repo)
+    assert row["tree"] != _merged_tree(repo, "main", "feat")
     code, out = _check(sr, repo, capsys, "feat")
     assert code == 1 and out["recorded"] is False
+    _git(repo, "branch", "-f", "old", "feat~1")
+    assert _check(sr, repo, capsys, "old")[0] == 0
     # Base moving also changes the merged tree.
     _commit(repo, {"OTHER": "o\n"}, "base moves")
-    _git(repo, "branch", "-f", "old", "feat~1")
+    assert _passes(repo) == [row]
     code, out = _check(sr, repo, capsys, "old")
     assert code == 1 and out["recorded"] is False
 
@@ -323,7 +336,7 @@ def test_missing_junit_report_does_not_record(sr, repo, tmp_parent, capsys, monk
     monkeypatch.setattr(sr, "parse_junit", lambda path: None)
     code, out = _run(sr, repo, capsys, "feat", "--base", "main")
     assert code == 1 and out["code"] == "no_report"
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_cli_subprocess_end_to_end(repo, tmp_path):
@@ -374,7 +387,7 @@ def test_a_git_failure_in_run_is_named_and_records_nothing(sr, repo, tmp_parent,
     assert code == 1 and out["status"] == "fail" and out["code"] == "git_error"
     assert "injected" in out["message"] or "not a git repository" in out["message"]
     assert out["recorded"] is False
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
     assert list(tmp_parent.iterdir()) == []
 
 
@@ -428,7 +441,7 @@ def test_a_nonzero_exit_with_no_failures_is_named_by_its_code(sr, repo, tmp_pare
     assert code == 1 and out["returncode"] == 3
     assert out["failed"] == 0 and out["errors"] == 0
     assert out["code"] == "pytest_exit_3" and out["message"] == "pytest exit 3"
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 # --------------------------------------------------------------------------- review round 1
@@ -444,7 +457,7 @@ def test_exit_0_with_failures_in_the_report_does_not_record(sr, repo, tmp_parent
     assert code == 1 and out["returncode"] == 0
     assert out["failed"] == 1 and out["passed"] == 1
     assert out["code"] == "tests_failed"
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_exit_0_with_errors_in_the_report_does_not_record(sr, repo, tmp_parent, capsys):
@@ -457,7 +470,7 @@ def test_exit_0_with_errors_in_the_report_does_not_record(sr, repo, tmp_parent, 
     code, out = _run(sr, repo, capsys, "err", "--base", "main")
     assert code == 1 and out["returncode"] == 0 and out["errors"] == 1
     assert out["code"] == "tests_failed"
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_cleanup_leaves_other_worktrees_alone(sr, repo, tmp_path, tmp_parent, capsys):
@@ -485,7 +498,7 @@ def test_caller_pytest_addopts_cannot_shrink_the_suite(sr, repo, tmp_parent, cap
     _branch(repo, "feat", {"tests/test_bad.py": FAILING})
     code, out = _run(sr, repo, capsys, "feat", "--base", "main")
     assert code == 1 and out["code"] == "tests_failed" and out["failed"] == 1
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_an_unreadable_ledger_is_named_not_a_traceback(sr, repo, tmp_parent, capsys):
@@ -513,7 +526,7 @@ def test_a_caller_plugin_cannot_deselect_failing_tests(sr, repo, tmp_parent, cap
                              "tests/test_bad.py": FAILING})
     code, out = _run(sr, repo, capsys, "narrow", "--base", "main")
     assert code == 1 and out["code"] == "tests_failed" and out["failed"] == 1
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_the_inner_pytest_sees_only_the_allowed_environment(sr, repo, tmp_parent, capsys,
@@ -727,7 +740,7 @@ def test_a_stacked_branch_the_gate_would_refuse_never_starts(sr, repo, tmp_paren
     assert code == 1, out
     assert out["code"] == "gate_would_refuse"
     assert "tools/x.py" in out["message"]
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
     assert len(_worktrees(repo)) == 1          # no temp worktree was ever added
     assert list(tmp_parent.iterdir()) == []
 
@@ -770,7 +783,7 @@ def test_an_open_p0_on_a_pushed_path_refuses(sr, repo, tmp_parent, capsys):
     assert code == 1, out
     assert out["code"] == "gate_would_refuse"
     assert "P0" in out["message"]
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def _chain(repo):
@@ -790,7 +803,7 @@ def test_an_unreviewed_merge_chain_tip_is_refused_not_skipped(sr, repo, tmp_pare
     assert code == 1, out
     assert out["code"] == "gate_would_refuse"
     assert "tools/x.py" in out["message"] and t1[:8] in out["message"]
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_a_merge_chain_reviewed_at_its_branch_tip_runs(sr, repo, tmp_parent, capsys):
@@ -825,7 +838,7 @@ def test_a_gate_that_cannot_answer_refuses(sr, repo, tmp_parent, capsys, monkeyp
     monkeypatch.setattr(g, "check_chain", lambda *a, **k: None)
     code, out = _run(sr, repo, capsys, "feat", "--base", "main")
     assert code == 1 and out["code"] == "gate_unreadable", out
-    assert _ledger_rows(repo) == []
+    assert _passes(repo) == []
 
 
 def test_a_gate_that_raises_refuses(sr, repo, tmp_parent, capsys, monkeypatch):
