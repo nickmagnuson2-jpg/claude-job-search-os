@@ -249,8 +249,12 @@ def find_transmitted_in_text(text: str) -> list[str]:
             # so a denial in another clause is about something else.
             own_send = any(_distance(start, end, s) <= _WINDOW
                            and _same_clause(folded, start, end, s) for s in sends)
-            denials = [s for s in denied
-                       if not own_send or _same_clause(folded, start, end, s)]
+            own_denials = [s for s in denied if _distance(start, end, s) <= _WINDOW
+                           and _same_clause(folded, start, end, s)]
+            # "did not attach the CV, sent the deck": the send next door is the deck's.
+            if own_denials and not own_send:
+                continue
+            denials = own_denials if own_send else denied
             positive = _nearest(start, end, sends)
             negative = _nearest(start, end, withheld + denials)
             if positive is not None and (negative is None or positive < negative):

@@ -296,3 +296,14 @@ def test_main_returns_4_for_an_unknown_token(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["artifact_vocab.py", "--canonicalize", "zzz-not-a-token"])
     assert av.main() == 4
     assert "unknown artifact token" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text,sent", [
+    ("I did not attach the CV, sent the deck", ["deck"]),
+    ("Did not include the CV, shared the deck", ["deck"]),
+    ("Never attached the CV. Sent the deck.", ["deck"]),
+    ("Sent the deck, did not attach the CV", ["deck"]),
+    ("Did not attach the CV at first, attached the CV later", ["cv"]),
+])
+def test_a_denied_artifact_does_not_borrow_the_send_of_the_next_clause(text, sent):
+    assert av.find_transmitted_in_text(text) == sent
