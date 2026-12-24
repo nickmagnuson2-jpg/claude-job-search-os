@@ -279,6 +279,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `check_status_query_verification.py` | UserPromptSubmit hook (absence-assertion reminder), built and **deliberately unwired** on precision (CLAUDE.md, Self-Improvement Loop Step 3). |
 | `chrome_runner.py` | Find headless Chrome, and run it against a deck. The mechanism, once. |
 | `coaching_metrics.py` | Longitudinal projection of interview performance, for the console. |
+| `closeout.py` | The only way a finished worktree is removed. With no argument: a dry run, one verdict per linked worktree. `remove PATH --lesson SWARM:LINE [--why REASON --evidence TEXT]` archives the gitignored files and a record (landed or why not, evidence, lesson) under `output/worktree-archive/`, then refuses until that record is in the pushed private backup; a run after the backup removes the worktree. Refuses a tip that is not on GitHub, uncommitted files, a secrets file, a nested git repo and an open swarm window. Never deletes a branch. |
 | `codex_verify.py` | run a second model against work that matters, and land the result. Round 1 of a branch needs `codex_verify.py --sweep` first: it runs the repo-wide tests, the changed modules' tests and a `land_branch.py` preview on the committed tip and records them. |
 | `commit_msg_pii_guard.py` | refuse a commit whose MESSAGE names a known real entity. |
 | `company_dim.py` | the company dimension: canonical names, aliases, and type. |
