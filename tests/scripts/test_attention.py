@@ -21,6 +21,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "attention.py"
 
 
@@ -141,3 +143,75 @@ def test_a_low_coverage_promotion_scan_is_an_unread_queue_not_a_short_one(tmp_pa
     q = attention.queue_promotion(tmp_path, mem)
     assert (q["status"], q["count"], q["denominator"]) == ("ok", 7, 30)
     assert q["detail"]["not_due"] == 2 and q["detail"]["gate_no_number"] == 1
+
+
+PIPELINE_HEADER = ("| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |\n"
+                   "| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+PIPELINE_ROW = "| Acme | Analyst | Applied | 2026-01-01 | - | - | - | - |\n"
+
+
+def _pipeline(tmp_path, text):
+    repo = make_repo(tmp_path)
+    (repo / "data" / "job-pipeline.md").write_text("# Pipeline\n\n" + text, encoding="utf-8")
+    return [q for q in run(repo)["queues"] if q["name"] == "pipeline"][0]
+
+
+@pytest.mark.parametrize("header", [
+    PIPELINE_HEADER.replace("Role | Stage", "Stage | Role"),
+    PIPELINE_HEADER.replace("Date Updated", "Updated"),
+    PIPELINE_HEADER.replace(" Notes |", ""),
+])
+def test_a_pipeline_the_staleness_tool_refuses_is_skipped_not_zero(tmp_path, header):
+    """pipeline_staleness.py prints valid JSON with status error on schema drift; that was
+    read as a pipeline with nothing stalled."""
+    q = _pipeline(tmp_path, header + PIPELINE_ROW)
+    assert q["status"] == "SKIPPED" and q["count"] is None, q
+    assert q["reason"].startswith("Schema drift detected"), q
+
+
+@pytest.mark.parametrize("rows,count,denominator", [("", 0, 0), (PIPELINE_ROW, 1, 1)])
+def test_a_readable_pipeline_still_reports_its_counts(tmp_path, rows, count, denominator):
+    q = _pipeline(tmp_path, PIPELINE_HEADER + rows)
+    assert (q["status"], q["count"], q["denominator"]) == ("ok", count, denominator)
+    # The age comes from the staleness tool's own field; a wrong name read as "no age".
+    assert (q["oldest_age_days"] or 0) >= 300 * count and (q["oldest_age_days"] is None) == (count == 0)
+
+
+def _queue(name, tmp_path, payload, monkeypatch):
+    sys.path.insert(0, str(SCRIPT.parent))
+    import attention
+    repo = make_repo(tmp_path, inbox=INBOX)
+    (repo / "data" / "job-pipeline.md").write_text("x", encoding="utf-8")
+    (repo / "memory").mkdir()
+    monkeypatch.setattr(attention, "_run_json", lambda argv, cwd: (payload, None))
+    if name == "promotion":
+        return attention.queue_promotion(repo, repo / "memory")
+    return getattr(attention, f"queue_{name}")(repo)
+
+
+@pytest.mark.parametrize("name", ["inbox", "promotion", "pipeline"])
+@pytest.mark.parametrize("payload", [
+    {"status": "error", "code": "schema_drift", "message": "drifted"},
+    {"status": "error"},
+    {"status": "ok"},
+    {},
+])
+def test_a_sibling_payload_without_a_count_is_an_unread_queue(name, payload, tmp_path,
+                                                              monkeypatch):
+    """One rule for every queue read from another tool: a refusal, or a payload that lacks
+    the number, is a skip. It is never a count and never a crash of the whole report."""
+    q = _queue(name, tmp_path, payload, monkeypatch)
+    assert q["status"] == "SKIPPED" and q["count"] is None and q["reason"], q
+
+
+@pytest.mark.parametrize("payload,reason", [
+    ({"status": "error", "code": "schema_drift", "message": "drifted"}, "drifted"),
+    ({"status": "error", "code": "schema_drift"}, "schema_drift"),
+    ({}, "staleness payload has no stalled_entries list"),
+    # A refusal stays a refusal when the payload also carries the rows it did read.
+    ({"status": "error", "message": "partial", "stalled_entries": [], "active_entries": []},
+     "partial"),
+])
+def test_a_skipped_pipeline_names_the_best_reason_it_was_given(payload, reason, tmp_path, monkeypatch):
+    q = _queue("pipeline", tmp_path, payload, monkeypatch)
+    assert (q["status"], q["count"], q["reason"]) == ("SKIPPED", None, reason)

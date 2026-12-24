@@ -78,6 +78,8 @@ def queue_inbox(repo: Path) -> dict:
     if payload.get("status") != "ok":
         return _skip("inbox", src, f"census refused: {payload.get('message', payload)}")
     live = payload.get("live_h2_headers")
+    if not isinstance(live, int):
+        return _skip("inbox", src, "census payload has no live_h2_headers count")
     return {
         "name": "inbox", "status": "ok", "source": str(src),
         "count": live,
@@ -130,6 +132,8 @@ def queue_promotion(repo: Path, memory_dir: Path) -> dict:
     if payload.get("status") != "ok":
         return _skip("promotion", src, payload.get("reason")
                      or f"scan status {payload.get('status')!r}")
+    if not isinstance(payload.get("due_count"), int):
+        return _skip("promotion", src, "scan payload has no due_count")
     cov = payload.get("schema_coverage", {})
     return {
         "name": "promotion", "status": "ok", "source": str(src),
@@ -164,11 +168,15 @@ def queue_pipeline(repo: Path) -> dict:
         [str(TOOLS / "pipeline_staleness.py"), "--repo-root", str(repo)], repo)
     if err:
         return _skip("pipeline", src, err)
-    stalled = payload.get("stalled_entries") or []
-    active = payload.get("active_entries")
+    # pipeline_staleness.py prints no status on success and status "error" on schema
+    # drift. A payload without the list of stalled rows is unread, not empty.
+    stalled, active = payload.get("stalled_entries"), payload.get("active_entries")
+    if payload.get("status", "ok") != "ok" or not isinstance(stalled, list):
+        return _skip("pipeline", src, payload.get("message") or payload.get("code")
+                     or "staleness payload has no stalled_entries list")
     if isinstance(active, list):
         active = len(active)
-    ages = [e.get("days_stale") for e in stalled if isinstance(e.get("days_stale"), int)]
+    ages = [e["days_since_update"] for e in stalled if isinstance(e.get("days_since_update"), int)]
     return {
         "name": "pipeline", "status": "ok", "source": str(src),
         "count": len(stalled),
