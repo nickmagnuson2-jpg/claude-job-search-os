@@ -1,0 +1,263 @@
+"""The evidence sweep: a script counts, per open item, the failed calls of the tools it names.
+
+RULING Q369 to Q374: learning_ledger.py is extended, a script does all counting, transcripts are
+read for counts only, and the sealed directory and the credential files stay out of the counts.
+"""
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+import learning_ledger as ll  # noqa: E402
+
+NOW = datetime(2026, 12, 23, 18, 0, tzinfo=timezone.utc)
+SEALED = "example-sealed"
+MARKERS = (("sibling", SEALED),)
+
+
+def _ts(minutes_ago: float) -> str:
+    return (NOW - timedelta(minutes=minutes_ago)).isoformat()
+
+
+def _call(tid, command, ago=60.0, name="Bash"):
+    return {"type": "assistant", "timestamp": _ts(ago),
+            "message": {"content": [{"type": "tool_use", "id": tid, "name": name,
+                                     "input": {"command": command}}]}}
+
+
+def _result(tid, text="Exit code 1\nboom", ago=58.0, err=True):
+    return {"type": "user", "timestamp": _ts(ago),
+            "message": {"content": [{"type": "tool_result", "tool_use_id": tid,
+                                     "content": text, "is_error": err}]}}
+
+
+def _write(path: Path, rows) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return path
+
+
+def _count(project: Path, tools=("widget.py",), days=7, markers=MARKERS):
+    return ll.count_failures(project, set(tools), NOW - timedelta(days=days), NOW, markers=markers)
+
+
+# ---------------------------------------------------------------- counting
+
+def test_a_failed_call_of_a_named_tool_is_a_hit_with_its_time_and_citation(tmp_path):
+    f = _write(tmp_path / "a.jsonl", [_call("t1", "python3 tools/widget.py run"), _result("t1")])
+    got = _count(tmp_path)
+    assert got["tools"]["widget.py"] == {
+        "hits": 1, "sessions": 1, "first": _ts(58), "last": _ts(58), "minutes": 2.0,
+        "citations": [f"{f}:2"]}
+    assert got["scope"]["failed_results"] == 1
+    assert got["scope"]["tool_results"] == 1
+    assert got["scope"]["files"] == 1
+
+
+@pytest.mark.parametrize("command,text,err,ago,why", [
+    ("python3 tools/widget.py run", "all good", False, 58.0, "the call passed"),
+    ("python3 tools/other.py run", "Exit code 1\nboom", True, 58.0, "another tool failed"),
+    ("python3 tools/bigwidget.py run", "Exit code 1\nboom", True, 58.0, "a longer name"),
+    ("python3 tools/widget.python run", "Exit code 1\nboom", True, 58.0, "a longer suffix"),
+    ("ls", "Exit code 1\nwidget.py", True, 58.0, "only the output names the tool"),
+    ("grep x tools/widget.py", "Exit code 1\n", True, 58.0, "the command only reads it"),
+    ("python3 tools/widget.py run", "Exit code 1\nboom", True, 60 * 24 * 8, "before the window"),
+])
+def test_what_is_not_a_hit(tmp_path, command, text, err, ago, why):
+    _write(tmp_path / "a.jsonl", [_call("t1", command, ago=ago + 2), _result("t1", text, ago, err)])
+    assert _count(tmp_path)["tools"]["widget.py"]["hits"] == 0, why
+
+
+BLOCK = "PreToolUse:Bash hook error: [python3 tools/check_x.py]: BLOCKED: no"
+
+
+def test_a_block_is_a_hit_of_the_hook_and_not_of_the_command_it_stopped(tmp_path):
+    _write(tmp_path / "a.jsonl", [_call("t1", "python3 tools/widget.py"), _result("t1", BLOCK)])
+    got = _count(tmp_path, tools=("widget.py", "check_x.py"))["tools"]
+    assert (got["check_x.py"]["hits"], got["widget.py"]["hits"]) == (1, 0)
+
+
+@pytest.mark.parametrize("command", [
+    "python3 tools/widget.py", "PYTHONIOENCODING=utf-8 python3 -u tools/widget.py x",
+    'cd /x && python3 "tools/widget.py"', "bash widget.py", "python3.12 /a/b/tools/widget.py"])
+def test_each_way_to_run_a_tool_is_a_hit(tmp_path, command):
+    _write(tmp_path / "a.jsonl", [_call("t1", command), _result("t1")])
+    assert _count(tmp_path)["tools"]["widget.py"]["hits"] == 1
+
+
+def test_a_result_copied_into_a_second_transcript_counts_once(tmp_path):
+    rows = [_call("t1", "python3 tools/widget.py"), _result("t1")]
+    _write(tmp_path / "a.jsonl", rows)
+    _write(tmp_path / "a" / "subagents" / "b.jsonl", rows)
+    got = _count(tmp_path)
+    assert got["tools"]["widget.py"]["hits"] == 1
+    assert (got["scope"]["files"], got["scope"]["top_level"]) == (2, 1)
+
+
+def test_citations_stop_at_three_and_sessions_are_counted_apart(tmp_path):
+    for s in ("a", "b"):
+        rows = []
+        for n in range(3):
+            rows += [_call(f"{s}{n}", "python3 tools/widget.py"), _result(f"{s}{n}")]
+        _write(tmp_path / f"{s}.jsonl", rows)
+    got = _count(tmp_path)["tools"]["widget.py"]
+    assert (got["hits"], got["sessions"], len(got["citations"])) == (6, 2, 3)
+
+
+# ---------------------------------------------------------------- Q373: what is never counted
+
+@pytest.mark.parametrize("name", [f"{SEALED}/a.jsonl", f"x/{SEALED}/deep/a.jsonl", ".env",
+                                  ".env.local", ".env.jsonl", "gmail_credentials.json",
+                                  "gmail_token.json"])
+def test_a_planted_term_in_an_excluded_file_counts_zero(tmp_path, name):
+    _write(tmp_path / name, [_call("t1", "python3 tools/widget.py"), _result("t1")])
+    got = _count(tmp_path)
+    assert got["tools"]["widget.py"]["hits"] == 0
+    assert got["scope"]["files"] == 0
+
+
+@pytest.mark.parametrize("extra", [f"../{SEALED}/note.md", "tools/gmail_credentials.json",
+                                   "tools/gmail_token.json", ".env", "app/.env.local"])
+@pytest.mark.parametrize("where", ["command", "result"])
+def test_a_call_or_result_that_touches_an_excluded_path_counts_zero(tmp_path, extra, where):
+    command = "python3 tools/widget.py" + (f" {extra}" if where == "command" else "")
+    text = "Exit code 1\nboom" + (f" {extra}" if where == "result" else "")
+    _write(tmp_path / "a.jsonl", [_call("t1", command), _result("t1", text)])
+    got = _count(tmp_path)
+    assert got["tools"]["widget.py"]["hits"] == 0
+    assert got["scope"]["excluded"] == 1
+
+
+@pytest.mark.parametrize("word", ["os.environ", "my.environment", "venv/bin/python"])
+def test_a_word_that_only_looks_like_an_env_file_still_counts(tmp_path, word):
+    _write(tmp_path / "a.jsonl", [_call("t1", f"python3 tools/widget.py {word}"), _result("t1")])
+    assert _count(tmp_path)["tools"]["widget.py"]["hits"] == 1
+
+
+def test_the_sweep_refuses_when_the_sealed_markers_cannot_be_loaded(tmp_path, monkeypatch):
+    import swarm_retro
+    monkeypatch.setattr(swarm_retro, "load_markers", lambda: None)
+    with pytest.raises(ll.SweepError, match="sealed markers"):
+        _count(tmp_path, markers=None)
+
+
+# ---------------------------------------------------------------- items
+
+def _workstream(root: Path, name: str, items: list) -> Path:
+    p = root / "data" / "workstreams" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("# Workstream: x\n\n| Field | Value |\n|---|---|\n| **Status** | OPEN |\n\n"
+                 "```json next\n" + json.dumps(items, indent=2) + "\n```\n", encoding="utf-8")
+    return p
+
+
+ITEM = {"date": "2026-12-20", "action": "Fix tools/widget.py and gate.sh, see widget.py again",
+        "done_when": "a test for the refusal passes on main"}
+PLAIN = {"date": "2026-12-20", "action": "Write the plan for the next batch of work", "done_when": "the plan is written and agreed"}
+
+
+def test_every_open_item_gets_a_row_and_an_unreadable_file_is_named(tmp_path):
+    import workstream_write as ww
+    _workstream(tmp_path, "good.md", [ITEM, PLAIN])
+    (tmp_path / "data" / "workstreams" / "bad.md").write_text("# no block\n")
+    items, unread = ll.sweep_items(tmp_path, [])
+    assert [(i["id"], i["tools"]) for i in items] == [
+        (ww.item_id(ITEM), ["gate.sh", "widget.py"]), (ww.item_id(PLAIN), [])]
+    assert items[0]["source"] == "data/workstreams/good.md"
+    assert [u["file"] for u in unread] == ["data/workstreams/bad.md"]
+
+
+def test_a_due_ledger_record_is_an_item_and_a_record_not_due_is_none(tmp_path):
+    rec = {"lane": "friction", "ref": "widget.py:2026-12-01", "what": "refused", "due": True}
+    items, _ = ll.sweep_items(tmp_path, [rec, {**rec, "ref": "other.py:2026-12-01", "due": False}])
+    assert [(i["source"], i["tools"]) for i in items] == [("friction", ["widget.py"])]
+    assert items[0]["id"] == ll.sweep_id("friction", "widget.py:2026-12-01", "refused")
+
+
+# ---------------------------------------------------------------- the file
+
+def _sweep(tmp_path, items=(ITEM, PLAIN), rows=None):
+    root, project = tmp_path / "repo", tmp_path / "proj"
+    _workstream(root, "good.md", list(items))
+    _write(project / "a.jsonl", rows if rows is not None else
+           [_call("t1", "python3 tools/widget.py"), _result("t1")])
+    return root, ll.write_sweep(root, project, [], now=NOW, markers=MARKERS)
+
+
+def test_the_file_holds_hits_denominators_time_and_citations(tmp_path):
+    root, path = _sweep(tmp_path)
+    assert path.parent == root / ll.SWEEP_DIR_REL
+    d = ll.read_sweep(path)
+    assert (d["tool"], d["kind"]) == ("learning_ledger", "evidence-sweep")
+    row, plain = d["rows"]
+    assert (row["hits"], row["hits_of"], row["minutes"]) == (1, 1, 2.0)
+    assert row["by_tool"]["widget.py"]["sessions"] == 1
+    assert (d["scope"]["files"], d["threshold"]["rows"], d["threshold"]["rows_measured"]) == (1, 2, 1)
+    assert len(row["citations"]) == 1
+    assert row["read_excerpts"] is False
+    # An item that names no tool was not measured: null, never 0.
+    assert (plain["hits"], plain["minutes"]) == (None, None)
+    assert "names no tool" in plain["note"]
+
+
+def test_a_second_sweep_never_overwrites_the_first(tmp_path):
+    root, first = _sweep(tmp_path)
+    before = first.read_bytes()
+    second = ll.write_sweep(root, tmp_path / "proj", [], now=NOW, markers=MARKERS)
+    assert second != first
+    assert first.read_bytes() == before
+
+
+@pytest.mark.parametrize("hits,minutes_each,want", [
+    (ll.SWEEP_MIN_HITS - 1, 0.1, False), (ll.SWEEP_MIN_HITS, 0.1, True),
+    (1, ll.SWEEP_MIN_MINUTES - 1, False), (1, ll.SWEEP_MIN_MINUTES, True)])
+def test_a_model_is_asked_to_read_only_from_the_threshold_on(tmp_path, hits, minutes_each, want):
+    rows = []
+    for n in range(hits):
+        rows += [_call(f"t{n}", "python3 tools/widget.py", ago=100.0),
+                 _result(f"t{n}", ago=100.0 - minutes_each)]
+    _, path = _sweep(tmp_path, rows=rows)
+    assert ll.read_sweep(path)["rows"][0]["read_excerpts"] is want
+
+
+@pytest.mark.parametrize("text", ["", "[]", "{}", '{"tool": "learning_ledger", "kind": "flow"}',
+                                  '{"tool": "learning_ledger", "kind": "evidence-sweep"}'])
+def test_a_file_that_is_no_sweep_is_refused(tmp_path, text):
+    p = tmp_path / "x.json"
+    p.write_text(text)
+    with pytest.raises(ll.SweepError):
+        ll.read_sweep(p)
+
+
+# ---------------------------------------------------------------- the CLI
+
+def test_the_sweep_command_writes_the_file_and_prints_its_path_and_hash(tmp_path, monkeypatch, capsys):
+    import hashlib
+    import swarm_retro
+    monkeypatch.setattr(swarm_retro, "load_markers", lambda: MARKERS)
+    root, project = tmp_path / "repo", tmp_path / "proj"
+    _workstream(root, "good.md", [ITEM])
+    _write(project / "a.jsonl", [])
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    assert ll.main(["sweep", "--repo-root", str(root), "--memory-dir", str(mem),
+                    "--project-dir", str(project)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    p = Path(out["file"])
+    assert out["sha256"] == hashlib.sha256(p.read_bytes()).hexdigest()
+    assert out["rows"] == 1
+
+
+def test_a_missing_project_dir_is_an_error_and_not_a_zero_count(tmp_path, capsys):
+    root = tmp_path / "repo"
+    _workstream(root, "good.md", [ITEM])
+    rc = ll.main(["sweep", "--repo-root", str(root), "--memory-dir", str(tmp_path),
+                  "--project-dir", str(tmp_path / "nowhere")])
+    assert rc == 1
+    assert "nowhere" in capsys.readouterr().out
+    assert not (root / ll.SWEEP_DIR_REL).exists()

@@ -45,11 +45,23 @@ claims found to be no git object and every path it found missing is named somewh
 besides the Claims line (a commit off main needs no mention: READY tips are off main until they
 land). A relative `--out` is under the main checkout, where `check` reads it.
 
+A swarm dated 2026-12-24 or later also names an evidence sweep made after its last launch:
+
+```
+PYTHONIOENCODING=utf-8 python3 tools/learning_ledger.py sweep
+```
+
+It writes a new file under output/evidence-sweep/ and prints its path and hash. The file counts, for
+each open item, the failed calls of the tools that the item names. For a row with
+`read_excerpts: true`, read its cited lines (3 at most) and judge the cause; the count alone does not
+show it. In the retro of an earlier swarm, delete the `Evidence sweep:` line.
+
 ```
 Swarm: <MMDD>[x]
 Window: <since> to <until>
 Evidence: `<path to counts.json>` sha256:<hex>
 Claims: `<path to claims.json>` sha256:<hex>
+Evidence sweep: `<path to the evidence-sweep file>` sha256:<hex>
 Author: SESSION_UUID_OF_THE_RETRO_AUTHOR
 Plan review: `PATH_TO_PLAN_REVIEW_JSONL` sha256:HEX
 Sources: <transcripts and workflow dirs read>

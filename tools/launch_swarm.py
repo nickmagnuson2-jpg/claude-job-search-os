@@ -1149,8 +1149,37 @@ def unowned_security_problems(text: str, root: Path) -> list:
     return problems
 
 
+def sweep_citation_problems(evidence: str, swarm_date: str, root: Path) -> list:
+    """Why a backlog row's Evidence cell cites no row of a recent evidence sweep (RULING Q372); []
+    when it does. The row's numbers are not judged: an item with no hits, or one that names no tool,
+    passes, so a new request is never refused for want of failures."""
+    import learning_ledger
+    from datetime import date, timedelta
+    how = ("cite evidence-sweep/<file>.json#<row id>; an item with no row first gets a next item "
+           "(workstream_write.py add-next), then a new learning_ledger.py sweep")
+    refs = learning_ledger.SWEEP_REF_RE.findall(evidence)
+    if not refs:
+        return [f"its evidence cites no evidence sweep row: {how}"]
+    folder = Path(main_checkout(Path(root))) / learning_ledger.SWEEP_DIR_REL
+    problems = []
+    for name, rid in refs:
+        try:
+            d = learning_ledger.read_sweep(folder / name)
+        except learning_ledger.SweepError as exc:
+            problems.append(f"evidence sweep: {exc}")
+            continue
+        if rid not in {r.get("id") for r in d["rows"] if isinstance(r, dict)}:
+            problems.append(f"evidence sweep {name} has no row {rid}: {how}")
+        made = datetime.fromisoformat(d["made_at"]).astimezone().date()
+        if made < date.fromisoformat(swarm_date) - timedelta(days=learning_ledger.SWEEP_MAX_AGE_DAYS):
+            problems.append(f"evidence sweep {name} was made on {made}, more than "
+                            f"{learning_ledger.SWEEP_MAX_AGE_DAYS} days before the swarm; run a new one")
+    return problems
+
+
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
+    import learning_ledger
     path = Path(path)
     raw = path.read_text()
     b = parse_brief(raw)
@@ -1189,6 +1218,7 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     if "Ranked backlog" in b.headings and not BACKLOG_ROW_RE.search(backlog):
         problems.append("'## Ranked backlog' has no ranked row ('| 1 | <item> | ...'); rank the backlog before the sections")
     section_ids = {s.id for s in b.sections}
+    sweep_due = (launch_date(path) or "") >= learning_ledger.SWEEP_REQUIRED_FROM
     table = [ln for ln in backlog.splitlines() if ln.strip().startswith("|")]
     # Every table row after the header and separator is an item (Codex r3 F1: a row
     # whose rank is empty or not a number used to skip all row checks).
@@ -1203,6 +1233,9 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
             problems.append(f"backlog row {rank}: moves {moves!r} is not one or more of conversations, applications, speed")
         if not evidence:
             problems.append(f"backlog row {rank}: no evidence for its rank")
+        elif sweep_due:
+            problems += [f"backlog row {rank}: {x}"
+                         for x in sweep_citation_problems(evidence, launch_date(path), root)]
         named = [x for x in re.split(r"[,/ ]+", section) if x]
         missing = [x for x in named if x not in section_ids]
         if not named or missing:
