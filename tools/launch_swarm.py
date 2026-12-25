@@ -1316,8 +1316,18 @@ def retro_problems(brief: Path, root: Path) -> list:
     return swarm_retro.launch_problems(launch_key(brief), main_checkout(Path(root)))
 
 
-def section_prompt(section: Section, org: str, brief_rel: str) -> str:
+# A section's check-in cron. An entry one moment younger than the write age at one tick is written at
+# the next, so the largest gap is their sum, 25 minutes; the log rule allows 30.
+SECTION_TICK_MIN, SECTION_WRITE_AGE_MIN = 10, 15
+
+
+def section_prompt(section: Section, org: str, brief_rel: str, amended: dict | None = None) -> str:
+    """`amended` is swarm_retro.amendments of the brief, so a section that opens after a ruling
+    changed its promise gets the text in force."""
+    from swarm_retro import amended_text
     x = section.id
+    changes = "".join(f"- {field} is now: {amended_text(*v)}\n"
+                      for (sid, field), v in (amended or {}).items() if sid == x)
     return (
         swarm_events.LAUNCH_SENTENCE.format(section=x, org=org, brief=brief_rel)
         + f"Check in with {org} now.\n\n"
@@ -1337,7 +1347,14 @@ def section_prompt(section: Section, org: str, brief_rel: str) -> str:
         f"- Time comes from running `date`, never an estimate. Each entry states what changed, the evidence "
         f"(sha, report path, count with its denominator), and what is next.\n"
         f"- Log first, then message {org} with the same facts. {org}'s check-in cron reads your newest "
-        f"'| {x}:' heading and chases a gap over 30 minutes.\n\n"
+        f"'| {x}:' heading and chases a gap over 30 minutes.\n"
+        f"- At your first check-in register this tick with CronCreate cron '3-59/{SECTION_TICK_MIN} * * * *' "
+        f"(every {SECTION_TICK_MIN} minutes; it holds over the interval in rule 12): run `date`; when the newest "
+        f"'| {x}:' heading in {section.log_file} is {SECTION_WRITE_AGE_MIN} minutes old or older, write an entry, "
+        f"then message the organizer, whose name you read from the 'Organizer:' line of {brief_rel} at each tick. "
+        f"A cron fires only while you are idle, so in a long turn write the entry yourself.\n\n"
+        + (f"Rulings changed this section after the brief was written; these hold over its text:\n{changes}\n"
+           if changes else "") +
         f"Workarounds: {section.workarounds}\n"
     )
 
@@ -1690,6 +1707,11 @@ def main(argv=None) -> int:
         branch, rulings, probs = launch_fields(by_id[x])
         fields[x] = (branch, rulings)
         bad += probs
+    import swarm_retro
+    try:
+        amended = swarm_retro.amendments(brief_abs)
+    except ValueError as exc:
+        bad.append(str(exc))
     if bad:
         print("launch_swarm: refusing to launch:", file=sys.stderr)
         for p in bad:
@@ -1710,7 +1732,7 @@ def main(argv=None) -> int:
     for x in wanted:
         session = sessions[x]
         p = prompts / f"{x}-{stamp}-{session[:8]}.txt"
-        text = section_prompt(by_id[x], a.org, brief_rel)
+        text = section_prompt(by_id[x], a.org, brief_rel, amended)
         p.write_text(text)
         cmd = window_command(repo, p, session=session, name=f"{stem}-{x}")
         if a.dry_run:

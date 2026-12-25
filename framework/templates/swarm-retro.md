@@ -95,6 +95,23 @@ timeline.md and the per-source table. Every number keeps its denominator and say
 obtained (the timeline's "How counted" line does that for its own numbers). Add the owner's
 messages from events.jsonl in order: they show what was asked and when.
 
+## Log gaps
+
+A swarm dated 2026-12-24 or later has one row here for each gap over 30 minutes between two of the
+organizer's log entries, from the first launch to the end of the Window; `check` refuses a gap with
+no row. This command prints the gaps, and the launches, grants, questions, push lines, parks, child
+agents and handovers that no entry names (nothing when clean):
+
+```
+PYTHONIOENCODING=utf-8 python3 tools/swarm_retro.py log-check --swarm "$(cat -- <file:swarm_mmdd_with_optional_letter>)" --until "$(cat -- <file:end_of_the_morning_landing_iso_with_offset>)" --transcript "$(cat -- <file:org_session>)".jsonl
+```
+
+Start is the time the command prints; Why takes 20 or more characters. An action with no entry
+belongs under Failures when it cost something.
+
+| Start | Why |
+|---|---|
+
 ## Promised vs true
 
 `check` requires at least one table row whose last cell starts with Yes, No, Partly or Not tested.

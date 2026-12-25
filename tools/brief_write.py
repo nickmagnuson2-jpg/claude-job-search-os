@@ -20,6 +20,13 @@ and writes it only when the check passes:
                                  --title --moves and repeatable --field NAME VALUE, rendered
                                  '- **NAME:** VALUE' in the order given. add appends at the
                                  end of '## Sections'; replace swaps that section only.
+  amend FILE                     a ruling changed a section's Outcome, Target or Done when:
+                                 --section --field --new --ref add one row (old text, new text,
+                                 reference) to amendments.jsonl beside the brief. The brief itself
+                                 is not changed, so its reviews hold. --ref is 'RULING Q<n>' or
+                                 'data/workstreams/<file>.md YYYY-MM-DD HH:MM' (a dated entry), and
+                                 must exist. Readers: swarm_retro.amendments, for plan-claims and
+                                 for the prompt of a section that opens later.
 
 THE CHECKS, in order, each a refusal that leaves the file byte-identical:
   * a pipe in any row cell, a section title or its moves, escaped or not: brief_check splits
@@ -60,13 +67,15 @@ import os
 import re
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from inbox_lock import ConcurrentModification, LockTimeout, atomic_update  # noqa: E402
+from inbox_lock import ConcurrentModification, LockTimeout, atomic_update, file_lock  # noqa: E402
 import launch_swarm as _ls  # noqa: E402
 import open_successor  # noqa: E402  (handover_problems: the one handover check, swarm 122026 S4)
 import swarm_events  # noqa: E402
+import swarm_retro  # noqa: E402  (amendments: the one reader of the rows amend writes)
 import vault_paths  # noqa: E402
 from launch_swarm import brief_check, review_check  # noqa: E402
 
@@ -344,6 +353,49 @@ def apply(path: Path, edit, void_reviews: bool) -> dict:
             "attempts": res["attempts"], **seen}
 
 
+def _ref_exists(ref: str, root: Path) -> bool:
+    if not swarm_retro.AMEND_REF_RE.fullmatch(ref):
+        return False
+    if ref.startswith("RULING "):
+        return swarm_retro._cited(ref, root) is not None
+    name, stamp = ref.split(" ", 1)
+    p = root / name
+    return p.is_file() and any(ln.startswith(f"## {stamp} ") for ln in p.read_text().splitlines())
+
+
+def amend(path: Path, section: str, field: str, new: str, ref: str) -> dict:
+    path = Path(path).resolve()
+    if not path.is_file():
+        raise WriteError("not_found", f"{path} is not an existing file")
+    fields = [name for _, name in swarm_retro.PLAN_SECTION_FIELDS]
+    if field not in fields:
+        raise WriteError("bad_field", f"field {field!r} is not one of {', '.join(fields)}")
+    new = _line_value(new, "--new")
+    if not _ref_exists(ref, _ls.repo_root_of(path, vault_paths.main_checkout(_ls.LEDGER_ROOT))):
+        raise WriteError("bad_ref", f"--ref {ref!r} names no existing 'RULING Q<n>' or "
+                         "'data/workstreams/<file>.md YYYY-MM-DD HH:MM' entry")
+    out = path.parent / swarm_retro.AMENDMENTS
+    try:
+        with file_lock(out, timeout=LOCK_TIMEOUT_S):
+            try:
+                current = swarm_retro.amendments(path).get((section, field))
+            except ValueError as e:
+                raise WriteError("bad_amendments", str(e)) from None
+            s = next((s for s in _ls.parse_brief(path.read_text()).sections if s.id == section), None)
+            old = current[0] if current else _ls._field(s.body, field) if s else None
+            if old is None:
+                raise WriteError("no_match", f"the brief has no section {section} with a {field} line")
+            if old == new:
+                raise WriteError("no_change", "the new text is the text already in force")
+            row = {"section": section, "field": field, "old": old, "new": new, "ref": ref,
+                   "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+            with open(out, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except LockTimeout as e:
+        raise WriteError("lock_timeout", str(e)) from None
+    return {"status": "ok", "file": str(out), **row}
+
+
 # ---- CLI ---------------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
@@ -368,6 +420,10 @@ def main(argv: list[str] | None = None) -> int:
     for p in sub.choices.values():
         p.add_argument("--void-reviews", action="store_true",
                        help="write even when the edit voids review rows covering the current text")
+    am = sub.add_parser("amend")
+    am.add_argument("file")
+    for f in ("section", "field", "new", "ref"):
+        am.add_argument(f"--{f}", required=True)
     a = ap.parse_args(argv)
     edits = {
         "set-field": lambda t: (set_organizer(t, a.value, Path(a.file).resolve())
@@ -378,7 +434,8 @@ def main(argv: list[str] | None = None) -> int:
         "replace-section": lambda t: edit_section(t, a, replace=True),
     }
     try:
-        result = apply(Path(a.file), edits[a.command], a.void_reviews)
+        result = (amend(Path(a.file), a.section, a.field, a.new, a.ref) if a.command == "amend"
+                  else apply(Path(a.file), edits[a.command], a.void_reviews))
     except WriteError as e:
         print(json.dumps({"status": "error", "code": e.code, "message": str(e), **e.extra},
                          ensure_ascii=False))
