@@ -34,7 +34,8 @@ def commands_for(tool: str) -> list[str]:
 @pytest.mark.parametrize("tool", TOOLS)
 @pytest.mark.parametrize("guard", GUARDS)
 def test_each_tool_class_invokes_each_guard(tool, guard):
-    cmds = [c for c in commands_for(tool) if c.rstrip().endswith(f"/tools/{guard}")]
+    path = f"$CLAUDE_PROJECT_DIR/tools/{guard}"  # alone, or an argument of check_hook_multi.py
+    cmds = [c for c in commands_for(tool) for word in c.split() if word == path]
     assert len(cmds) == 1, f"{guard} is wired {len(cmds)} times for {tool}"
     assert cmds[0].startswith("PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/")
 

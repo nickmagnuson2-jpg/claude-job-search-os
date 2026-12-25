@@ -48,6 +48,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # tests/scripts/test_shared_module_package_import.py.
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 
+from friction_surface import drop_runner  # noqa: E402
 from hook_runtime import claude_project_dir  # noqa: E402  shared transcript-folder rule
 
 
@@ -106,7 +107,7 @@ def page_for(hook: str) -> str:
 
 def parse_block(text: str) -> dict | None:
     """Return {hook, event, tool, message} for a hook-block message, else None."""
-    m = _HEADER.match(text.strip())
+    m = _HEADER.match(drop_runner(text.strip()))
     if not m:
         return None
     h = _HOOK_IN_CMD.search(m.group("cmd"))
