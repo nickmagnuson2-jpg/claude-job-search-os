@@ -5,6 +5,25 @@ Format: newest entries at the top.
 
 Forked from raphaotten/claude-interview-coach (MIT / CC BY 4.0).
 
+## 2026-12-24: heavy-job grants enforced, push hand-over, evidence sweep, question limit
+
+- **`check_heavy_grant.py` is wired.** While the organizer's gate is on, a mutation run or a full
+  suite needs a grant for its worktree; `mutation_check.py --list` and `mutation_sweep.py --targets`
+  pass without one.
+- **`mutation_check.py`** refuses a run estimated past `--max-hours` before its first mutant
+  (`--accept-estimate` starts it anyway), and its default time limit grows with the number of test
+  files.
+- **`suite_record.py`** records every run, not only a pass, shows the progress of a running suite,
+  and stops cleanly on TERM.
+- **`land_branch.py --hand-over`** gives the owner the push line and records when; the wait in the
+  landing record now ends at the push, not at the check.
+- **`learning_ledger.py sweep`** counts the failed tool calls behind each open item;
+  `launch_swarm.py` and `swarm_retro.py` require it for swarms dated 2026-12-24 or later.
+- **`swarm_watch.py --org-check`** reports a swarm whose organizer stopped, also at login through
+  the optional `swarm-login` job.
+- **`decision_write.py add`** allows 3 open non-urgent questions while a swarm is live and asks for
+  each question in plain words.
+
 ## 2026-11-23: check_save_claims retired
 
 - **The Stop hook `check_save_claims.py` is removed, with its two test files and its
