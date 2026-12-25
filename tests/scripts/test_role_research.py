@@ -516,7 +516,7 @@ EXA_CASES = [
     pytest.param('{"results": [{"url": "u"}], "error": null}', ([{"url": "u"}], None), id="ok"),
     pytest.param('{"results": [], "error": "Exa HTTP 500"}', ([], "Exa HTTP 500"), id="error"),
     pytest.param("not json", ([], "JSONDecodeError"), id="bad-json"),
-    pytest.param('{"error": null}', ([], None), id="no-results-key"),
+    pytest.param('{"results": [], "error": null}', ([], None), id="a-true-zero"),
 ]
 
 
@@ -1071,6 +1071,10 @@ EXA_FAIL_R5 = [
     pytest.param("[1]", 0, "", "not a JSON object", id="json-list"),
     pytest.param("null", 0, "", "not a JSON object", id="json-null"),
     pytest.param('{"results": "x", "error": null}', 0, "", "results", id="results-not-list"),
+    pytest.param('{"error": null}', 0, "", "results", id="no-results-key"),
+    pytest.param('{"results": null, "error": null}', 0, "", "results", id="results-null"),
+    pytest.param('{"results": [{"url": "u"}, "x"], "error": null}', 0, "", "results",
+                 id="an-entry-that-is-no-object"),
     pytest.param("", -9, "", "exit -9", id="killed"),
 ]
 
@@ -1087,6 +1091,17 @@ def test_r5_exa_crash_names_stderr_last_line(monkeypatch):
                         lambda cmd, **kw: _ProcRC("", 1, "Traceback ...\nImportError: no x\n"))
     _, e = rr.run_exa({"query": "q", "days": 1, "domains": []}, 5, REPO)
     assert e.endswith("JSONDecodeError: ImportError: no x")
+
+
+@pytest.mark.parametrize("out,moves", [
+    ('{"results": [], "error": null}', True),       # a true zero: the days were searched
+    ('{"error": null}', False), ('{"results": [null], "error": null}', False)])
+def test_only_an_answer_with_a_list_of_results_moves_the_window(tmp_path, monkeypatch, out, moves):
+    root = _root(tmp_path)
+    monkeypatch.setattr(rr.subprocess, "run", lambda cmd, **kw: _ProcRC(out, 0))
+    s = rr.run(root, TODAY, boards=rr.Boards(reader=_reader))
+    assert s["last_run_written"] is moves and (root / rr.LAST_RUN_REL).exists() is moves
+    assert s["queries_failed"] == (0 if moves else s["queries_run"])
 
 
 def test_r5_exa_crash_keeps_window_and_exits_nonzero(tmp_path, monkeypatch, capsys):

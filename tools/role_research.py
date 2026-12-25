@@ -54,6 +54,7 @@ for p in (str(_REPO), str(_TOOLS)):
         sys.path.insert(0, p)
 
 from count_report import format_line  # noqa: E402 -- every printed count states its reach
+from exa_search import result_list  # noqa: E402
 
 FIRST_RUN_DAYS = 30
 LAST_RUN_REL = Path("output") / "role-research" / "last-run.json"
@@ -195,9 +196,9 @@ def run_exa(q: dict, num: int, repo_root: Path) -> tuple[list[dict], str | None]
         return [], str(payload["error"])
     if r.returncode != 0:
         return [], f"exa_search.py exit {r.returncode} with no error message"
-    results = payload.get("results", [])
-    if not isinstance(results, list):
-        return [], "exa_search.py results is not a list"
+    results = result_list(payload)
+    if results is None:
+        return [], "exa_search.py gave no list of objects under \"results\""
     return results, None
 
 
