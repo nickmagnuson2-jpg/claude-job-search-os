@@ -43,6 +43,15 @@ def _fail(msg: str) -> None:
     sys.exit(1)
 
 
+def result_list(payload) -> list[dict] | None:
+    """The hits of an Exa answer, or None when it has no list of objects under "results".
+    An empty list is a true zero; None is a failed search, never "nothing found"."""
+    hits = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(hits, list) or not all(isinstance(hit, dict) for hit in hits):
+        return None
+    return hits
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Exa neural search wrapper")
     p.add_argument("query")
@@ -105,8 +114,12 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         _fail(f"Exa unexpected error: {e}")
 
+    hits = result_list(payload)
+    if hits is None:
+        _fail("Exa answer has no list of objects under \"results\"")
+
     results = []
-    for r in payload.get("results", []):
+    for r in hits:
         text = (r.get("text") or "").strip().replace("\n", " ")
         if len(text) > args.snippet_chars:
             text = text[: args.snippet_chars].rsplit(" ", 1)[0] + "…"
