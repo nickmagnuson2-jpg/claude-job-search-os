@@ -45,6 +45,7 @@ ALLOW = [
     ("verify", "<epoch>", "cross_model_gate.py", "--since", "epoch of the newest commit, read from git by the skill"),
     ("verify", "<tip sha>", "cross_model_gate.py", "--tip", "commit id printed by git"),
     ("verify", "<addr>", "finding_write.py", "set", "finding address printed by the findings tool"),
+    ("verify", "<id>", "finding_write.py", "--next-item", "item id printed by workstream_write.py"),
     ("standup", "<today>", "role_decision_write.py", "--date", "today's date, computed by the skill"),
     ("standup", "<N>", "role_decision_write.py", "--row", "row number printed in the table the skill showed"),
     ("standup", "<newest_id>", "daily_stoic.py", "--mark-prompted", "id printed by tools/daily_stoic.py"),

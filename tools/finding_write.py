@@ -20,6 +20,13 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set 1.F3 \
       --disposition fixed --why "cross_model_gate.py:236 now requires full coverage"
 
+A PARK NAMES ITS ROOT CAUSE AND ITS NEXT ITEM, so a deferred finding always has a cause on
+record and an owner for the repair. `set --disposition parked` also needs --root-cause (one
+sentence: what produced the fault, not what the fault is) and --next-item (the id of an open
+next item in the main checkout's data/workstreams/, as workstream_write.py add-next and
+`done FILE --list` print it). Both are kept on the row as root_cause and next_item; a later
+fixed or rejected removes them. Rows parked before this have neither and stay valid.
+
 A disposition ALWAYS carries a reason. An allowlist without justification is how a
 gate decays back into "green means done", so --why is required and may not be blank.
 
@@ -95,7 +102,8 @@ ACCEPT_FIELDS = ("accepted_by", "accepted_at", "accepted_why")
 LEGACY_ACCEPTOR = "legacy-2026-10-14"
 # What set/accept write on a finding: copied verbatim onto main's mirror, never recomputed,
 # so the two copies cannot differ by a timestamp. A field absent here is removed there.
-MIRRORED_FIELDS = ("disposition", "why", "dispositioned") + ACCEPT_FIELDS
+PARK_FIELDS = ("root_cause", "next_item")      # only on a park
+MIRRORED_FIELDS = ("disposition", "why", "dispositioned") + PARK_FIELDS + ACCEPT_FIELDS
 
 
 def ledger_path(repo_root: Path) -> Path:
@@ -176,6 +184,8 @@ def collect(repo_root: Path, only_open: bool = False,
             "summary": f.get("summary"),
             "disposition": disp or None,
             "why": f.get("why"),
+            "root_cause": f.get("root_cause"),
+            "next_item": f.get("next_item"),
             "accepted_by": f.get("accepted_by"),
         })
     return out
@@ -389,8 +399,54 @@ def _edit_finding(repo_root: Path, addr: str, apply, verb_args: list[str] | None
     return ident
 
 
+def set_args(disposition: str, why: str, fields: dict) -> list[str]:
+    """The options of a `set`, for a command that is printed to be run again."""
+    args = ["--disposition", disposition, "--why", why]
+    for flag, key in (("--root-cause", "root_cause"), ("--next-item", "next_item")):
+        if fields.get(key):
+            args += [flag, fields[key]]
+    return args
+
+
+def park_command(addr: str) -> str:
+    """The whole command for a park, with the file form for each text value."""
+    where = shlex.quote(addr)
+    return (f"PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set {where} "
+            f'--disposition parked --why "$(cat -- <file:why>)" '
+            f'--root-cause "$(cat -- <file:root_cause>)" --next-item <id>')
+
+
+def check_park(repo_root: Path, addr: str, root_cause: str | None, next_item: str | None) -> dict:
+    """The PARK_FIELDS of a park, or ValueError with the command to use.
+
+    The item is looked up in the main checkout: a linked worktree has no data/."""
+    from vault_paths import main_checkout
+    import workstream_write as ww
+    folder = Path(main_checkout(Path(repo_root))).resolve() / "data" / "workstreams"
+    how = (f"The items are in {folder}. Use: {park_command(addr)} . The id of an existing item: "
+           "PYTHONIOENCODING=utf-8 python3 tools/workstream_write.py done FILE --list . A new "
+           "item: tools/workstream_write.py add-next, which prints its id.")
+    cause, item = (root_cause or "").strip(), (next_item or "").strip()
+    if not cause or len(cause.splitlines()) > 1:
+        raise ValueError(f"a park needs --root-cause, one sentence on one line that says what "
+                         f"produced the fault. {how}")
+    if not item:
+        raise ValueError(f"a park needs --next-item, the open next item that will fix the root "
+                         f"cause. {how}")
+    unread = []
+    for path in sorted(folder.glob("*.md")):
+        try:
+            if any(i["id"] == item for i in ww.list_open(path)["open"]):
+                return {"root_cause": cause, "next_item": item}
+        except (ww.WriteError, OSError, UnicodeDecodeError):
+            unread.append(path.name)       # a closed workstream has no next block
+    raise ValueError(f"{item!r} is the id of no open next item in {folder}. {how}"
+                     + (f" No readable next block in: {', '.join(unread)}" if unread else ""))
+
+
 def set_disposition(repo_root: Path, addr: str, disposition: str, why: str,
-                    force: bool = False) -> dict:
+                    force: bool = False, root_cause: str | None = None,
+                    next_item: str | None = None) -> dict:
     """Write one disposition. Returns the updated finding.
 
     Raises KeyError if the address does not resolve, ValueError on a bad input or on
@@ -401,6 +457,12 @@ def set_disposition(repo_root: Path, addr: str, disposition: str, why: str,
                          f"got {disposition!r}")
     if not why or not why.strip():
         raise ValueError("--why is required and may not be blank")
+    if disposition == "parked":
+        park = check_park(repo_root, addr, root_cause, next_item)
+    elif root_cause is not None or next_item is not None:
+        raise ValueError("--root-cause and --next-item go with --disposition parked only")
+    else:
+        park = {}
     captured: dict = {}
 
     def _apply(target: dict) -> None:
@@ -419,19 +481,20 @@ def set_disposition(repo_root: Path, addr: str, disposition: str, why: str,
         target["dispositioned"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         # An acceptance was given for the decision it was given on. Any new decision,
         # including parking again, needs a new one.
-        for k in ACCEPT_FIELDS:
+        for k in ACCEPT_FIELDS + PARK_FIELDS:
             target.pop(k, None)
+        target.update(park)
         captured["fields"] = {k: target[k] for k in MIRRORED_FIELDS if k in target}
         captured["result"] = {
             "addr": addr, "severity": target.get("severity"),
             "summary": target.get("summary"), "disposition": disposition,
-            "why": target["why"], "dispositioned": target["dispositioned"]}
+            "why": target["why"], **park, "dispositioned": target["dispositioned"]}
 
     # One hold of this ledger's lock across the write AND the main update (Codex
     # findings-durable r1 F1): otherwise a second session can write and mirror in between,
     # and this call's older fields then overwrite main. The lock is reentrant, and only
     # this path nests a main lock inside a worktree lock, so the order is always the same.
-    verb = ["set", "--disposition", disposition, "--why", why.strip()] + (["--force"] if force else [])
+    verb = ["set", *set_args(disposition, why.strip(), park)] + (["--force"] if force else [])
     with inbox_lock.file_lock(ledger_path(repo_root)):
         return _with_mirror(repo_root, addr, _edit_finding(repo_root, addr, _apply, verb),
                             captured)
@@ -455,7 +518,7 @@ def accept(repo_root: Path, addr: str, why: str, by: str = "owner") -> dict:
         disp = (target.get("disposition") or "").strip()
         if disp != "parked":
             raise ValueError(f"{addr} is {disp or 'open'!r}, not parked. Park it first "
-                             "with `set --disposition parked --why ...`.")
+                             f"with: {park_command(addr)}")
         if target.get("accepted_by"):
             raise ValueError(f"{addr} is already accepted by {target['accepted_by']!r}")
         target["accepted_by"] = by
@@ -601,6 +664,10 @@ def main(argv=None) -> int:
     p_set.add_argument("--disposition", required=True, choices=DISPOSITIONS)
     p_set.add_argument("--why", required=True,
                        help="the reason, recorded alongside the disposition")
+    p_set.add_argument("--root-cause", default=None,
+                       help="parked only, required: one sentence on what produced the fault")
+    p_set.add_argument("--next-item", default=None,
+                       help="parked only, required: the id of the open next item that fixes it")
     p_set.add_argument("--force", action="store_true",
                        help="overwrite an existing disposition")
 
@@ -630,7 +697,8 @@ def main(argv=None) -> int:
     def _write(at: Path, addr: str) -> dict:
         if args.cmd == "accept":
             return accept(at, addr, args.why)
-        return set_disposition(at, addr, args.disposition, args.why, force=args.force)
+        return set_disposition(at, addr, args.disposition, args.why, force=args.force,
+                               root_cause=args.root_cause, next_item=args.next_item)
 
     try:
         try:
@@ -666,8 +734,9 @@ def main(argv=None) -> int:
         where = result.get("worktree_addr") or args.addr
         wt = result.get("ran_in_worktree") or str(root)
         rerun = (f"cd {shlex.quote(wt)} && PYTHONIOENCODING=utf-8 python3 tools/finding_write.py "
-                 f"set {where} --disposition {shlex.quote(str(result.get('disposition')))} "
-                 f"--why {shlex.quote(str(result.get('why') or ''))} --force"
+                 f"set {where} "
+                 + shlex.join(set_args(str(result.get("disposition")),
+                                       str(result.get("why") or ""), result)) + " --force"
                  if args.cmd == "set" else None)
         if rerun is None:
             # accept (Fable 2304089870 F1): no command re-mirrors an acceptance, and `set`

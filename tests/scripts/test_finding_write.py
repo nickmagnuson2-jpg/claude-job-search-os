@@ -18,6 +18,7 @@ from conftest import TOOLS_DIR
 
 sys.path.insert(0, str(TOOLS_DIR))
 import finding_write as fw  # noqa: E402
+import workstream_write as ww  # noqa: E402
 
 
 ROW_1 = {
@@ -44,6 +45,22 @@ ROW_2 = {
 }
 MALFORMED = "{this is not json"
 
+# A park names its root cause and an open next item (2026-12-23), so each fixture repo has one.
+NEXT = {"date": "2026-01-02", "action": "Repair the reader that let the fault through.",
+        "done_when": "a test fails on the old reader and passes on the new one"}
+ITEM = ww.item_id(NEXT)
+CAUSE = "the reader takes any text"
+PARK = {"root_cause": CAUSE, "next_item": ITEM}
+PARK_ARGS = ("--root-cause", CAUSE, "--next-item", ITEM)
+
+
+def _workstream(root: Path, items, name="example.md") -> Path:
+    p = root / "data" / "workstreams" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("# Workstream: example\n\n| Field | Value |\n|---|---|\n| **Status** | OPEN |\n\n"
+                 "```json next\n" + json.dumps(items, indent=2) + "\n```\n", encoding="utf-8")
+    return p
+
 
 @pytest.fixture()
 def repo(tmp_path: Path) -> Path:
@@ -51,6 +68,7 @@ def repo(tmp_path: Path) -> Path:
     lines = [json.dumps(ROW_1), MALFORMED, json.dumps(ROW_2)]
     (tmp_path / "tools" / fw.LEDGER_NAME).write_text(
         "\n".join(lines) + "\n", encoding="utf-8")
+    _workstream(tmp_path, [NEXT])
     return tmp_path
 
 
@@ -97,7 +115,7 @@ def test_untouched_rows_are_semantically_identical(repo):
 # --- writes happen, and only on success -----------------------------------------
 
 def test_set_disposition_records_all_three_fields(repo):
-    out = fw.set_disposition(repo, "1.F2", "parked", "needs a decision from the owner")
+    out = fw.set_disposition(repo, "1.F2", "parked", "needs a decision from the owner", **PARK)
     stored = [f for f in json.loads(ledger_lines(repo)[0])["findings"]
               if f["id"] == "F2"][0]
     assert stored["disposition"] == "parked"
@@ -453,7 +471,7 @@ def _finding(repo: Path, run: int, fid: str) -> dict:
 
 
 def test_accept_records_all_three_fields_on_a_parked_P0(repo):
-    fw.set_disposition(repo, "1.F1", "parked", "deferred")
+    fw.set_disposition(repo, "1.F1", "parked", "deferred", **PARK)
     out = fw.accept(repo, "1.F1", "ship the debt")
     f = _finding(repo, 1, "F1")
     assert f["accepted_by"] == "owner" and f["accepted_why"] == "ship the debt"
@@ -470,7 +488,7 @@ def test_accept_refuses_anything_but_a_parked_P0_and_writes_nothing(repo, prep, 
     if prep == "fixed":
         fw.set_disposition(repo, "1.F1", "fixed", "done")
     if prep == "parked-P1":
-        fw.set_disposition(repo, "1.F2", "parked", "later")
+        fw.set_disposition(repo, "1.F2", "parked", "later", **PARK)
     before = ledger_lines(repo)
     with pytest.raises(ValueError):
         fw.accept(repo, addr, "why")
@@ -478,7 +496,7 @@ def test_accept_refuses_anything_but_a_parked_P0_and_writes_nothing(repo, prep, 
 
 
 def test_accept_requires_a_reason(repo):
-    fw.set_disposition(repo, "1.F1", "parked", "deferred")
+    fw.set_disposition(repo, "1.F1", "parked", "deferred", **PARK)
     before = ledger_lines(repo)
     with pytest.raises(ValueError):
         fw.accept(repo, "1.F1", "   ")
@@ -486,7 +504,7 @@ def test_accept_requires_a_reason(repo):
 
 
 def test_accept_twice_is_refused(repo):
-    fw.set_disposition(repo, "1.F1", "parked", "deferred")
+    fw.set_disposition(repo, "1.F1", "parked", "deferred", **PARK)
     fw.accept(repo, "1.F1", "first")
     with pytest.raises(ValueError):
         fw.accept(repo, "1.F1", "second")
@@ -497,23 +515,23 @@ def test_any_new_disposition_clears_the_acceptance(repo):
     """An acceptance was given for one decision. Re-parking must need a fresh one, or
     the agent could re-park an accepted finding with a new reason and ship on the old
     acceptance."""
-    fw.set_disposition(repo, "1.F1", "parked", "deferred")
+    fw.set_disposition(repo, "1.F1", "parked", "deferred", **PARK)
     fw.accept(repo, "1.F1", "ok")
-    fw.set_disposition(repo, "1.F1", "parked", "a different reason", force=True)
+    fw.set_disposition(repo, "1.F1", "parked", "a different reason", **PARK, force=True)
     f = _finding(repo, 1, "F1")
     for k in fw.ACCEPT_FIELDS:
         assert k not in f
 
 
 def test_collect_reports_the_acceptor(repo):
-    fw.set_disposition(repo, "1.F1", "parked", "deferred")
+    fw.set_disposition(repo, "1.F1", "parked", "deferred", **PARK)
     fw.accept(repo, "1.F1", "ok")
     got = [f for f in fw.collect(repo) if f["addr"] == "1.F1"][0]
     assert got["accepted_by"] == "owner"
 
 
 def test_cli_accept(repo):
-    fw.set_disposition(repo, "1.F1", "parked", "deferred")
+    fw.set_disposition(repo, "1.F1", "parked", "deferred", **PARK)
     r = run_cli(repo, "accept", "1.F1", "--why", "ship")
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["accepted_by"] == "owner"
@@ -566,6 +584,7 @@ def mirrored(tmp_path):
     wt = tmp_path / "wt"
     _git(main, "worktree", "add", "-q", "-b", "feature", str(wt))
     main, wt = main.resolve(), wt.resolve()
+    _workstream(main, [NEXT])               # only main has data/, as in the real repo
     _write_ledger(wt, [W_ROW])
     _write_ledger(main, [MAIN_OWN, {**W_ROW, "worktree": str(wt)}])
     return main, wt
@@ -584,7 +603,7 @@ def _cli(capsys, root, *args):
 def test_set_in_a_worktree_updates_the_mirrored_row_in_main(mirrored, capsys):
     main, wt = mirrored
     before_main_own = fw.read_lines(fw.ledger_path(main))[0]
-    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "freeze")
+    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "freeze", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is True
     w = _rows(wt)[0]["findings"][1]
     m = _rows(main)[1]["findings"][1]
@@ -617,7 +636,7 @@ def _assert_written_not_mirrored(rc, out, err):
 
 def _main_unchanged_after_set(capsys, main, wt, expect_in_err):
     before = fw.ledger_path(main).read_bytes() if fw.ledger_path(main).exists() else None
-    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
+    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     _assert_written_not_mirrored(rc, out, err)
     assert _rows(wt)[0]["findings"][1]["disposition"] == "parked"          # the worktree write stands
     after = fw.ledger_path(main).read_bytes() if fw.ledger_path(main).exists() else None
@@ -671,7 +690,7 @@ def test_a_worktree_recorded_through_a_symlink_still_matches(mirrored, capsys, t
     link = tmp_path / "wt-link"
     link.symlink_to(wt)
     _write_ledger(main, [MAIN_OWN, {**W_ROW, "worktree": str(link)}])
-    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is True
     assert _rows(main)[1]["findings"][1]["disposition"] == "parked"
 
@@ -680,7 +699,7 @@ def test_outside_a_worktree_no_resolver_runs_and_mirrored_is_null(repo, capsys, 
     def boom(root):
         raise AssertionError("resolver called outside a worktree")
     monkeypatch.setattr(cv, "_main_checkout", boom)
-    rc, out, _ = _cli(capsys, repo, "set", "1.F2", "--disposition", "parked", "--why", "w")
+    rc, out, _ = _cli(capsys, repo, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is None
 
 
@@ -701,7 +720,7 @@ def test_inside_a_test_run_a_real_main_ledger_is_never_written(mirrored, capsys,
 def test_a_failed_worktree_write_never_reaches_main(mirrored, capsys):
     main, wt = mirrored
     before = fw.ledger_path(main).read_bytes()
-    rc, out, err = _cli(capsys, wt, "set", "1.F9", "--disposition", "parked", "--why", "w")
+    rc, out, err = _cli(capsys, wt, "set", "1.F9", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 2 and out == json.loads(err)
     assert fw.ledger_path(main).read_bytes() == before
 
@@ -712,7 +731,7 @@ def test_a_resolver_that_finds_no_main_checkout_means_no_mirror(mirrored, capsys
     main, wt = mirrored
     before = fw.ledger_path(main).read_bytes()
     monkeypatch.setattr(cv, "_main_checkout", lambda root: None)
-    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
+    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is None and err == ""
     assert fw.ledger_path(main).read_bytes() == before
 
@@ -721,7 +740,7 @@ def test_a_malformed_main_line_after_the_mirror_is_kept_and_does_not_double_matc
     main, wt = mirrored
     p = fw.ledger_path(main)
     p.write_text(p.read_text(encoding="utf-8") + MALFORMED + "\n", encoding="utf-8")
-    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is True
     assert fw.read_lines(p)[-1] == MALFORMED
     assert json.loads(fw.read_lines(p)[1])["findings"][1]["disposition"] == "parked"
@@ -765,7 +784,7 @@ def test_the_worktree_lock_is_held_while_main_is_updated(mirrored, capsys, monke
         return real_update(path, transform, *a, **k)
     monkeypatch.setattr(inbox_lock, "file_lock", tracking_lock)
     monkeypatch.setattr(inbox_lock, "atomic_update", tracking_update)
-    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is True
     main_updates = [h for p, h in seen if p == fw.ledger_path(main).resolve()]
     assert main_updates and fw.ledger_path(wt).resolve() in main_updates[0]
@@ -783,7 +802,7 @@ def test_runs_sharing_a_key_each_reach_only_their_own_mirror(mirrored, capsys):
     """F2: two runs with one (report, model, recorded) are told apart by their findings."""
     main, wt = mirrored
     _two_runs(wt, main, "first", "second")
-    rc, out, _ = _cli(capsys, wt, "set", "2.F1", "--disposition", "parked", "--why", "run two")
+    rc, out, _ = _cli(capsys, wt, "set", "2.F1", "--disposition", "parked", "--why", "run two", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is True
     rows = _rows(main)
     assert rows[1]["findings"][0].get("disposition") is None          # run one untouched
@@ -811,7 +830,9 @@ def test_a_disposition_on_one_run_leaves_the_other_runs_match_intact(mirrored, c
     main, wt = mirrored
     _two_runs(wt, main, "first", "second")
     for args in (("1.F1", "parked", "one"), ("2.F1", "parked", "two"), ("1.F1", "fixed", "one again")):
-        rc, out, _ = _cli(capsys, wt, "set", args[0], "--disposition", args[1], "--why", args[2], "--force")
+        park = PARK_ARGS if args[1] == "parked" else ()
+        rc, out, _ = _cli(capsys, wt, "set", args[0], "--disposition", args[1], "--why", args[2],
+                          *park, "--force")
         assert rc == 0 and out["mirrored"] is True
     rows = _rows(main)
     assert (rows[1]["findings"][0]["why"], rows[2]["findings"][0]["why"]) == ("one again", "two")
@@ -819,7 +840,7 @@ def test_a_disposition_on_one_run_leaves_the_other_runs_match_intact(mirrored, c
 
 def _main_unchanged_after_set_addr(capsys, main, wt, addr, expect_in_err):
     before = fw.ledger_path(main).read_bytes()
-    rc, out, err = _cli(capsys, wt, "set", addr, "--disposition", "parked", "--why", "w")
+    rc, out, err = _cli(capsys, wt, "set", addr, "--disposition", "parked", "--why", "w", *PARK_ARGS)
     _assert_written_not_mirrored(rc, out, err)
     assert fw.ledger_path(main).read_bytes() == before
     for s in expect_in_err:
@@ -835,7 +856,7 @@ def _pos_mirror(wt, row, run):
 def test_a_positioned_mirror_is_matched_by_its_run_number(mirrored, capsys):
     main, wt = mirrored
     _write_ledger(main, [MAIN_OWN, _pos_mirror(wt, W_ROW, 1)])
-    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is True
     assert _rows(main)[1]["findings"][1]["disposition"] == "parked"
 
@@ -845,7 +866,7 @@ def test_a_legacy_mirror_without_worktree_run_still_syncs_by_identity(mirrored, 
     they keep the identity-only match."""
     main, wt = mirrored
     assert "worktree_run" not in _rows(main)[1]
-    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w")
+    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is True
 
 
@@ -960,7 +981,7 @@ def test_the_rerun_writes_exactly_what_the_pasted_command_writes(mirrored, capsy
 
 def test_accept_from_main_runs_in_the_worktree(l2, capsys):
     main, wt = l2
-    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later", *PARK_ARGS)
     rc, out, err = _cli(capsys, main, "accept", "2.F1", "--why", "ship")
     assert rc == 0, err
     assert out["ran_in_worktree"] == str(wt) and out["worktree_addr"] == "1.F1"
@@ -972,7 +993,7 @@ def test_an_error_in_the_worktree_is_reported_and_writes_nothing(l2, capsys):
     """The worktree write refuses (already dispositioned, no --force): rc 2, nothing changes
     in either checkout."""
     main, wt = l2
-    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later", *PARK_ARGS)
     before = (_bytes(main), _bytes(wt))
     rc, out, err = _cli(capsys, main, "set", "2.F1", "--disposition", "fixed", "--why", "w")
     assert rc == 2 and out == json.loads(err) and "already dispositioned" in json.loads(err)["error"]
@@ -983,7 +1004,7 @@ def test_a_library_caller_still_gets_the_refusal(l2):
     main, wt = l2
     before = (_bytes(main), _bytes(wt))
     with pytest.raises(ValueError) as exc:
-        fw.set_disposition(main, "2.F1", "parked", "w")
+        fw.set_disposition(main, "2.F1", "parked", "w", **PARK)
     assert isinstance(exc.value, fw.WorktreeRun) and exc.value.addr == "1.F1"
     assert "nothing was written" in str(exc.value)
     assert (_bytes(main), _bytes(wt)) == before
@@ -992,18 +1013,19 @@ def test_a_library_caller_still_gets_the_refusal(l2):
 def test_set_from_main_without_a_recorded_position_points_to_list(mirrored, capsys):
     main, wt = mirrored                    # main's mirror has a worktree but no worktree_run
     before = _bytes(main)
-    rc, _, err = _cli(capsys, main, "set", "2.F2", "--disposition", "parked", "--why", "w")
+    rc, _, err = _cli(capsys, main, "set", "2.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     msg = json.loads(err)["error"]
     assert rc == 2 and _bytes(main) == before
     assert f"cd {wt} && {TOOL} list" in msg and W_ROW["report"] in msg
-    assert msg.endswith(f"cd {wt} && {TOOL} set <run>.F2 --disposition parked --why w")
+    assert msg.endswith(f"cd {wt} && {TOOL} set <run>.F2 --disposition parked --why w "
+                        f"--root-cause '{CAUSE}' --next-item {ITEM}")
 
 
 def test_set_from_main_on_a_gone_worktrees_row_writes_main(l2, capsys):
     import shutil
     main, wt = l2
     shutil.rmtree(wt)
-    rc, out, _ = _cli(capsys, main, "set", "2.F1", "--disposition", "parked", "--why", "w")
+    rc, out, _ = _cli(capsys, main, "set", "2.F1", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and out["mirrored"] is None
     assert _rows(main)[1]["findings"][0]["disposition"] == "parked"
 
@@ -1013,13 +1035,13 @@ def test_set_from_main_on_a_row_naming_a_plain_directory_writes_main(mirrored, c
     plain = tmp_path / "plain"
     (plain / ".git").mkdir(parents=True)          # a directory, not a linked worktree's file
     _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(plain), "worktree_run": 1}])
-    rc, _, _ = _cli(capsys, main, "set", "2.F1", "--disposition", "parked", "--why", "w")
+    rc, _, _ = _cli(capsys, main, "set", "2.F1", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and _rows(main)[1]["findings"][0]["disposition"] == "parked"
 
 
 def test_set_from_main_on_mains_own_row_is_unchanged(l2, capsys):
     main, _wt = l2
-    rc, _, _ = _cli(capsys, main, "set", "1.F1", "--disposition", "parked", "--why", "w")
+    rc, _, _ = _cli(capsys, main, "set", "1.F1", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 0 and _rows(main)[0]["findings"][0]["disposition"] == "parked"
 
 
@@ -1031,7 +1053,7 @@ def test_live_worktree_ignores_a_missing_or_non_string_field(bad):
 def test_a_boolean_worktree_run_is_not_taken_for_a_position(l2, capsys):
     main, wt = l2
     _write_ledger(main, [MAIN_OWN, {**W_OPEN, "worktree": str(wt), "worktree_run": True}])
-    rc, _, err = _cli(capsys, main, "set", "2.F1", "--disposition", "parked", "--why", "w")
+    rc, _, err = _cli(capsys, main, "set", "2.F1", "--disposition", "parked", "--why", "w", *PARK_ARGS)
     assert rc == 2 and "<run>.F1" in json.loads(err)["error"]
 
 
@@ -1278,7 +1300,7 @@ def test_the_printed_mirror_rerun_command_brings_main_up_to_date(mirrored, capsy
     main, wt = mirrored
     real = cv._main_checkout
     monkeypatch.setattr(cv, "_main_checkout", lambda root: (_ for _ in ()).throw(RuntimeError("x")))
-    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w y")
+    rc, out, err = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w y", *PARK_ARGS)
     _assert_written_not_mirrored(rc, out, err)
     monkeypatch.setattr(cv, "_main_checkout", real)
     cmd = out["warning"].split("the mirror must be rerun: ", 1)[1]
@@ -1324,7 +1346,7 @@ def test_an_accept_whose_mirror_fails_names_mains_row_and_never_a_set(mirrored, 
 
 def test_an_accept_from_main_whose_mirror_fails_names_the_main_address(l2, capsys, monkeypatch):
     main, wt = l2
-    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later")
+    _cli(capsys, wt, "set", "1.F1", "--disposition", "parked", "--why", "later", *PARK_ARGS)
     _boom(monkeypatch)
     rc, out, _ = _cli(capsys, main, "accept", "2.F1", "--why", "ship")
     assert rc == 3 and "main's row 2.F1 still lacks the acceptance" in out["warning"]
@@ -1337,7 +1359,77 @@ def test_the_already_dispositioned_refusal_says_force_clears_an_acceptance(mirro
     rc, out, _ = _cli(capsys, wt, "set", "1.F1", "--disposition", "fixed", "--why", "w")
     assert rc == 2 and "--force also clears that acceptance" in out["error"]
     # An unaccepted, dispositioned finding: the refusal says nothing about an acceptance.
-    _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "p")
+    _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "p", *PARK_ARGS)
     rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "fixed", "--why", "w")
     assert rc == 2 and "already dispositioned" in out["error"]
     assert "acceptance" not in out["error"]
+
+
+# --- a park names its root cause and an open next item (owner, 2026-12-23) ------------------
+
+def test_a_park_stores_both_fields_and_list_shows_them(repo, capsys):
+    rc, out, _ = _cli(capsys, repo, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
+    assert rc == 0 and (out["root_cause"], out["next_item"]) == (CAUSE, ITEM)
+    assert {k: _finding(repo, 1, "F2")[k] for k in PARK} == PARK
+    got = [f for f in fw.collect(repo) if f["addr"] == "1.F2"][0]
+    assert {k: got[k] for k in PARK} == PARK
+
+
+@pytest.mark.parametrize("args, says", [
+    ((), "--root-cause"),
+    (("--next-item", ITEM), "--root-cause"),
+    (("--root-cause", "  ", "--next-item", ITEM), "--root-cause"),
+    (("--root-cause", "two\nlines", "--next-item", ITEM), "--root-cause"),
+    (("--root-cause", CAUSE), "--next-item"),
+    (("--root-cause", CAUSE, "--next-item", " "), "--next-item"),
+    (("--root-cause", CAUSE, "--next-item", "0" * 12), "no open next item"),
+])
+def test_a_park_without_both_is_refused_with_the_command_to_use(repo, capsys, args, says):
+    before = ledger_lines(repo)
+    rc, out, _ = _cli(capsys, repo, "set", "1.F2", "--disposition", "parked", "--why", "w", *args)
+    assert rc == 2 and says in out["error"].split("Use:")[0]
+    assert fw.park_command("1.F2") in out["error"] and "--list" in out["error"]
+    assert ledger_lines(repo) == before
+
+
+def test_a_closed_item_is_refused_and_an_unreadable_workstream_is_named(repo, capsys):
+    closed = {"date": "2026-01-03", "closes": ITEM, "by": "commit " + "a" * 40}
+    _workstream(repo, [NEXT, closed])
+    (repo / "data" / "workstreams" / "broken.md").write_text("no table\n", encoding="utf-8")
+    rc, out, _ = _cli(capsys, repo, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
+    assert rc == 2 and "no open next item" in out["error"] and "broken.md" in out["error"]
+    _workstream(repo, [NEXT], name="other.md")            # open in another file
+    rc, _, _ = _cli(capsys, repo, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
+    assert rc == 0
+
+
+@pytest.mark.parametrize("disposition", ["fixed", "rejected"])
+def test_fixed_and_rejected_take_neither_field_and_clear_an_earlier_parks(repo, disposition):
+    fw.set_disposition(repo, "1.F1", "parked", "deferred", **PARK)
+    for extra in ({"root_cause": CAUSE}, {"next_item": ITEM}):
+        with pytest.raises(ValueError, match="parked only"):
+            fw.set_disposition(repo, "1.F1", disposition, "done", force=True, **extra)
+    fw.set_disposition(repo, "1.F1", disposition, "done", force=True)
+    assert not set(PARK) & set(_finding(repo, 1, "F1"))
+
+
+def test_the_fields_reach_mains_mirror_and_the_rerun_command_keeps_them(mirrored, capsys):
+    main, wt = mirrored
+    rc, _, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w", *PARK_ARGS)
+    assert rc == 0 and {k: _rows(main)[1]["findings"][1][k] for k in PARK} == PARK
+    _write_ledger(main, [MAIN_OWN])
+    rc, out, _ = _cli(capsys, wt, "set", "1.F2", "--disposition", "parked", "--why", "w",
+                      *PARK_ARGS, "--force")
+    assert rc == 3 and out["warning"].endswith(
+        f"set 1.F2 --disposition parked --why w --root-cause '{CAUSE}' --next-item {ITEM} --force")
+
+
+def test_a_row_parked_before_the_rule_stays_valid_everywhere(mirrored, capsys):
+    """W_ROW's F1 is parked with only a why: list, parked-debt, accept and the push gate."""
+    main, wt = mirrored
+    got = [f for f in fw.collect(wt, parked_only=True)]
+    assert [(f["addr"], f["root_cause"], f["next_item"]) for f in got] == [("1.F1", None, None)]
+    assert fw.parked_debt(wt)["not_accepted"] == 1
+    assert cmg.open_p0_against(wt, {"tools/x.py"})
+    rc, _, _ = _cli(capsys, wt, "accept", "1.F1", "--why", "ship")
+    assert rc == 0 and not cmg.open_p0_against(wt, {"tools/x.py"})
