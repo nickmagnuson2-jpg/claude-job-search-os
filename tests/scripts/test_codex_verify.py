@@ -2086,6 +2086,7 @@ def test_a_missing_path_without_spaces_is_refused_without_the_hint(tmp_path):
 def test_main_refuses_an_unknown_path_before_dispatch(monkeypatch, capsys, tmp_path):
     repo = _tiny_repo(tmp_path)
     monkeypatch.setattr(cv, "refuse_under_active_mutation", lambda root, paths: "")
+    monkeypatch.setattr(cv, "refuse_without_audit", lambda root, paths, tree: "")
     # Never dispatch for real: a mutant that skips the refusal must fail here, offline.
     monkeypatch.setattr(cv, "run", lambda *a, **k: {"status": "ok"})
     rc = cv.main(["--target", "t", "--repo-root", str(repo), "--paths", "a.py b.py",
@@ -2143,6 +2144,7 @@ def test_diverge_mode_never_refuses_on_paths(monkeypatch, capsys, tmp_path):
     """Diverge withholds the diff by design, so a no-diff path is not a blind review there."""
     repo = _tiny_repo(tmp_path)
     monkeypatch.setattr(cv, "refuse_under_active_mutation", lambda root, paths: "")
+    monkeypatch.setattr(cv, "refuse_without_audit", lambda root, paths, tree: "")
     monkeypatch.setattr(cv, "run", lambda *a, **k: {"status": "ok"})
     assert cv.main(["--target", "t", "--repo-root", str(repo), "--paths", "gone.py",
                     "--mode", "diverge", "--model", "codex"]) == 0
@@ -3011,6 +3013,8 @@ def _branch_repo(tmp_path):
 def sends(monkeypatch):
     """Everything before dispatch that is not under test passes; run() is recorded."""
     sent = []
+    # The audit refusal has its own table (test_codex_verify_audit_and_claims.py).
+    monkeypatch.setattr(cv, "refuse_without_audit", lambda root, paths, tree: "")
     monkeypatch.setattr(cv, "run", lambda *a, **k: sent.append(k) or {"status": "ok"})
     monkeypatch.setattr(cv, "missing_reviewer", lambda model: "")
     monkeypatch.setattr(cv, "refuse_under_active_mutation", lambda root, paths: "")

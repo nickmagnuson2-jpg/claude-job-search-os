@@ -17,13 +17,21 @@ count). A review row counts toward the work at `head` when ANY holds:
     LIMITS: a squash whose content was edited, or conflicted, before its commit is another patch;
     so is one of an unreviewed tip whose objects git has already pruned;
   - it carries this branch's name and its reviewed commit is not on main (an amended or
-    rebased earlier version of the same branch).
+    rebased earlier version of the same branch), and its squash has not landed: when the
+    COMBINED diff of it, or of an unlanded commit built on it, is one commit on main, the
+    name is being used again for new work.
+    LIMIT: a squash edited before it landed is another patch, so the reused name still counts.
 A reviewed commit that is an ancestor of main, and a patch already on main, count for nothing:
 landed work never carries the cap to a later branch cut from main.
 
 The reviewed commit is the row's `head` (codex_verify records it from 2026-12-20). An older row
 has only `tree`; its commits are the commits whose tree it is (`git log --all`). A row whose
 tree no commit carries is counted by branch name alone, as land_branch counted before.
+
+A git read that fails or times out raises GitReadFailed, which names the read, and cap_check
+refuses with it: until 2026-12-23 a failed object listing read as "no earlier rounds" and let
+a fourth round through. A commit git no longer has, and a repo with no main, are answers and
+not failed reads. So is a folder in no repo when no head is given: only the name counts there.
 
 A BRIEF is its own work, keyed by its file's path (swarm 122226 S4; the 121326 brief ran 16
 rounds). Its text is inline in the row's target and changes while the tree does not, so one
@@ -53,27 +61,74 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 # ---------------------------------------------------------------- git
-def _git(root: Path, *args: str, stdin: str | None = None) -> str | None:
+GIT_TIMEOUT = 120
+
+
+class GitReadFailed(RuntimeError):
+    """A git read the count rests on failed, so the rounds are unknown."""
+
+
+def _run(root: Path, *args: str, stdin: str | None = None) -> tuple[int | None, str]:
+    """(exit code, stdout); the code is None when git timed out or could not start."""
     try:
         p = subprocess.run(["git", *args], capture_output=True, text=True, cwd=str(root),
-                           input=stdin, timeout=120)
+                           input=stdin, timeout=GIT_TIMEOUT)
     except (subprocess.SubprocessError, OSError):
-        return None
-    return p.stdout if p.returncode == 0 and isinstance(p.stdout, str) else None
+        return None, ""
+    return p.returncode, p.stdout
 
 
-def _lines(out: str | None) -> list[str]:
-    return [x.strip() for x in (out or "").splitlines() if x.strip()]
+def _failed(what: str, rc: int | None, *args: str) -> GitReadFailed:
+    how = f"timed out after {GIT_TIMEOUT} s or could not start" if rc is None else f"exit {rc}"
+    return GitReadFailed(f"git could not read {what} (subcommand {args[0]}: {how}), so the review "
+                         "rounds cannot be counted")
 
 
-def _patch_ids(root: Path, commits: list[str]) -> dict[str, set[str]]:
+def _read(root: Path, what: str, *args: str, stdin: str | None = None) -> list[str]:
+    """The non-blank lines git printed. Raises GitReadFailed, naming `what`, on any failure."""
+    return _lines(_text(root, what, *args, stdin=stdin))
+
+
+def _text(root: Path, what: str, *args: str, stdin: str | None = None) -> str:
+    rc, out = _run(root, *args, stdin=stdin)
+    if rc != 0:
+        raise _failed(what, rc, *args)
+    return out
+
+
+def _resolves(root: Path, what: str, rev: str) -> bool:
+    """`rev` names a commit here. Exit 1 is git's answer "no"; anything else is a failure."""
+    args = ("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    rc, _ = _run(root, *args)
+    if rc not in (0, 1):
+        raise _failed(what, rc, *args)
+    return rc == 0
+
+
+def in_a_repo(root: Path) -> bool:
+    """`root` or a folder above it holds a .git. Read from disk: git exits 128 both for "not a
+    repository" and for a failure inside one."""
+    root = Path(root).resolve()
+    return any((d / ".git").exists() for d in (root, *root.parents))
+
+
+def _lines(out: str) -> list[str]:
+    return [x.strip() for x in out.splitlines() if x.strip()]
+
+
+def _ids_of(root: Path, what: str, diff: str) -> list[str]:
+    return _read(root, f"the patch-ids of {what}", "patch-id", "--stable", stdin=diff) \
+        if diff else []
+
+
+def _patch_ids(root: Path, what: str, commits: list[str]) -> dict[str, set[str]]:
     """commit -> the patch-ids of that commit (a merge or an empty commit has none)."""
     if not commits:
         return {}
-    out = _git(root, "show", "--no-color", "--format=commit %H", *commits)
-    ids = _git(root, "patch-id", "--stable", stdin=out) if out else None
+    out = _text(root, f"the patches of {what}", "show", "--no-color", "--format=commit %H",
+                *commits)
     res: dict[str, set[str]] = {}
-    for line in _lines(ids):
+    for line in _ids_of(root, what, out):
         pid, commit = line.split()[:2]
         res.setdefault(commit, set()).add(pid)
     return res
@@ -84,49 +139,98 @@ class Lineage:
 
     def __init__(self, root: Path, head: str | None, main_ref: str = "main"):
         self.root, self.head, self.main_ref = Path(root), head, main_ref
-        self.on_main = set(_lines(_git(self.root, "rev-list", main_ref)))
-        self.work = set(_lines(_git(self.root, "rev-list", head, f"^{main_ref}"))) if head else set()
-        cherry = _lines(_git(self.root, "cherry", main_ref, head)) if head else []
-        unlanded = [c.split()[1] for c in cherry if c.startswith("+ ")]
-        self.patches = set().union(*_patch_ids(self.root, unlanded).values()) if unlanded else set()
+        self.on_main: set[str] = set()
+        self.work: set[str] = set()
+        self.patches: set[str] = set()
+        self.in_repo = head is not None or in_a_repo(self.root)
+        # No main: nothing is landed or unlanded, and only the branch name can count a row.
+        self.has_main = self.in_repo and _resolves(
+            self.root, f"whether {main_ref} exists", main_ref)
+        if self.has_main:
+            self.on_main = set(_read(self.root, f"the commits on {main_ref}", "rev-list",
+                                     main_ref))
+        if self.has_main and head:
+            self.work = set(self._unlanded(head))
+            cherry = _read(self.root, f"the patches not on {main_ref}", "cherry", main_ref, head)
+            unlanded = [c.split()[1] for c in cherry if c.startswith("+ ")]
+            self.patches = set().union(
+                *_patch_ids(self.root, f"the work at {head[:8]}", unlanded).values())
         self._trees: dict[str, list[str]] | None = None
         self._unlanded_ids: dict[str, set[str]] = {}
-        self._combined: dict[str, set[str]] = {}
+        self._combined: dict[str, tuple[str, set[str]]] = {}
+        self._main_ids: dict[str, set[str]] = {}
         self._children: dict[str, list[str]] | None = None
+        self._here: dict[str, bool] = {}
+
+    def _unlanded(self, commit: str) -> list[str]:
+        return _read(self.root, f"the unlanded commits of {commit[:8]}", "rev-list", commit,
+                     f"^{self.main_ref}")
+
+    def _has(self, commit: str) -> bool:
+        """Git still holds `commit`. A pruned one is an answer, not a failed read."""
+        if commit not in self._here:
+            self._here[commit] = _resolves(self.root, f"whether commit {commit[:8]} exists",
+                                           commit)
+        return self._here[commit]
 
     def commits_of_tree(self, tree: str) -> list[str]:
         if self._trees is None:
             self._trees = {}
-            for line in _lines(_git(self.root, "log", "--all", "--format=%H %T")):
+            for line in _read(self.root, "the tree of every commit", "log", "--all",
+                              "--format=%H %T") if self.in_repo else []:
                 c, t = line.split()[:2]
                 self._trees.setdefault(t, []).append(c)
         return self._trees.get(tree, [])
 
     def shares_patch(self, commit: str) -> bool:
         """A commit of `commit`'s unlanded lineage carries a patch the work has not landed."""
-        if not self.patches:
+        if not self.patches or not self._has(commit):
             return False
         if commit not in self._unlanded_ids:
-            mine = _lines(_git(self.root, "rev-list", commit, f"^{self.main_ref}"))
-            self._unlanded_ids[commit] = set().union(*_patch_ids(self.root, mine).values()) \
-                if mine else set()
+            self._unlanded_ids[commit] = set().union(*_patch_ids(
+                self.root, f"the line of {commit[:8]}", self._unlanded(commit)).values())
         return bool(self._unlanded_ids[commit] & self.patches)
 
-    def _combined_ids(self, commit: str) -> set[str]:
-        """The patch-id of everything `commit` holds that main does not, as one diff."""
+    def _combined_ids(self, commit: str) -> tuple[str, set[str]]:
+        """(merge-base with main, the patch-id of everything `commit` holds that main does not,
+        as one diff). ("", empty) when the two share no history."""
         if commit not in self._combined:
-            base = _lines(_git(self.root, "merge-base", self.main_ref, commit))
-            diff = _git(self.root, "diff", "--no-color", base[0], commit) if base else None
-            ids = _git(self.root, "patch-id", "--stable", stdin=diff) if diff else None
-            self._combined[commit] = {line.split()[0] for line in _lines(ids)}
+            short = commit[:8]
+            args = ("merge-base", self.main_ref, commit)
+            rc, out = _run(self.root, *args)
+            if rc not in (0, 1):
+                raise _failed(f"the merge-base of {short}", rc, *args)
+            base = _lines(out)[0] if rc == 0 else ""
+            diff = _text(self.root, f"the combined diff of {short}", "diff", "--no-color", base,
+                         commit) if base else ""
+            self._combined[commit] = base, {
+                line.split()[0] for line in _ids_of(self.root, f"the line of {short}", diff)}
         return self._combined[commit]
 
     def squashed(self, commit: str) -> bool:
         """The work holds, as one commit, the whole line of `commit` or of a descendant."""
-        if not self.patches:
+        if not self.patches or not self._has(commit):
             return False
-        return any(self._combined_ids(c) & self.patches
+        return any(self._combined_ids(c)[1] & self.patches
                    for c in self._with_descendants(commit) - self.work)
+
+    def squash_landed(self, commit: str) -> bool:
+        """Main holds, as one commit, the whole line of `commit` or of a descendant."""
+        if not self.has_main or not self._has(commit):
+            return False
+        for c in self._with_descendants(commit):
+            base, ids = self._combined_ids(c)
+            if ids and ids & self._ids_on_main_since(base):
+                return True
+        return False
+
+    def _ids_on_main_since(self, base: str) -> set[str]:
+        if base not in self._main_ids:
+            since = _read(self.root, f"the commits on {self.main_ref} since {base[:8]}",
+                          "rev-list", self.main_ref, f"^{base}")
+            self._main_ids[base] = set().union(*_patch_ids(
+                self.root, f"{self.main_ref} since {base[:8]}", since).values())
+        return self._main_ids[base]
 
     def _with_descendants(self, commit: str) -> set[str]:
         """`commit` and every unlanded commit built on it, from one read of the graph. Every commit
@@ -134,11 +238,11 @@ class Lineage:
         worktree (so its reflog) may be gone."""
         if self._children is None:
             self._children = {}
-            objects = _lines(_git(self.root, "cat-file", "--batch-all-objects", "--unordered",
-                                  "--batch-check=%(objecttype) %(objectname)"))
+            objects = _read(self.root, "every commit object", "cat-file", "--batch-all-objects",
+                            "--unordered", "--batch-check=%(objecttype) %(objectname)")
             commits = [o.split()[1] for o in objects if o.startswith("commit ")]
-            for line in _lines(_git(self.root, "rev-list", "--parents", "--stdin",
-                                    stdin="\n".join([*commits, f"^{self.main_ref}"]) + "\n")):
+            for line in _read(self.root, "the commit graph", "rev-list", "--parents", "--stdin",
+                              stdin="\n".join([*commits, f"^{self.main_ref}"]) + "\n"):
                 child, *parents = line.split()
                 for p in parents:
                     self._children.setdefault(p, []).append(child)
@@ -188,7 +292,9 @@ def counts_toward(row: dict, lin: Lineage, branch: str | None) -> bool:
     for c in commits:
         if c in lin.on_main:
             continue
-        if c in lin.work or same_name or lin.shares_patch(c) or lin.squashed(c):
+        if c in lin.work or lin.shares_patch(c) or lin.squashed(c):
+            return True
+        if same_name and not lin.squash_landed(c):
             return True
     return False
 
@@ -196,7 +302,8 @@ def counts_toward(row: dict, lin: Lineage, branch: str | None) -> bool:
 def review_rounds(ledgers: list[Path], root: Path, branch: str | None, head: str | None,
                   main_ref: str = "main") -> list[str]:
     """The distinct reviewed trees of the work at `head` (module docstring), from every ledger
-    given. Rows with tree null, or waived, are not counted."""
+    given. Rows with tree null, or waived, are not counted. Raises GitReadFailed when git cannot
+    answer: a count taken without a read is not a count."""
     lin = Lineage(root, head, main_ref)
     rows = [r for r in _rows(ledgers) if r.get("tree") and not r.get("waived")]
     return sorted({r["tree"] for r in rows if counts_toward(r, lin, branch)})
@@ -321,8 +428,14 @@ def design_question(branch: str | None, at: str, rounds: int, noun: str = "Branc
 def cap_check(ledgers: list[Path], root: Path, main: Path | None, branch: str | None,
               head: str | None, tree: str | None, main_ref: str = "main") -> dict:
     """Refuse when reviewing `tree` would be a round past the cap and no owner grant names
-    `branch` at `head`. A tree already reviewed is not a new round."""
-    trees = review_rounds(ledgers, root, branch, head, main_ref)
+    `branch` at `head`, or when git cannot give the count. A tree already reviewed is not a new
+    round."""
+    try:
+        trees = review_rounds(ledgers, root, branch, head, main_ref)
+    except GitReadFailed as e:
+        return {"ok": False, "rounds": None, "cap": REVIEW_ROUND_CAP, "trees": [],
+                "problem": f"nothing sent: {e}. Run the same command again; if it fails again, "
+                           "check this checkout with that git subcommand."}
     return _judge(trees, tree, main, branch, head, "Branch",
                   "distinct trees already reviewed, counted by lineage and patch-id, not by "
                   "branch name")

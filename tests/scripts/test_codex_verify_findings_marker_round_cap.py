@@ -53,8 +53,8 @@ def test_a_line_that_is_not_the_marker_is_not_read(tmp_path, name, line):
     assert cv.parse_findings(report) == []
 
 
-def test_the_first_marker_line_wins(tmp_path):
+def test_the_last_marker_line_wins(tmp_path):
     report = tmp_path / "r.md"
     report.write_text("## findings (machine-readable)\n[]\n\n"
                       "## FINDINGS (machine-readable)\n" + ARRAY + "\n", encoding="utf-8")
-    assert cv.parse_findings(report) == []
+    assert [f["id"] for f in cv.parse_findings(report)] == ["F1"]

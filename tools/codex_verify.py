@@ -580,6 +580,13 @@ CLAIMS_HEADER = """\
 CLAIMS TO CHECK. For each, say whether it is WRONG, UNPROVEN, or right for the wrong
 reason. Numbered so your reply can address them individually:"""
 
+CLAIM_RULES = """\
+ANSWER EVERY CLAIM IN ONE MORE BLOCK. Directly before the FINDINGS section, write a section
+titled exactly "## CLAIMS (machine-readable)" holding a JSON array with one object per claim
+above: {"claim": <its number>, "verdict": "RIGHT|WRONG|UNPROVEN|WRONG_REASON",
+"why": "<one sentence>"}. UNPROVEN means you could not confirm the claim from what you can
+read. A claim you leave out is recorded as having no verdict."""
+
 KNOWN_ERRORS_HEADER = """\
 MISTAKES I HAVE ALREADY MADE ON THIS WORK, so you can calibrate how much to trust me,
 and so you can tell me which of my surviving conclusions rest on contaminated evidence:"""
@@ -745,7 +752,7 @@ def build_prompt(repo_root: Path, target: str, question: str, report: Path,
     ]
     if claims:
         numbered = "\n".join(f"{i}. {c}" for i, c in enumerate(claims, 1))
-        parts.append(f"{CLAIMS_HEADER}\n{numbered}")
+        parts.append(f"{CLAIMS_HEADER}\n{numbered}\n\n{CLAIM_RULES}")
     if known_errors:
         parts.append(f"{KNOWN_ERRORS_HEADER}\n{known_errors}")
     diff = gather_diff(repo_root, paths, MAX_DIFF_LINES)
@@ -914,7 +921,14 @@ FINDINGS_MARKER = "## FINDINGS (machine-readable)"
 # Codex wrote "## Findings (machine-readable)" on swarm 122026 S3 round 1, and an exact match
 # recorded that real report as run_failed with 0 findings. The prompt still asks for the exact
 # spelling above; only the reader is lenient.
-FINDINGS_MARKER_RE = re.compile(r"##[ \t]*findings[ \t]*\(machine-readable\)", re.IGNORECASE)
+# A header starts its line: a report that quotes the marker in a sentence or in a JSON string
+# has not opened the block (ledger row 3450, 2026-12-23: six findings lost that way).
+FINDINGS_MARKER_RE = re.compile(r"^[ \t]*##+[ \t]*findings[ \t]*\(machine-readable\)",
+                                re.IGNORECASE | re.MULTILINE)
+
+CLAIMS_MARKER_RE = re.compile(r"^[ \t]*##+[ \t]*claims[ \t]*\(machine-readable\)",
+                              re.IGNORECASE | re.MULTILINE)
+CLAIM_VERDICTS = ("RIGHT", "WRONG", "UNPROVEN", "WRONG_REASON")
 
 
 def report_written_this_run(report: Path, started: float) -> bool:
@@ -938,7 +952,8 @@ def has_findings_block(report: Path) -> bool:
 
     Distinct from "zero findings": a clean review still emits the marker with an empty
     array, and that is a successful run. What this rejects is a report the gate cannot
-    read -- no marker, or a marker followed by something that is not a JSON array.
+    read -- no marker, a marker followed by something that is not a JSON array, or an array
+    that holds items and no finding (the claims, under the wrong header).
 
     The marker alone was the first cut and it was a fail-open inside the fix for a
     fail-open: a report carrying the marker and a malformed array parsed to zero
@@ -951,13 +966,21 @@ def has_findings_block(report: Path) -> bool:
         return False
     # No marker pre-check: _findings_array owns that decision. Checking it in both
     # places made this line unreachable, which mutation testing surfaced immediately.
-    return _findings_array(text) is not None
+    items = _findings_array(text)
+    return items is not None and (not items or bool(parse_findings(report)))
 
 
-def _findings_array(text: str) -> list | None:
-    """The parsed JSON array after the marker, or None if there is not one.
+def findings_unreadable(report: Path) -> bool:
+    """The report opens a findings block that cannot be read: its findings are lost, not none."""
+    return (bool(FINDINGS_MARKER_RE.search(report.read_text(encoding="utf-8")))
+            and not has_findings_block(report))
 
-    ONE scanner, used by both has_findings_block and parse_findings. They each had a
+
+def _findings_array(text: str, marker_re: re.Pattern = FINDINGS_MARKER_RE) -> list | None:
+    """The parsed JSON array between the LAST marker and the next block's, or None if there is
+    not one. Bounded, so a findings block with no array never reads the claims as findings.
+
+    ONE scanner, used by has_findings_block, parse_findings and parse_claims. They each had a
     copy until 2026-09-06; the duplicate marker check made one of them unreachable and
     mutation testing found it the same hour it was written.
 
@@ -966,10 +989,12 @@ def _findings_array(text: str) -> list | None:
     equivalent mutant -- a branch that could be deleted with no observable change.
     Returning from inside the scan removes them.
     """
-    marker = FINDINGS_MARKER_RE.search(text)
+    marker = None
+    for marker in marker_re.finditer(text):
+        pass
     if marker is None:
         return None
-    tail = text[marker.end():]
+    tail = CLAIMS_MARKER_RE.split(FINDINGS_MARKER_RE.split(text[marker.end():])[0])[0]
     # json.raw_decode instead of counting brackets by hand. The hand-rolled scanner
     # had no idea what a JSON string was, so an UNBALANCED bracket inside any string
     # ("the trailing ] is unmatched") closed the array early, json.loads failed on the
@@ -1042,6 +1067,45 @@ def parse_findings(report: Path, ask_class: bool = False) -> list[dict]:
                 # finding about no check to carry the NOT_A_CHECK sentinel; one that omits it
                 # is still example_only, because the mark measures only whether a class was stated.
                 out[-1].update(input_class=cls or None, example_only=not cls)
+    return out
+
+
+def parse_claims(report: Path, claims: list[str]) -> list[dict]:
+    """One {"claim", "text", "verdict", "why"} per claim SENT, in order (item 790dce26925e: a
+    round was logged as clean while both reports marked a claim UNPROVEN). `verdict` is None when
+    the report gives none this can read. Of two verdicts on one claim the UNPROVEN one is kept."""
+    said: dict[str, tuple[str, str]] = {}
+    text = report.read_text(encoding="utf-8") if report.is_file() else ""
+    for it in _findings_array(text, CLAIMS_MARKER_RE) or []:
+        if not isinstance(it, dict):
+            continue
+        n = str(it.get("claim")).strip()
+        verdict = re.sub(r"[\s_-]+", "_", str(it.get("verdict")).strip().upper())
+        if verdict in CLAIM_VERDICTS and (n not in said or verdict == "UNPROVEN"):
+            said[n] = verdict, str(it.get("why") or "")
+    out = []
+    for i, claim in enumerate(claims, 1):
+        verdict, why = said.get(str(i), (None, ""))
+        out.append({"claim": i, "text": claim, "verdict": verdict, "why": why})
+    return out
+
+
+def unproven_findings(claims: list[dict], findings: list[dict]) -> list[dict]:
+    """Each UNPROVEN claim as an open P2 finding, id C<n>, so finding_write.py records its
+    answer and every reader of open findings shows it. Never a P0, so it blocks no push."""
+    taken = {f["id"] for f in findings}
+    out = []
+    for c in claims:
+        if c["verdict"] != "UNPROVEN":
+            continue
+        fid = f"C{c['claim']}"
+        while fid in taken:              # the reviewer used the id for a finding of its own
+            fid += "-claim"
+        taken.add(fid)
+        out.append({"id": fid, "severity": "P2", "location": None,
+                    "summary": f"UNPROVEN claim {c['claim']}: {c['text']}"
+                               + (f" ({c['why']})" if c["why"] else ""),
+                    "disposition": None, "claim": c["claim"]})
     return out
 
 
@@ -1274,7 +1338,8 @@ def refuse_past_round_cap(repo_root: Path, paths: list[str] | None = None,
     review round past REVIEW_ROUND_CAP for this work (tools/review_rounds.py: counted by
     lineage and patch-id, so a new branch name does not reset it), and no owner grant names
     this branch at HEAD; or when it would be the branch's first round with no passing sweep
-    (refuse_without_sweep). A `brief` (framed_brief) is counted by its path instead, and also as
+    (refuse_without_sweep), or any round of a tree with no clean private-text audit
+    (refuse_without_audit). A `brief` (framed_brief) is counted by its path instead, and also as
     branch work when `paths` are reviewed with it. Brief 122026 S2: 12 of 31 code branches ran past the cap while only
     landing refused (output/swarm-121326/audit/REPORT.md:35)."""
     try:
@@ -1295,7 +1360,9 @@ def refuse_past_round_cap(repo_root: Path, paths: list[str] | None = None,
                                   reviewed_branch(repo_root), head, tree)
     if not res["ok"]:
         return "codex_verify: BLOCKED, " + res["problem"]
-    return "" if set(res["trees"]) - {tree} else refuse_without_sweep(repo_root, head, tree)
+    first = not set(res["trees"]) - {tree}
+    return ((refuse_without_sweep(repo_root, head, tree) if first else "")
+            or refuse_without_audit(repo_root, paths or [], tree))
 
 
 # ---------------------------------------------------------------- the brief under review
@@ -1504,6 +1571,52 @@ def refuse_without_sweep(repo_root: Path, head: str | None, tree: str | None) ->
             f"land_branch preview). Commit, then run in this checkout:\n  {SWEEP_COMMAND}")
 
 
+# ---------------------------------------------------------------- the audit before every round
+# BR-PII (codex-verify.md, swarm 122326 S4): the private-text audit was asked for only at
+# landing, after the reviews had been sent. The record is audit_pii_record.py's, the one
+# land_branch and the push guard read. Every round, not only the first: a fix commit is a new
+# tree that nobody audited. After the sweep, in the order of RULING Q364.
+def sends_unpublished_code(repo_root: Path, paths: list[str]) -> bool:
+    """The reviewer can read tracked files here that are not on main as they stand.
+
+    False outside a git repo, for a review of gitignored files only (reader_review.py on
+    output/), and for a checkout of a commit main holds: a clean one, or any when no `paths` are
+    reviewed (a plan or frame reviewed from the main checkout, which often has an edit). Main is
+    origin's when this clone has it: a commit only local main holds is not public. True whenever
+    git cannot say."""
+    def rc(*a: str) -> int | None:
+        p = _git(repo_root, *a)
+        return p.returncode if p is not None else None
+
+    if not review_rounds.in_a_repo(repo_root):
+        return False
+    if paths and all(rc("check-ignore", "-q", "--", p) == 0 for p in paths):
+        return False
+    ref = next((r for r in ("origin/main", "main")
+                if rc("rev-parse", "--verify", "--quiet", f"{r}^{{commit}}") == 0), None)
+    return not (ref and rc("merge-base", "--is-ancestor", "HEAD", ref) == 0
+                and (not paths or rc("diff", "--quiet", "HEAD") == 0))
+
+
+def refuse_without_audit(repo_root: Path, paths: list[str], tree: str | None) -> str:
+    """A refusal when this review would send tracked code whose tree has no clean audit."""
+    if not sends_unpublished_code(repo_root, paths):
+        return ""
+    import audit_pii_record as audit      # it imports this module, so not at module top
+    why = "no clean audit record covers it"
+    try:
+        if tree and audit.has_clean_record(repo_root, tree):
+            return ""
+    except (audit.LedgerError, OSError, ValueError) as e:
+        why = f"the audit ledger could not be read ({e})"
+    return (f"codex_verify: BLOCKED, nothing sent: tree {(tree or 'unknown')[:8]} has not passed "
+            f"the private-text audit: {why}. Commit every change, run /audit-pii on the branch "
+            "(its clean verdict writes the record with tools/audit_pii_record.py), then run this "
+            "review again. Not covered by this check: a framed brief sent with no --paths, any "
+            "review with no --paths from a checkout of a commit on main, and --paths that are "
+            "all gitignored files.")
+
+
 NOT_A_CHECK = "not a check finding"
 
 # RULING Q278 a (owner, 2026-12-17). Security reviews kept finding P0s that were new
@@ -1674,6 +1787,10 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
     # read by nobody. Found by cross-model review 2026-09-03 (F5).
     report_fresh = report_written_this_run(report, started)
     findings = parse_findings(report, ask_class=page is not None) if report_fresh else []
+    # Diverge mode withholds the claims, so none was asked about.
+    asked = (parse_claims(report, claims) if report_fresh else
+             parse_claims(Path(os.devnull), claims)) if claims and mode != "diverge" else []
+    findings += unproven_findings(asked, findings)
     verified = bool(proc.returncode == 0 and report_fresh
                     and has_findings_block(report))
     row = {
@@ -1710,6 +1827,11 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         # review_rounds counts this round toward the work's lineage and patches.
         "head": head,
     }
+    unreadable = bool(proc.returncode == 0 and report_fresh and findings_unreadable(report))
+    if unreadable:
+        row["findings_unreadable"] = True       # `findings` is empty because none could be read
+    if asked:
+        row["claims"] = asked       # every verdict; an UNPROVEN one is also a finding, C<n>
     if brief:
         row["brief"] = brief        # THE BRIEF KEY: review_rounds.brief_rounds counts by it
     if page is not None:
@@ -1743,11 +1865,17 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         position = len(_fw.read_lines(_fw.ledger_path(Path(repo_root))))
         mirrored = mirror_to_main(repo_root, report, row, worktree_run=position)
     status = "ok" if verified else (
-        "no_report_written" if not report_fresh else "run_failed")
+        "no_report_written" if not report_fresh else
+        "findings_unreadable" if unreadable else "run_failed")
     out = {"status": status, "verified": verified,
            "rc": proc.returncode, "report": row["report"],
            "findings": len(findings),
            "open_findings": len([f for f in findings if not f["disposition"]]),
+           "unproven_claims": [f"{f['id']}: {f['summary']}" for f in findings if "claim" in f],
+           "claims_without_verdict": [c["claim"] for c in asked if c["verdict"] is None],
+           # What a log may call clean: no finding, and every claim sent was confirmed.
+           "clean": bool(verified and not findings
+                         and all(c["verdict"] == "RIGHT" for c in asked)),
            "stderr_tail": proc.stderr[-500:] if proc.returncode else "",
            "mirrored": mirrored}
     if page is not None:
