@@ -517,7 +517,7 @@ def derive_nature(error_text: str, tag: str = "auto") -> str:
     `ExceptionType: message`), not the "Traceback (most recent call last):"
     header — so tracebacks are summarized by their exception line.
     """
-    error_text = error_text or ""
+    error_text = drop_runner(error_text or "")
     m = re.search(r'"message"\s*:\s*"([^"]{1,300})"', error_text)
     if m:
         nature = m.group(1)

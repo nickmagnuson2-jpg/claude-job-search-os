@@ -216,7 +216,7 @@ def readings(text):
 
 HEADER = "PreToolUse:Bash hook error: [PYTHONIOENCODING=utf-8 python3 {}]: "
 PATH = "$CLAUDE_PROJECT_DIR/tools/{}.py"
-MULTI = HEADER.format(" ".join(map(PATH.format, ("check_hook_multi", "check_a", "check_b"))))
+MULTI = f"PreToolUse:Bash hook error: [{ENTRIES[0]['command']}]: "   # the real, long header
 
 
 def test_the_readers_book_a_block_on_the_hook_that_blocked():
@@ -225,6 +225,14 @@ def test_the_readers_book_a_block_on_the_hook_that_blocked():
     assert readings(new) == readings(old) == {
         "friction": "block:check_b.py", "explain": "check_b",
         "retro": "hook-block:check_b.py", "metrics": "hook:check_b.py"}
+
+
+def test_the_readers_keep_the_reason_and_not_the_list_of_hooks():
+    text = MULTI + "[tools/check_b.py]: BLOCKED: the reason\n"
+    session = SimpleNamespace(hook_errors=[(0, text)], human=[], received=[], sent=[], session_id="x")
+    kept = "PreToolUse:Bash hook error: [tools/check_b.py]: BLOCKED: the reason"
+    assert friction_surface.derive_nature(text) == "[auto] " + kept
+    assert run_metrics.failures(session, {}, set())[0]["excerpt"] == kept
 
 
 def test_an_older_error_that_quotes_the_runner_is_unchanged():

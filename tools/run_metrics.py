@@ -655,7 +655,8 @@ def failures(s: Session, names: dict, org_names: set) -> list:
     for t, text in s.hook_errors:
         if text is None:
             continue
-        m = HOOK_RE.search(drop_runner(text))
+        text = drop_runner(text)
+        m = HOOK_RE.search(text)
         out.append(_event(t, me, f"hook:{m.group(1)}", "hook", "hook_block", text))
     for t, text in s.human:
         if text is None:
