@@ -19,11 +19,13 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import html
 import json
 import os
-import shutil
 import subprocess
 import sys
+import tempfile
+import uuid
 from pathlib import Path
 
 # A script in tools/ already has tools/ on sys.path, so these are plain sibling imports.
@@ -31,9 +33,10 @@ from pathlib import Path
 # find_chrome and then hand-rolling the subprocess call would leave the base flags
 # duplicated here, which is half the duplication this promotion exists to remove.
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
-from chrome_runner import ChromeNotFound, render_with_injection, require_chrome
+from chrome_runner import ChromeNotFound, require_chrome, run as chrome_run
 
 W, H = 1280, 720
+PRINT_TIMEOUT = 120   # seconds
 
 PRINT_CSS = """
 <style>
@@ -145,23 +148,81 @@ def refusal_message(craft_exit: int, failed: list[str], out: Path) -> str:
         % (craft_exit, ", ".join(failed) or "see craft output", out, OVERRIDE_LOG))
 
 
-def print_pdf(deck: Path, out: Path, chrome: str) -> int:
-    """Print the deck to `out` with Chrome. 0 when a non-empty PDF exists afterwards."""
-    proc, tmpdir, _src = render_with_injection(
-        deck, PRINT_CSS, chrome,
-        ["--no-pdf-header-footer", "--virtual-time-budget=6000",
-         "--print-to-pdf=" + str(out)],
-        timeout=120, prefix="deckpdf-")
+def is_whole_pdf(path: Path) -> bool:
+    """True when the file starts as a PDF and has the end marker a finished PDF carries."""
+    if not path.is_file():
+        return False
+    data = path.read_bytes()
+    return data.startswith(b"%PDF-") and b"%%EOF" in data[-1024:]
+
+
+def write_print_page(deck: Path) -> Path:
+    """Write the deck plus the print CSS to a hidden file beside the deck; return its path.
+
+    Beside the deck, so relative images, stylesheets and fonts resolve as they do when the
+    deck is opened. A <base> tag in a temporary folder would have to be placed in the head
+    by parsing the deck, and would override or break a <base> the deck already has. The
+    caller removes the file; a killed run can leave one .deckpdf-*.html behind.
+    """
+    # Absolute, not resolved: a symlinked deck's assets are beside the name it was given.
+    folder = Path(os.path.abspath(deck)).parent
+    # The first <title> in a document wins, so this one names only a deck without its own.
+    # Without it the PDF's title would be the temporary file's name.
+    page_html = (deck.read_text(encoding="utf-8") + PRINT_CSS
+                 + "<title>" + html.escape(deck.stem) + "</title>\n")
+    fd, name = tempfile.mkstemp(prefix=".deckpdf-", suffix=".html", dir=folder)
+    page = Path(name)
     try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(page_html)
+    except BaseException:
+        page.unlink(missing_ok=True)
+        raise
+    return page
+
+
+def print_pdf(deck: Path, out: Path, chrome: str) -> int:
+    """Print the deck to `out` with Chrome. 0 only when this run wrote a whole PDF there.
+
+    Chrome prints to a new file beside `out`, which replaces `out` only when it is a whole
+    PDF. So a PDF from an earlier run is never counted as this run's, and a failed run
+    leaves it as it was.
+    """
+    target = Path(os.path.realpath(out))   # replace the file a symlink names, not the link
+    fresh = target.with_name(".%s.%s.printing.pdf" % (target.stem, uuid.uuid4().hex[:8]))
+    try:
+        page = write_print_page(deck)
+    except OSError as exc:
+        print("cannot write the print page in %s: %s" % (deck.parent, exc), file=sys.stderr)
+        return 1
+    try:
+        try:
+            proc = chrome_run(
+                chrome,
+                ["--no-pdf-header-footer", "--virtual-time-budget=6000",
+                 "--print-to-pdf=" + str(fresh), page.as_uri()],
+                timeout=PRINT_TIMEOUT)
+            ending, stderr = "exit %d" % proc.returncode, proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            ending, stderr = "timed out after %d s" % PRINT_TIMEOUT, exc.stderr or ""
+            if isinstance(stderr, bytes):   # a timeout carries bytes even in text mode
+                stderr = stderr.decode("utf-8", errors="replace")
         # A zero-byte or absent PDF after a zero exit is the shape this repo names most
-        # often: the command returned, so the work is assumed done. Check the artifact.
-        if not out.exists() or out.stat().st_size == 0:
-            print("Chrome produced no PDF (exit %d)\n%s"
-                  % (proc.returncode, proc.stderr[-800:]), file=sys.stderr)
+        # often: the command returned, so the work is assumed done. Check the artifact,
+        # not the exit code, in both directions.
+        if not is_whole_pdf(fresh):
+            print("Chrome produced no PDF (%s)\n%s" % (ending, stderr[-800:]),
+                  file=sys.stderr)
+            return 1
+        try:
+            os.replace(fresh, target)
+        except OSError as exc:
+            print("cannot write %s: %s" % (out, exc), file=sys.stderr)
             return 1
         return 0
     finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        fresh.unlink(missing_ok=True)
+        page.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:

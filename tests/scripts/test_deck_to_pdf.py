@@ -8,13 +8,21 @@ about the decision; one row runs the real craft checker on a placeholder deck.
 from __future__ import annotations
 
 import json
+import os
+import re
+import shutil
+import struct
+import subprocess
 import sys
+import zlib
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import deck_to_pdf  # noqa: E402
+from chrome_runner import find_chrome  # noqa: E402
 
 # (craft exit, override reason, allowed, overridden)
 GATE_ROWS = [
@@ -361,39 +369,218 @@ def test_real_craft_reads_the_slug_frame(tmp_path):
 # override log's folder, main's stderr lines, and the script entry point.
 # ---------------------------------------------------------------------------
 
-class _Proc:
-    def __init__(self, code, err):
-        self.returncode = code
-        self.stderr = err
+# A stand-in browser: a shell script, so print_pdf runs it as it runs Chrome. It writes the
+# requested kind of file at --print-to-pdf and exits with the requested code. The page
+# argument it was given is kept in page-path.
+FAKE_CHROME = """#!/bin/sh
+for a in "$@"; do
+  case "$a" in --print-to-pdf=*) out="${a#--print-to-pdf=}";; esac
+  page="$a"
+done
+printf '%%s' "$page" > "%(rec)s/page-path"
+case "%(leaves)s" in
+  pdf*) printf '%%%%PDF-1.4\\nthis run\\n%%%%%%%%EOF\\n' > "$out";;
+  cut*) printf '%%%%PDF-1.4\\nthis run, cut' > "$out";;
+  empty) : > "$out";;
+  text) printf 'not a pdf' > "$out";;
+esac
+echo "chrome said no" >&2
+case "%(leaves)s" in *-hang) exec sleep 60;; esac
+exit %(code)d
+"""
+
+EARLIER = b"%PDF-1.4\nearlier run\n%%EOF\n"
+THIS_RUN = b"%PDF-1.4\nthis run\n%%EOF\n"
 
 
-# (what Chrome leaves at --out, expected exit, stderr names the failure)
+def fake_chrome(folder: Path, leaves: str, code: int) -> str:
+    folder.mkdir(exist_ok=True)
+    script = folder / "chrome"
+    script.write_text(FAKE_CHROME % {"rec": folder, "leaves": leaves, "code": code},
+                      encoding="utf-8")
+    script.chmod(0o755)
+    return str(script)
+
+
+# (what the browser leaves, its exit code, expected exit of print_pdf). The exit code is
+# never the test: a zero exit can leave no PDF, and a non-zero exit can follow a whole one.
 PRINT_ROWS = [
-    ("absent", 1, True),
-    ("empty", 1, True),
-    ("pdf", 0, False),
+    ("pdf", 0, 0),
+    ("pdf", 3, 0),
+    ("pdf-hang", 0, 0),
+    ("absent", 0, 1),
+    ("absent", 3, 1),
+    ("absent-hang", 0, 1),
+    ("empty", 0, 1),
+    ("empty", 3, 1),
+    ("cut", 0, 1),
+    ("cut", 3, 1),
+    ("cut-hang", 0, 1),
+    ("text", 0, 1),
 ]
 
 
-@pytest.mark.parametrize("left,expected,complains", PRINT_ROWS)
-def test_print_pdf_checks_the_file_and_cleans_up(monkeypatch, tmp_path, capsys,
-                                                 left, expected, complains):
-    tmpdir = tmp_path / "work"
-    tmpdir.mkdir()
-    out = tmp_path / "o.pdf"
-
-    def fake_render(deck, css, chrome, flags, timeout, prefix):
-        if left == "empty":
-            out.write_bytes(b"")
-        elif left == "pdf":
-            out.write_bytes(b"%PDF-1.4 placeholder")
-        return _Proc(3, "chrome said no"), tmpdir, None
-
-    monkeypatch.setattr(deck_to_pdf, "render_with_injection", fake_render)
-    assert deck_to_pdf.print_pdf(tmp_path / "d.html", out, "chrome") == expected
+@pytest.mark.parametrize("earlier", [False, True], ids=["no-earlier", "earlier-pdf"])
+@pytest.mark.parametrize("leaves,code,expected", PRINT_ROWS)
+def test_print_pdf_counts_only_a_pdf_this_run_wrote(monkeypatch, deck, tmp_path, capsys,
+                                                    leaves, code, expected, earlier):
+    monkeypatch.setattr(deck_to_pdf, "PRINT_TIMEOUT", 3)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out = folder / "o.pdf"
+    if earlier:
+        out.write_bytes(EARLIER)
+    chrome = fake_chrome(tmp_path / "fake", leaves, code)
+    assert deck_to_pdf.print_pdf(deck, out, chrome) == expected
     err = capsys.readouterr().err
-    assert ("Chrome produced no PDF (exit 3)" in err and "chrome said no" in err) == complains
-    assert not tmpdir.exists(), "the temporary folder is removed on every path"
+    if expected == 0:
+        assert out.read_bytes() == THIS_RUN
+        assert err == ""
+    else:
+        ending = "timed out" if leaves.endswith("-hang") else "exit %d" % code
+        assert "Chrome produced no PDF (" + ending in err and "chrome said no" in err
+        assert (out.read_bytes() == EARLIER) if earlier else not out.exists()
+    assert [p.name for p in folder.iterdir() if p != out] == [], "no partial file is left"
+
+
+def test_print_pdf_writes_through_a_symlinked_out(deck, tmp_path):
+    real = tmp_path / "real.pdf"
+    real.write_bytes(EARLIER)
+    link = tmp_path / "link.pdf"
+    link.symlink_to(real)
+    assert deck_to_pdf.print_pdf(deck, link, fake_chrome(tmp_path / "fake", "pdf", 0)) == 0
+    assert link.is_symlink() and real.read_bytes() == THIS_RUN
+
+
+def test_print_pdf_refuses_a_folder_as_out(deck, tmp_path, capsys):
+    out = tmp_path / "taken.pdf"
+    out.mkdir()
+    assert deck_to_pdf.print_pdf(deck, out, fake_chrome(tmp_path / "fake", "pdf", 0)) == 1
+    assert "cannot write " + str(out) in capsys.readouterr().err
+    assert out.is_dir() and not list(tmp_path.glob(".*.pdf"))
+
+
+def _page_seen(fake: Path) -> Path:
+    """The file the stand-in browser was asked to print."""
+    arg = (fake / "page-path").read_text(encoding="utf-8")
+    if arg.startswith("file:"):
+        arg = unquote(urlparse(arg).path)
+    return Path(arg)
+
+
+@pytest.mark.parametrize("folder", ["plain", "a #1 50% b", "q?x"])
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+@pytest.mark.parametrize("leaves,code", [("pdf", 0), ("absent", 3), ("absent-hang", 0)])
+def test_the_page_is_printed_from_the_decks_folder(monkeypatch, tmp_path, folder, relative,
+                                                   leaves, code):
+    monkeypatch.setattr(deck_to_pdf, "PRINT_TIMEOUT", 3)
+    home = tmp_path / folder
+    home.mkdir()
+    (home / "deck.html").write_text("<p>placeholder</p>", encoding="utf-8")
+    deck = Path(folder) / "deck.html" if relative else home / "deck.html"
+    deck_to_pdf.print_pdf(deck, tmp_path / "o.pdf", fake_chrome(tmp_path / "fake", leaves, code))
+    page = _page_seen(tmp_path / "fake")
+    assert page.parent.resolve() == home.resolve()
+    assert page.name.startswith("."), "a hidden name, which sync tools and globs skip"
+    assert [p.name for p in home.iterdir()] == ["deck.html"], "the temporary page is removed"
+    assert (home / "deck.html").read_text(encoding="utf-8") == "<p>placeholder</p>"
+
+
+def test_a_symlinked_deck_uses_the_folder_it_was_named_in(tmp_path):
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store" / "d.html").write_text("x", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "deck.html").symlink_to(tmp_path / "store" / "d.html")
+    chrome = fake_chrome(tmp_path / "fake", "pdf", 0)
+    assert deck_to_pdf.print_pdf(home / "deck.html", tmp_path / "o.pdf", chrome) == 0
+    assert _page_seen(tmp_path / "fake").parent.resolve() == home.resolve()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+def test_an_unwritable_deck_folder_is_named(tmp_path, capsys):
+    home = tmp_path / "locked"
+    home.mkdir()
+    (home / "deck.html").write_text("x", encoding="utf-8")
+    home.chmod(0o555)
+    try:
+        rc = deck_to_pdf.print_pdf(home / "deck.html", tmp_path / "o.pdf",
+                                   fake_chrome(tmp_path / "fake", "pdf", 0))
+    finally:
+        home.chmod(0o755)
+    assert rc == 1 and not (tmp_path / "o.pdf").exists()
+    assert "cannot write the print page in " + str(home) in capsys.readouterr().err
+
+
+def test_a_missing_file_is_not_a_whole_pdf(tmp_path):
+    assert deck_to_pdf.is_whole_pdf(tmp_path / "none.pdf") is False
+
+
+def test_a_failed_write_leaves_no_print_page(monkeypatch, deck):
+    def full(fd, *a, **k):
+        deck_to_pdf.os.close(fd)
+        raise OSError("disk full")
+    monkeypatch.setattr(deck_to_pdf.os, "fdopen", full)
+    with pytest.raises(OSError, match="disk full"):
+        deck_to_pdf.write_print_page(deck)
+    assert [p.name for p in deck.parent.iterdir() if p.name.startswith(".deckpdf-")] == []
+
+
+@pytest.mark.parametrize("stderr", [b"no display", "no display", None])
+def test_a_timeout_shows_what_chrome_said(monkeypatch, deck, tmp_path, capsys, stderr):
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired("chrome", 1, stderr=stderr)
+    monkeypatch.setattr(deck_to_pdf, "chrome_run", slow)
+    assert deck_to_pdf.print_pdf(deck, tmp_path / "o.pdf", "chrome") == 1
+    said = capsys.readouterr().err.splitlines()
+    assert said[0].startswith("Chrome produced no PDF (timed out")
+    assert said[1:] == (["no display"] if stderr else [""])
+
+
+def _png(path: Path, w: int, h: int) -> None:
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+    rows = b"".join(b"\0" + b"\x20\x60\xa0" * w for _ in range(h))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+REAL_TOOLS = find_chrome() and all(shutil.which(t) for t in ("pdfimages", "pdftotext", "pdfinfo"))
+
+
+# (what the deck's head adds, the folder that holds the assets, title in the PDF)
+@pytest.mark.skipif(not REAL_TOOLS, reason="no Chrome or poppler")
+@pytest.mark.parametrize("head,assets,title", [
+    ("", ".", "deck"),
+    ('<base href="assets/"><title>Own title</title>', "assets", "Own title"),
+])
+def test_real_print_holds_the_decks_relative_assets(tmp_path, head, assets, title):
+    home = tmp_path / "a #1 50% b"
+    (home / assets).mkdir(parents=True)
+    _png(home / assets / "logo.png", 40, 40)
+    (home / assets / "deck.css").write_text(
+        '.slide{width:1280px;height:720px}.slide::after{content:"fromstylesheet"}',
+        encoding="utf-8")
+    deck = home / "deck.html"
+    deck.write_text("<!doctype html><html><head>" + head +
+                    '<link rel="stylesheet" href="deck.css"></head><body>'
+                    '<section class="slide"><a href="#two">go</a><img src="logo.png"></section>'
+                    '<section class="slide" id="two">second</section></body></html>',
+                    encoding="utf-8")
+    pdf = tmp_path / "deck.pdf"
+    assert deck_to_pdf.print_pdf(deck, pdf, find_chrome()) == 0
+
+    def poppler(*args):
+        return subprocess.run(args, capture_output=True, text=True, check=True).stdout
+
+    sizes = [row.split()[3:5] for row in poppler("pdfimages", "-list", str(pdf)).splitlines()[2:]]
+    assert sizes == [["40", "40"]]
+    assert poppler("pdftotext", str(pdf), "-").count("fromstylesheet") == 2
+    info = poppler("pdfinfo", str(pdf))
+    assert re.search(r"^Title:\s+%s$" % title, info, re.M) and re.search(r"^Pages:\s+2$", info, re.M)
+    assert b"/Dest /two" in pdf.read_bytes(), "the in-page link stays inside the PDF"
 
 
 def test_log_override_creates_the_pdf_folder(tmp_path):
