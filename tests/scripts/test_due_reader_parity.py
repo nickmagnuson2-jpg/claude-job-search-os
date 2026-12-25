@@ -12,6 +12,7 @@ The live test is marked live_data, so the merge-push preflight runs it in the ma
 """
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -46,7 +47,7 @@ def scanner_due(memory_dir: Path, repo_root: Path) -> set[str]:
     """The scanner's READ path only. Interactive mode prints the report and exits before
     the two writes (the backlog file and the to-do, both after the interactive exit and
     both behind --dry-run), and --dry-run is passed as well. The live test below also
-    proves the tier is byte-identical after the run (org ce, 2026-11-25: a test harness
+    proves the folder it is given is byte-identical after the run (org ce, 2026-11-25: a test harness
     must not become the way around check_memory_frontmatter_write)."""
     r = subprocess.run([sys.executable, str(SCANNER), "--memory-dir", str(memory_dir),
                         "--repo-root", str(repo_root), "--mode", "interactive",
@@ -201,21 +202,24 @@ def test_the_scanner_read_path_writes_nothing(tmp_path):
 
 
 @pytest.mark.live_data(LIVE_MEMORY)
-def test_three_readers_agree_on_the_live_tier(capsys):
+def test_three_readers_agree_on_the_live_tier(tmp_path, capsys):
     """Do (6c) parity on the live tier, each setting named, so it holds on both sides of the
     CONTRACT_READER switch-on (Grok 120826 r1 F2: the old form compared the scanner's default
     with learning_state, which never overlays, and broke once the default turned on).
     Off: collect's memory lane is learning_state's due set. Default: the scanner CLI (which has
     no contract flag, so it reads the default) is collect's memory lane at the default. On: that
-    lane is learning_state's due set plus the memory refs contract_check refuses."""
-    before = tier_snapshot(LIVE_MEMORY)
-    want = learning_state_due(LIVE_MEMORY)
-    got_ledger = ledger_due(LIVE_MEMORY)
-    got_scanner = scanner_due(LIVE_MEMORY, REPO_ROOT)
-    default = set(_due(ll.collect(REPO_ROOT, LIVE_MEMORY), "memory"))
-    on = set(_due(ll.collect(REPO_ROOT, LIVE_MEMORY, contract=True), "memory"))
-    refused = set(_refused(REPO_ROOT, LIVE_MEMORY, "memory"))
-    assert tier_snapshot(LIVE_MEMORY) == before, "the parity run changed the live tier"
+    lane is learning_state's due set plus the memory refs contract_check refuses.
+    Every reader gets the same copy: other sessions write to the live folder at any time."""
+    mem = tmp_path / "live-copy" / "memory"
+    shutil.copytree(LIVE_MEMORY, mem)
+    before = tier_snapshot(mem)
+    want = learning_state_due(mem)
+    got_ledger = ledger_due(mem)
+    got_scanner = scanner_due(mem, REPO_ROOT)
+    default = set(_due(ll.collect(REPO_ROOT, mem), "memory"))
+    on = set(_due(ll.collect(REPO_ROOT, mem, contract=True), "memory"))
+    refused = set(_refused(REPO_ROOT, mem, "memory"))
+    assert tier_snapshot(mem) == before, "a reader changed the folder it read"
     assert got_ledger == want, sorted(got_ledger ^ want)[:20]
     assert got_scanner == default, sorted(got_scanner ^ default)[:20]
     assert on == want | refused, sorted(on ^ (want | refused))[:20]
@@ -226,9 +230,28 @@ def test_three_readers_agree_on_the_live_tier(capsys):
               f"{len(got_scanner)}, CONTRACT_READER {ll.CONTRACT_READER}")
 
 
+def test_the_live_parity_is_not_disturbed_by_another_session(tmp_path, monkeypatch, capsys):
+    """Harm: a full suite failed after 20 minutes because sessions wrote last_cited into live
+    rule files between two of the reads (2026-12-24)."""
+    live = _fixture(tmp_path)
+    real = ledger_due
+
+    def ledger_due_while_another_session_writes(memory_dir):
+        rule = sorted(live.glob("feedback_*.md"))[0]
+        rule.write_bytes(rule.read_bytes() + b"\n")
+        return real(memory_dir)
+
+    monkeypatch.setitem(globals(), "LIVE_MEMORY", live)
+    monkeypatch.setitem(globals(), "ledger_due", ledger_due_while_another_session_writes)
+    test_three_readers_agree_on_the_live_tier(tmp_path, capsys)
+
+
 @pytest.mark.live_data("memory/friction-log.md")
-def test_ledger_friction_due_matches_friction_state_on_the_live_ledger(capsys):
-    path = REPO_ROOT / "memory" / "friction-log.md"
+def test_ledger_friction_due_matches_friction_state_on_the_live_ledger(tmp_path, monkeypatch,
+                                                                       capsys):
+    path = tmp_path / "friction-log.md"   # both readers get one copy: other sessions append
+    shutil.copy(REPO_ROOT / "memory" / "friction-log.md", path)
+    monkeypatch.setattr(friction_log, "LEDGER", path)
     _, _, rows, _ = friction_log.read_ledger()
     want = 0
     for row in rows:
@@ -327,6 +350,7 @@ def test_scanner_lists_a_refused_close_once_with_its_count(tmp_path):
     ("2026-12-09, 2026-12-18", "2026-11-25", True),
     ("2026-12-09, 2026-12-18", None, True),               # no date to compare: show it
     ("2026-12-18", "2026-11-25", False),                  # one is not two
+    ("2026-12-18, 2026-12-18", "2026-11-25", False),      # one incident, recorded twice
     ("2026-12-09, 2026-12-18", "2026-12-18", False),      # closed again: the rule can leave
 ])
 def test_a_closed_rule_is_due_after_two_later_fires_past_its_gate(tmp_path, past_gate,

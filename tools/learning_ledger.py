@@ -172,10 +172,10 @@ _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 def past_gate_since_close(fields: dict) -> list[str]:
     """The dates in a memory rule's `past_gate` that are later than its promoted_date, so a new
     promoted_date clears the old ones. With no readable promoted_date every date counts: the rule
-    shows rather than hides."""
+    shows rather than hides. Each date counts once: two sessions often record one incident."""
     closed = _DAY_RE.search(str(fields.get("promoted_date") or ""))
-    return [d for d in _DAY_RE.findall(str(fields.get("past_gate") or ""))
-            if closed is None or d > closed.group()]
+    return sorted({d for d in _DAY_RE.findall(str(fields.get("past_gate") or ""))
+                   if closed is None or d > closed.group()})
 
 
 def memory_close_kind(fields: dict) -> str | None:
