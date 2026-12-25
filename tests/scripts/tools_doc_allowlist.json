@@ -1,3 +1,5 @@
 {
-  "fact_candidates.py": "research tool run by hand, no skill or job invokes it (owner ruling Q-J, 2026-12-11); gets a tools-reference entry when the knowledge-base plan names a surface that runs it"
+  "checkin_write.py": "new on 2026-12-23; its docs/tools-reference.md line lands with the docs change that owns the file, and this entry is removed there",
+  "fact_candidates.py": "research tool run by hand, no skill or job invokes it (owner ruling Q-J, 2026-12-11); gets a tools-reference entry when the knowledge-base plan names a surface that runs it",
+  "swarm_status.py": "new on 2026-12-23; its docs/tools-reference.md line lands with the docs change that owns the file, and this entry is removed there"
 }
