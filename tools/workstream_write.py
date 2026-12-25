@@ -39,10 +39,13 @@ read-modify-write runs under inbox_lock.atomic_update, which retries when a lock
 DONE (P11, owner 2026-12-20) closes a next item, and only with proof: a commit that is on local
 main, or an owner ruling with a `resolved` event in the decision queue. It appends a closing
 entry, {"date", "closes", "by"}, to the same next block, the way add-next appends an item; the
-item it closes is never rewritten, moved or removed. `closes` is item_id() of the item, which
+item it closes is never rewritten, moved or removed. A LESSON-FIX item (parse_lesson_fix, the one
+definition of its form) closes with --commit only when the test it names passes in the main
+checkout's working tree, which can hold uncommitted edits, passes at that commit and fails at the
+commit's first parent (lesson_fix_problems). `closes` is item_id() of the item, which
 `done FILE --list` and add-next print. The form is defined here once (CLOSE_KEYS, walk_next)
 and workstream_state's reader calls it. The proof shows that the commit or ruling exists, not
-that it did the work.
+that it did the work; for a LESSON-FIX item the test is the evidence for that.
 
 WRITE_STATE_BLOCK (single-writer-1205, no CLI: workstream_state.render calls it) replaces the
 generated STATE-BLOCK. It is a whole-file read and replace under the same file_lock, as render
@@ -88,6 +91,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from inbox_lock import ConcurrentModification, LockTimeout, atomic_update, file_lock  # noqa: E402
 import workstream_state as _ws  # noqa: E402
+from vault_paths import main_checkout  # noqa: E402
 
 # The workstream_state names add-next and the exempt refusal reuse. Private ones by org f1's ruling (2026-11-23), so
 # no other branch touches workstream_state.py; test_every_workstream_state_name_the_writer_
@@ -163,6 +167,57 @@ def newest_item_date(items: list) -> str:
     The stale-next refusal and the suite's check both call this. If a closed item stopped
     counting, closing the newest item would make both fail."""
     return max(i["date"] for i in items if not is_close(i))
+
+
+# --- the LESSON-FIX item: its one definition (the weekly scan imports these) -----------------
+# An ordinary item may start with the words ("Lesson-fix the scan"); the number or colon makes the form.
+LESSON_FIX_START = re.compile(r"\s*LESSON-FIX\s*[\d:#]", re.IGNORECASE)
+LESSON_FIX = re.compile(r"LESSON-FIX ([1-9]\d*): (tools/(?:\w[\w-]*/)*\w[\w-]*\.py) \[rules: ([a-z0-9_]+\.md(?:, [a-z0-9_]+\.md)*)\] "
+                        r"(?:\[reopens ([0-9a-f]{12})\] )?\S.*", re.DOTALL)
+TEST_ID = re.compile(r"tests/[^\s:]+\.py::(?:\w+::)?test\w*")
+LESSON_FIX_FORM = ("action 'LESSON-FIX N: tools/<name>.py [rules: feedback_a.md, feedback_b.md] <text>' and one "
+                   "test id (tests/<path>.py::test_<name>) in done_when")
+
+
+def parse_lesson_fix(item: dict) -> dict | None:
+    """{number, file, rules, reopens, test} of a LESSON-FIX item, None for any other item, or
+    WriteError for one that starts like a LESSON-FIX and does not hold the form."""
+    action = str(item.get("action") or "")
+    if not LESSON_FIX_START.match(action):
+        return None
+    m = LESSON_FIX.fullmatch(action)
+    tests = TEST_ID.findall(str(item.get("done_when") or ""))
+    if not m or len(tests) != 1:
+        raise WriteError("bad_lesson_fix", f"a LESSON-FIX item has the form {LESSON_FIX_FORM}")
+    return {"number": int(m.group(1)), "file": m.group(2), "rules": m.group(3).split(", "),
+            "reopens": m.group(4), "test": tests[0]}
+
+
+def lesson_fix_action(number: int, file: str, rules: list, text: str,
+                      reopens: str | None = None) -> str:
+    """The action text parse_lesson_fix reads."""
+    again = f"[reopens {reopens}] " if reopens else ""
+    return f"LESSON-FIX {number}: {file} [rules: {', '.join(rules)}] {again}{text}"
+
+
+def closed_lesson_fixes(items: list) -> list:
+    """The LESSON-FIX items a commit closed and no later item reopens, each parse_lesson_fix's
+    dict plus id and closed (the date). One a ruling closed is left out: the owner dropped it."""
+    fixes, closed = {}, []
+    for item in items:
+        if is_close(item):
+            fix = fixes.get(item["closes"])
+            if fix and item["by"].startswith("commit "):
+                closed.append({**fix, "id": item["closes"], "closed": item["date"]})
+        else:
+            try:
+                fix = parse_lesson_fix(item)
+            except WriteError:      # typed by hand, so add_next never saw it: it cannot be matched
+                continue
+            if fix:
+                fixes[item_id(item)] = fix
+    reopened = {f["reopens"] for f in fixes.values()}
+    return [c for c in closed if c["id"] not in reopened]
 
 
 def _now() -> datetime:
@@ -361,6 +416,7 @@ def add_next(path: Path, action: str, done_when: str) -> dict:
     def transform(text: str) -> str:
         now = _now()
         item = {"date": now.date().isoformat(), "action": action, "done_when": done_when}
+        parse_lesson_fix(item)      # add-only: a malformed one could never be corrected
         seen["item"] = item
         return _insert_item(text, item, now.date())
 
@@ -415,6 +471,78 @@ def _ruling_proof(root: Path, ruling: str) -> str:
     return f"RULING {ruling}"
 
 
+# promotion_schema decides what a passing test is. It runs in a subprocess because a guard hook
+# imports this module, and an import of promotion_schema would have to be classified there.
+EVIDENCE_CODE = ("import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                 "import promotion_schema, workstream_write; "
+                 "print(json.dumps(workstream_write.lesson_fix_problems("
+                 "promotion_schema, Path(sys.argv[2]), *sys.argv[3:6])))")
+
+
+def lesson_fix_problems(schema, root: Path, file: str, test: str, sha: str) -> list:
+    """Why `test` does not show that commit `sha` fixed `file`; [] when it does. `schema` is the
+    promotion_schema module. The test must pass its evidence check in `root` now, and must fail
+    without the fix: a test that only names the file, or asserts nothing about it, passes there."""
+    problems = schema._check_exit1_evidence(
+        "LESSON-FIX", {"exit1_gate": file, "exit1_evidence": test}, root)
+    if not problems:
+        problems = [p for p in [_passes_without_fix(schema, root, test, sha)] if p]
+    return problems
+
+
+def _passes_without_fix(schema, root: Path, test: str, sha: str) -> str | None:
+    """None when `test` passes at `sha` and fails at its first parent with `sha`'s test file, both
+    in one scratch worktree; else the reason. Only a test that ran and failed counts: an error in
+    collection or in a fixture would let any test beside a new import through. For a merge
+    commit the first parent is main before the branch. A git step that fails raises."""
+    def git(where: Path, *args: str) -> None:
+        r = _git(where, *args)
+        if r.returncode != 0:
+            raise RuntimeError(f"git {args[0]} {args[-1]}: {r.stderr.strip()}")
+
+    with tempfile.TemporaryDirectory(prefix="lesson-fix-") as d:
+        wt = Path(d) / "wt"
+        try:
+            git(root, "worktree", "add", "-q", "--detach", str(wt), sha)
+            verdict = schema._pytest_verdict(wt, test)
+            if verdict:
+                return f"at {sha[:12]}: {verdict}"
+            git(wt, "checkout", "-q", "--detach", f"{sha}^1")
+            git(wt, "checkout", "-q", sha, "--", test.split("::")[0])
+            rc, out = schema._pytest(wt, "-q", test)
+        finally:
+            _git(root, "worktree", "remove", "--force", str(wt))
+    before = f"at the first parent of {sha[:12]}"
+    if rc == 0:
+        return f"this test also passes without the fix ({before})"
+    if rc == -1:
+        return f"the test could not run {before} ({out[:120]})"
+    if rc != 1 or "\nFAILED " not in out:      # a collection or fixture error is not a failure
+        return (f"the test did not run {before} (pytest exit {rc}), so it did not fail there; "
+                "use what the fix adds inside the test, not in an import or a fixture")
+    return None
+
+
+def _check_lesson_fix(root: Path, fix: dict, sha: str) -> None:
+    """WriteError unless lesson_fix_problems finds none. A check that cannot answer refuses."""
+    r = subprocess.run([sys.executable, "-c", EVIDENCE_CODE, str(Path(__file__).resolve().parent),
+                        str(root), fix["file"], fix["test"], sha], capture_output=True, text=True)
+    try:
+        problems = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        problems = None
+    if r.returncode != 0 or not isinstance(problems, list):
+        problems = [f"the evidence check did not answer (exit {r.returncode}): "
+                    f"{r.stderr.strip()[-300:]}"]
+    if problems:
+        raise WriteError("lesson_fix_not_proven", f"{fix['test']} does not prove the fix of "
+                         f"{fix['file']} (read in the working tree of {root} and at the commit), so "
+                         f"the item stays open: {'; '.join(problems)}. Give the commit that holds "
+                         "the fix and a test that fails without it. Only if the owner dropped this "
+                         "fix, close the item with that ruling (done --ruling): a later lesson no "
+                         "longer reopens it. On a timeout, run this again later")
+
+
 def done(path: Path, item: str, *, commit: str | None = None, ruling: str | None = None) -> dict:
     """Close the open next item whose id is `item`, by appending a closing entry."""
     target = check_target(path)
@@ -425,6 +553,12 @@ def done(path: Path, item: str, *, commit: str | None = None, ruling: str | None
         raise WriteError("two_proofs", "give --commit or --ruling, not both")
     root = target.parents[2]
     by = _commit_proof(root, commit) if commit is not None else _ruling_proof(root, ruling)
+    if commit is not None:      # before the lock: pytest takes seconds, and an id is its content
+        text = target.read_text(encoding="utf-8")
+        for i in open_items(_next_items(text, _now().date())[1]):
+            fix = parse_lesson_fix(i) if item_id(i) == item else None
+            if fix:
+                _check_lesson_fix(main_checkout(root), fix, by.split()[1])
     seen = {}
 
     def transform(text: str) -> str:

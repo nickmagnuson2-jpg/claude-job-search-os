@@ -1100,3 +1100,185 @@ def test_main_passes_its_repo_root_to_the_candidates(tmp_path, monkeypatch):
     except SystemExit:
         pass
     assert seen["repo_root"] == tmp_path.resolve()
+
+
+# --- returned problems: a lesson after a closed LESSON-FIX opens one new item (S11) ----------
+
+WS_HEAD = """# Workstream: Demo
+
+| Field | Value |
+|---|---|
+| **Status** | OPEN |
+
+```json next
+"""
+
+
+def _returned_repo(tmp_path, lessons, by="commit " + "a" * 40):
+    """A repo whose demo workstream has LESSON-FIX 2 closed on 2026-11-20, and these lessons."""
+    import json
+    import workstream_write as ww
+    fix = {"date": "2026-11-10", "done_when": "tests/scripts/test_gate.py::test_it passes",
+           "action": ww.lesson_fix_action(2, "tools/gate.py", ["feedback_a.md"], "a fix")}
+    close = {"date": "2026-11-20", "closes": ww.item_id(fix), "by": by}
+    ws = tmp_path / "data" / "workstreams" / "demo.md"
+    ws.parent.mkdir(parents=True)
+    ws.write_text(WS_HEAD + json.dumps([fix, close], indent=2) + "\n```\n", encoding="utf-8")
+    f = tmp_path / "output" / "lessons-1121" / "lessons.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("".join(json.dumps({"swarm": "1121", "session": "p-abc123", "kind": "mistake",
+                                     "lesson": "the same problem again", **x}) + "\n"
+                         for x in lessons), encoding="utf-8")
+    (tmp_path / "memory").mkdir()
+    return ws, ww.item_id(fix)
+
+
+def _lesson(day, surface="tools/gate.py", **kw):
+    return {"at": f"{day}T20:00:00+00:00", "surface": surface, **kw}
+
+
+def _returned_cron(tmp_path, capsys, *extra):
+    import json
+    with pytest.raises(SystemExit):
+        spc.main(["--memory-dir", str(tmp_path / "memory"), "--repo-root", str(tmp_path),
+                  "--mode", "cron", *extra])
+    return json.loads(capsys.readouterr().out)["returned_fixes"]
+
+
+def _next(ws):
+    import json
+    return json.loads(ws.read_text(encoding="utf-8").split("```json next\n")[1].split("```")[0])
+
+
+@pytest.fixture
+def locks(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(tmp_path / "locks"))
+
+
+@pytest.mark.parametrize("lessons,opened,other", [
+    ([_lesson("2026-11-22", rule="feedback_a.md")], 1, 0),
+    ([_lesson("2026-11-22", new_rule="feedback_a.md")], 1, 0),
+    ([_lesson("2026-11-22", rule="feedback_a.md"), _lesson("2026-11-23", rule="feedback_a.md")], 1, 0),
+    ([_lesson("2026-11-18", rule="feedback_a.md")], 0, 0),       # dated before the close
+    ([_lesson("2026-11-20", rule="feedback_a.md")], 0, 0),       # the day of the close
+    ([_lesson("2026-11-22", rule="feedback_b.md")], 0, 1),       # same file, another rule
+    ([_lesson("2026-11-22")], 0, 1),                             # same file, no rule
+    ([_lesson("2026-11-22", surface="tools/other.py", rule="feedback_a.md")], 0, 0),
+])
+def test_returned_problem_opens_one_new_item(tmp_path, capsys, locks, lessons, opened, other):
+    import workstream_write as ww
+    ws, closed_id = _returned_repo(tmp_path, lessons)
+    got = _returned_cron(tmp_path, capsys)
+    assert (len(got["reopened"]), len(got["same_file_other_rule"]), got["errors"]) == (opened, other, [])
+    items = _next(ws)
+    assert len(items) == 2 + opened
+    if opened:
+        fix = ww.parse_lesson_fix(items[-1])
+        assert fix == {"number": 2, "file": "tools/gate.py", "rules": ["feedback_a.md"],
+                       "reopens": closed_id,
+                       "test": f"tests/scripts/test_gate.py::test_lesson_fix_2_returned_{closed_id}"}
+        assert "output/lessons-1121/lessons.jsonl:1 of 2026-11-22" in items[-1]["action"]
+        assert "closed on 2026-11-20" in items[-1]["action"]
+    after = ws.read_bytes()
+    assert _returned_cron(tmp_path, capsys)["reopened"] == []        # a second run adds none
+    assert ws.read_bytes() == after
+
+
+def test_a_fix_dropped_by_a_ruling_is_not_reopened(tmp_path, capsys, locks):
+    ws, _ = _returned_repo(tmp_path, [_lesson("2026-11-22", rule="feedback_a.md")], by="RULING Q7")
+    before = ws.read_bytes()
+    assert _returned_cron(tmp_path, capsys)["reopened"] == []
+    assert ws.read_bytes() == before
+
+
+def test_a_dry_run_reports_the_returned_problem_and_writes_nothing(tmp_path, capsys, locks):
+    ws, closed_id = _returned_repo(tmp_path, [_lesson("2026-11-22", rule="feedback_a.md")])
+    before = ws.read_bytes()
+    (row,) = _returned_cron(tmp_path, capsys, "--dry-run")["reopened"]
+    assert (row["closed_item"], row["written"]) == (closed_id, False)
+    assert ws.read_bytes() == before
+
+
+@pytest.mark.parametrize("broken", ["read_rows", "closed_lesson_fixes"])
+def test_a_failure_in_the_returned_check_leaves_the_backlog_written(tmp_path, capsys, locks,
+                                                                    monkeypatch, broken):
+    import swarm_lessons_write as slw
+    import workstream_write as ww
+    _returned_repo(tmp_path, [_lesson("2026-11-22", rule="feedback_a.md")])
+
+    def boom(*a, **k):
+        raise RuntimeError("broken on purpose")
+    monkeypatch.setattr(slw if broken == "read_rows" else ww, broken, boom)
+    got = _returned_cron(tmp_path, capsys)
+    assert got["reopened"] == [] and "broken on purpose" in got["errors"][0]
+    assert (tmp_path / "memory" / "promotion-backlog.md").is_file()
+
+
+def test_a_broken_lesson_row_or_workstream_does_not_hide_the_others(tmp_path, capsys, locks):
+    ws, _ = _returned_repo(tmp_path, [{"at": "2026-13-45T00:00", "surface": "tools/gate.py"},
+                                      _lesson("2026-11-22", rule="feedback_a.md")])
+    (ws.parent / "a-bad.md").write_text(WS_HEAD + "LESSON-FIX not json\n```\n", encoding="utf-8")
+    got = _returned_cron(tmp_path, capsys)
+    assert len(got["reopened"]) == 1 and got["errors"][0].startswith("a-bad.md: WriteError")
+
+
+def test_the_earliest_later_lesson_is_the_one_a_reopened_item_names(tmp_path, capsys, locks):
+    import json
+    ws, _ = _returned_repo(tmp_path, [_lesson("2026-11-25", rule="feedback_a.md")])
+    f = tmp_path / "output" / "lessons-1122" / "lessons.jsonl"   # read second, dated first
+    f.parent.mkdir()
+    f.write_text(json.dumps({"swarm": "1122", "session": "p-abc123", "kind": "mistake",
+                             "lesson": "the same problem again",
+                             **_lesson("2026-11-22", rule="feedback_a.md")}) + "\n", encoding="utf-8")
+    (row,) = _returned_cron(tmp_path, capsys)["reopened"]
+    assert row["lesson"] == "output/lessons-1122/lessons.jsonl:1"
+    assert "output/lessons-1122/lessons.jsonl:1 of 2026-11-22" in _next(ws)[-1]["action"]
+
+
+def test_a_workstream_without_a_lesson_fix_is_skipped_not_reported_as_broken(tmp_path, capsys, locks):
+    ws, _ = _returned_repo(tmp_path, [_lesson("2026-11-22", rule="feedback_a.md")])
+    (ws.parent / "plain.md").write_text("# Workstream: Plain\n\nNo header table.\n", encoding="utf-8")
+    got = _returned_cron(tmp_path, capsys)
+    assert (len(got["reopened"]), got["errors"]) == (1, [])
+
+
+@pytest.mark.parametrize("kind,detail,opened", [
+    ("bump", "feedback_a.md", 1),
+    ("new-rule", "feedback_a.md", 1),
+    ("bump", "feedback_b.md", 0),
+    ("drop", "feedback_a.md did not apply here", 0),
+])
+def test_a_rule_named_only_when_the_lesson_was_disposed_reopens_the_item(tmp_path, capsys, locks,
+                                                                         kind, detail, opened):
+    """Most bump and new-rule events sit on a lesson row that names no rule."""
+    import json
+    import learning_ledger as ll
+    _returned_repo(tmp_path, [_lesson("2026-11-22")])
+    f = tmp_path / "output" / "lessons-1121" / "lessons.jsonl"
+    at = "2026-11-23T20:00:00+00:00"
+    event = {"type": "dispose", "at": at, "swarm": "1121", "session": "p-abc123", "line": 1,
+             "lesson_sha": ll.item_sha("the same problem again"),
+             "disposition": ll.make_disposition(kind, detail, "p-abc123", at)}
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(event) + "\n")
+    got = _returned_cron(tmp_path, capsys)
+    assert (len(got["reopened"]), len(got["same_file_other_rule"]), got["errors"]) == \
+        (opened, 1 - opened, [])
+
+
+def test_the_backlog_file_lists_what_the_returned_check_found(tmp_path, capsys, locks):
+    ws, closed_id = _returned_repo(tmp_path, [_lesson("2026-11-22", rule="feedback_a.md"),
+                                              _lesson("2026-11-23")])
+    (ws.parent / "a-bad.md").write_text(WS_HEAD + "LESSON-FIX not json\n```\n", encoding="utf-8")
+    _returned_cron(tmp_path, capsys)
+    backlog = (tmp_path / "memory" / "promotion-backlog.md").read_text(encoding="utf-8")
+    section = backlog.split("## Returned lesson fixes\n\n")[1].split("\n\n")[0].splitlines()
+    ref = "output/lessons-1121/lessons.jsonl"
+    assert section[:2] == [f"- reopened: {closed_id}, lesson {ref}:1",
+                           f"- same file, other rule: {closed_id}, lesson {ref}:2"]
+    assert section[2].startswith("- error: a-bad.md: WriteError") and len(section) == 3
+    (ws.parent / "a-bad.md").unlink()
+    (tmp_path / ref).write_text("", encoding="utf-8")
+    _returned_cron(tmp_path, capsys)
+    backlog = (tmp_path / "memory" / "promotion-backlog.md").read_text(encoding="utf-8")
+    assert "## Returned lesson fixes\n\n_none_\n" in backlog

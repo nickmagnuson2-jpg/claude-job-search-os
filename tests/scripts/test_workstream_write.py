@@ -1377,3 +1377,211 @@ def test_stale_next_reads_the_newest_item_never_a_closing_entry(ww, closable, ca
 def test_add_next_prints_the_id_done_takes(ww, wsn, capsys):
     _, out = _add(ww, capsys, wsn)
     assert out["id"] == ww.item_id(out["item"])
+
+
+# --- LESSON-FIX items: closed by a passing test, never by a commit alone --------------------
+
+FIX_ACTION = "LESSON-FIX 2: tools/gate.py [rules: feedback_a.md, feedback_b.md] Copied figures are listed"
+FIX_TEST = "tests/scripts/test_gate.py::test_it"
+# The fix makes blocks(2) true; NEW exists only from the fix on.
+HONEST = "import sys\nsys.path.insert(0, 'tools')\n\ndef test_it():\n    import gate\n    assert gate.blocks(2)\n"
+NAMES_IT = 'def test_it():\n    """replays the lesson against tools/gate.py"""\n    assert True\n'
+
+
+def _fix_item(ww, capsys, closable, action=FIX_ACTION, done_when=f"{FIX_TEST} passes on main"):
+    code, out = _call(ww, capsys, "add-next", str(closable["file"]), "--action", action,
+                      "--done-when", done_when)
+    assert code == 0, out
+    return out["item"]
+
+
+def _gate_repo(repo, test_text, merge=False):
+    """Commit a broken tools/gate.py on main, then its fix with the test. The fix's sha; with
+    `merge`, the sha of the merge commit that brings it to main."""
+    gate, t = repo / "tools" / "gate.py", repo / "tests" / "scripts" / "test_gate.py"
+    _git(repo, "checkout", "-q", "main")
+    gate.parent.mkdir(exist_ok=True)
+    gate.write_text("def blocks(x):\n    return False\n", encoding="utf-8")
+    _git(repo, "add", "tools")
+    _git(repo, "commit", "-q", "-m", "broken")
+    if merge:
+        _git(repo, "checkout", "-q", "-b", "fix")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "first commit of the branch")
+    gate.write_text("NEW = 1\n\n\ndef blocks(x):\n    return x > 1\n", encoding="utf-8")
+    if test_text is not None:
+        t.parent.mkdir(parents=True, exist_ok=True)
+        t.write_text(test_text, encoding="utf-8")
+        _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "-am", "fix")
+    if merge:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "last commit of the branch")
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "fix")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("test_text,why", [
+    (None, "does not exist"),
+    ("def test_other():\n    assert True\n", "not defined"),
+    (HONEST.replace("blocks(2)", "blocks(0)"), "does not pass"),
+    ("def test_it():\n    assert True\n", "never reaches the gate"),
+    (NAMES_IT, "also passes without the fix"),
+    ("def test_it():\n    assert 'tools/gate.py'\n", "also passes without the fix"),
+    ("import pathlib\n\ndef test_it():\n    assert pathlib.Path('tools/gate.py').is_file()\n",
+     "also passes without the fix"),
+    ("import sys\nsys.path.insert(0, 'tools')\nfrom gate import NEW\n\n" + NAMES_IT,
+     "did not run at the first parent"),
+    ("import pytest\n\n@pytest.fixture\ndef new():\n    import sys\n    sys.path.insert(0, 'tools')\n"
+     "    from gate import NEW\n\n" + NAMES_IT.replace("test_it()", "test_it(new)"),
+     "did not run at the first parent"),
+    ("import sys\nsys.path.insert(0, 'tools')\nimport gate\nimport pytest\n\n"
+     "@pytest.mark.skipif(not hasattr(gate, 'NEW'), reason='before the fix')\n" + NAMES_IT,
+     "also passes without the fix"),
+    (HONEST, None),
+])
+def test_lesson_fix_item_needs_passing_test(ww, closable, capsys, test_text, why):
+    f = closable["file"]
+    repo = f.parents[2]
+    sha = _gate_repo(repo, test_text)
+    item = _fix_item(ww, capsys, closable)
+    before = f.read_bytes()
+    code, out = _done(ww, capsys, f, item, "--commit", sha)
+    if why is None:
+        assert code == 0, out
+        assert _entries(f)[-1]["closes"] == ww.item_id(item)
+    else:
+        assert (code, out["code"]) == (1, "lesson_fix_not_proven"), out
+        assert why in out["message"]
+        assert "Only if the owner dropped this fix, close the item with that ruling" in out["message"]
+        assert f.read_bytes() == before
+    assert len(_git(repo, "worktree", "list").splitlines()) == 1
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_the_commit_given_must_hold_the_fix(ww, closable, capsys, merge):
+    """The commit before the fix has no such test; a merge commit covers its whole branch."""
+    f = closable["file"]
+    sha = _gate_repo(f.parents[2], HONEST, merge=merge)
+    item = _fix_item(ww, capsys, closable)
+    early = _git(f.parents[2], "rev-parse", f"{sha}^1")
+    code, out = _done(ww, capsys, f, item, "--commit", early)
+    assert (code, out["code"]) == (1, "lesson_fix_not_proven"), out
+    assert f"at {early[:12]}: pytest does not collect it" in out["message"]
+    code, out = _done(ww, capsys, f, item, "--commit", sha)
+    assert code == 0, out
+
+
+def test_a_commit_without_a_parent_refuses_and_leaves_no_worktree(ww, closable, capsys):
+    repo = closable["file"].parents[2]
+    _gate_repo(repo, HONEST)
+    _git(repo, "checkout", "-q", "--orphan", "alone")
+    _git(repo, "commit", "-q", "-m", "root")
+    _git(repo, "branch", "-f", "main", "alone")
+    item = _fix_item(ww, capsys, closable)
+    code, out = _done(ww, capsys, closable["file"], item, "--commit", _git(repo, "rev-parse", "main"))
+    assert (code, out["code"]) == (1, "lesson_fix_not_proven"), out
+    assert "did not answer" in out["message"] and "git checkout" in out["message"]
+    assert len(_git(repo, "worktree", "list").splitlines()) == 1
+
+
+@pytest.mark.parametrize("rc,why", [(-1, "could not run at the first parent"), (1, None)])
+def test_a_timeout_at_the_parent_is_not_a_failure(ww, closable, rc, why):
+    import types
+    repo = closable["file"].parents[2]
+    sha = _gate_repo(repo, HONEST)
+    schema = types.SimpleNamespace(_check_exit1_evidence=lambda *a: [], _pytest_verdict=lambda *a: None,
+                                   _pytest=lambda *a: (rc, "timed out\nFAILED x"))
+    problems = ww.lesson_fix_problems(schema, repo, "tools/gate.py", FIX_TEST, sha)
+    assert problems == [] if why is None else (why in problems[0] and "timed out" in problems[0])
+
+
+def test_a_dropped_lesson_fix_closes_by_ruling_without_a_test(ww, closable, capsys):
+    item = _fix_item(ww, capsys, closable)
+    code, out = _done(ww, capsys, closable["file"], item, "--ruling", "Q7")
+    assert code == 0, out
+
+
+def test_the_evidence_is_read_in_the_main_checkout(ww, closable, capsys, tmp_path):
+    """The test exists in main's working tree and not in the linked worktree."""
+    item = _fix_item(ww, capsys, closable)
+    linked, f = _linked(closable, tmp_path)
+    sha = _gate_repo(closable["file"].parents[2], HONEST)
+    assert not (linked / "tests").exists()
+    code, out = _done(ww, capsys, f, item, "--commit", sha)
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("code_text", ["import sys; sys.exit(3)", "print('[]'); raise SystemExit(1)",
+                                       "print('not json')", "print('null')"])
+def test_an_evidence_check_that_cannot_answer_refuses(ww, closable, capsys, monkeypatch, code_text):
+    item = _fix_item(ww, capsys, closable)
+    monkeypatch.setattr(ww, "EVIDENCE_CODE", code_text)
+    code, out = _done(ww, capsys, closable["file"], item, "--commit", closable["main"])
+    assert (code, out["code"]) == (1, "lesson_fix_not_proven"), out
+
+
+def test_closing_another_item_runs_no_evidence_check(ww, closable, capsys, monkeypatch):
+    _fix_item(ww, capsys, closable)
+    monkeypatch.setattr(ww, "_check_lesson_fix", lambda *a: pytest.fail("ran"))
+    assert _done(ww, capsys, closable["file"], SECOND, "--commit", closable["main"])[0] == 0
+
+
+@pytest.mark.parametrize("action,done_when", [
+    ("LESSON-FIX 2: tools/gate.py no rules are named here", FIX_TEST),
+    ("LESSON-FIX 2: tools/gate.py [rules: ] nothing between them", FIX_TEST),
+    ("LESSON-FIX 2 tools/gate.py [rules: feedback_a.md] no colon", FIX_TEST),
+    ("LESSON-FIX 0: tools/gate.py [rules: feedback_a.md] zero", FIX_TEST),
+    ("lesson-fix 2: tools/gate.py [rules: feedback_a.md] lower case", FIX_TEST),
+    (" LESSON-FIX 2: tools/gate.py [rules: feedback_a.md] a leading space", FIX_TEST),
+    ("LESSON-FIX 2: tools/gate.py [rules: feedback_a.md] ", FIX_TEST),
+    ("LESSON-FIX: tools/gate.py [rules: feedback_a.md] no number", FIX_TEST),
+    ("LESSON-FIX 2: CLAUDE.md [rules: feedback_a.md] not code", FIX_TEST),
+    ("LESSON-FIX 2: tools/hooks/pre-push [rules: feedback_a.md] not Python", FIX_TEST),
+    ("LESSON-FIX 2: tools/../x.py [rules: feedback_a.md] outside tools", FIX_TEST),
+    ("LESSON-FIX 2: tests/scripts/test_gate.py [rules: feedback_a.md] a test file", FIX_TEST),
+    (FIX_ACTION, "tests/scripts/test_gate.py::helper passes"),
+    (FIX_ACTION, "the figure is listed and nobody named a test"),
+    (FIX_ACTION, f"{FIX_TEST} and tests/scripts/test_b.py::test_two both pass"),
+])
+def test_add_next_refuses_a_malformed_lesson_fix(ww, closable, capsys, action, done_when):
+    before = closable["file"].read_bytes()
+    code, out = _call(ww, capsys, "add-next", str(closable["file"]), "--action", action,
+                      "--done-when", done_when)
+    assert (code, out["code"]) == (1, "bad_lesson_fix"), out
+    assert closable["file"].read_bytes() == before
+
+
+@pytest.mark.parametrize("action", ["Lesson-fix the scan so that it reads both files",
+                                    "LESSON-FIXTURES are listed in one place", "LESSON-FIX items need a doc"])
+def test_an_ordinary_item_may_start_with_the_words(ww, closable, capsys, action):
+    item = _fix_item(ww, capsys, closable, action=action, done_when="a commit on main")
+    assert _done(ww, capsys, closable["file"], item, "--commit", closable["main"])[0] == 0
+
+
+@pytest.mark.parametrize("reopens", [None, "0123456789ab"])
+def test_the_lesson_fix_action_reads_back(ww, reopens):
+    action = ww.lesson_fix_action(12, "tools/gate.py", ["feedback_a.md", "feedback_b.md"], "text",
+                                  reopens=reopens)
+    assert ww.parse_lesson_fix({"action": action, "done_when": f"{FIX_TEST} passes"}) == {
+        "number": 12, "file": "tools/gate.py", "rules": ["feedback_a.md", "feedback_b.md"],
+        "reopens": reopens, "test": FIX_TEST}
+    assert ww.parse_lesson_fix(SECOND) is None
+
+
+def test_closed_lesson_fixes_lists_commit_closes_no_later_item_reopens(ww):
+    def item(n, reopens=None):
+        return {"date": "2026-11-20", "action": ww.lesson_fix_action(
+            n, "tools/gate.py", ["feedback_a.md"], "text", reopens), "done_when": FIX_TEST}
+
+    def close(i, by):
+        return {"date": "2026-11-21", "closes": ww.item_id(i), "by": by}
+    commit = "commit " + "a" * 40
+    one, two, three, still_open = (item(n) for n in (1, 2, 3, 4))
+    by_hand = {"date": "2026-11-20", "action": "LESSON-FIX 9 typed by hand", "done_when": "x"}
+    # by_hand directly after a valid item: it must not take over that item's data
+    items = [SECOND, one, by_hand, two, three, still_open, close(SECOND, commit), close(by_hand, commit),
+             close(one, commit), close(two, "RULING Q7"), close(three, commit)]
+    assert [(c["number"], c["id"], c["closed"]) for c in ww.closed_lesson_fixes(items)] == [
+        (1, ww.item_id(one), "2026-11-21"), (3, ww.item_id(three), "2026-11-21")]
+    items.append(item(1, reopens=ww.item_id(one)))
+    assert [c["number"] for c in ww.closed_lesson_fixes(items)] == [3]

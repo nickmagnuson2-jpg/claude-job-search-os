@@ -75,6 +75,30 @@ SESSION_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}$")
 SESSION_FORM_SINCE = "2026-12-02T00:00:00+00:00"   # rows before the rule are not reported
 
 
+# From this swarm date on, a lesson names the file that would stop the problem, so the weekly scan
+# (scan_promotion_candidates.returned_fixes) can match it to a closed LESSON-FIX item. Kept OUT of
+# validate() for the reason above SESSION_RE.
+SURFACE_REQUIRED_FROM = "2026-12-26"
+SURFACE_NONE = re.compile(r"none: \S.*")
+
+
+def surface_defect(row: dict, root: Path) -> str | None:
+    """Why the row's surface is refused, or None."""
+    s = str(row.get("surface") or "")
+    if not s:
+        if row["kind"] == KIND_NONE or ll.swarm_date(row["swarm"], row["at"]) < SURFACE_REQUIRED_FROM:
+            return None
+        return ("surface: missing. Name the repo file where a fix would stop this, or 'none: <reason>': "
+                "run the same command with --surface \"$(cat -- <file:surface>)\" added")
+    if SURFACE_NONE.fullmatch(s):
+        return None
+    p = Path(s)
+    if p.is_absolute() or ".." in p.parts or p.as_posix() != s or not (root / p).is_file():
+        return (f"surface: {s!r} is not the repo path of an existing file (like tools/x.py) or "
+                "'none: <reason>'; for a file that is only on a branch, give 'none:' and name it")
+    return None
+
+
 def validate_event(row: dict) -> list[str]:
     """Every reason a dispose event breaks the schema; [] when it holds."""
     reasons = [f"{k}: missing" for k in ("at", "swarm", "session", "lesson_sha")
@@ -219,10 +243,12 @@ def cmd_add(a, root: Path) -> int:
     if new_rule and not new_rule.endswith(".md"):
         new_rule += ".md"
     for k, v in (("incident", a.incident), ("rule", rule), ("dest", a.dest),
-                 ("new_rule", new_rule)):
+                 ("new_rule", new_rule), ("surface", a.surface)):
         if v and v.strip():
             row[k] = v.strip()
     reasons = validate(row)
+    if not reasons:
+        reasons += filter(None, [surface_defect(row, root)])
     if a.kind == KIND_NONE and not (a.disposition or a.detail):
         a.disposition, a.detail = NONE_CLOSE, row["lesson"]
     if a.disposition or a.detail:
@@ -409,6 +435,8 @@ def main(argv: list[str] | None = None) -> int:
     pa.add_argument("--rule")
     pa.add_argument("--dest")
     pa.add_argument("--new-rule", dest="new_rule")
+    pa.add_argument("--surface", help="the repo file where a fix would stop this, or 'none: reason'; "
+                                      f"required from swarm date {SURFACE_REQUIRED_FROM}")
     pa.add_argument("--disposition", choices=tuple(ll.DISPOSITION_KINDS))
     pa.add_argument("--detail")
     pd = sub.add_parser("dispose", help="dispose one lesson row (append-only event)")
