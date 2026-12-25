@@ -1451,7 +1451,8 @@ def test_lesson_fix_item_needs_passing_test(ww, closable, capsys, test_text, why
         assert _entries(f)[-1]["closes"] == ww.item_id(item)
     else:
         assert (code, out["code"]) == (1, "lesson_fix_not_proven"), out
-        assert why in out["message"] and "done --ruling" in out["message"]
+        assert why in out["message"]
+        assert "Only if the owner dropped this fix, close the item with that ruling" in out["message"]
         assert f.read_bytes() == before
     assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
@@ -1577,7 +1578,8 @@ def test_closed_lesson_fixes_lists_commit_closes_no_later_item_reopens(ww):
     commit = "commit " + "a" * 40
     one, two, three, still_open = (item(n) for n in (1, 2, 3, 4))
     by_hand = {"date": "2026-11-20", "action": "LESSON-FIX 9 typed by hand", "done_when": "x"}
-    items = [SECOND, by_hand, one, two, three, still_open, close(SECOND, commit), close(by_hand, commit),
+    # by_hand directly after a valid item: it must not take over that item's data
+    items = [SECOND, one, by_hand, two, three, still_open, close(SECOND, commit), close(by_hand, commit),
              close(one, commit), close(two, "RULING Q7"), close(three, commit)]
     assert [(c["number"], c["id"], c["closed"]) for c in ww.closed_lesson_fixes(items)] == [
         (1, ww.item_id(one), "2026-11-21"), (3, ww.item_id(three), "2026-11-21")]

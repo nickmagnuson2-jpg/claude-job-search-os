@@ -542,6 +542,7 @@ def _open_refresh_todo(todo_script: Path, repo_root: Path) -> bool:
 def returned_fixes(repo_root: Path, *, write: bool) -> dict:
     """Lessons dated after the day a commit closed a LESSON-FIX item, on the same file.
 
+    A lesson's rule is the one its row names or the one its disposition names (bump, new-rule).
     One whose rule the item names opens a new item in the same workstream file, once per closed
     item: the new item names the closed one, and closed_lesson_fixes leaves a reopened one out. Any
     other lesson on the file is only reported. The new item's test does not exist yet, so `done`
@@ -554,10 +555,15 @@ def returned_fixes(repo_root: Path, *, write: bool) -> dict:
         import workstream_write as ww
         lessons = []
         for f in sorted((repo_root / "output").glob("lessons-*/lessons.jsonl")):
-            for n, row in slw.read_rows(f):
+            rows = slw.read_rows(f)
+            disposed = slw.dispositions(rows)
+            for n, row in rows:
                 if isinstance(row, dict) and row.get("surface") and not slw.validate(row):
                     day = datetime.fromisoformat(row["at"]).astimezone().date().isoformat()
-                    lessons.append((day, f"{f.relative_to(repo_root)}:{n}", row))
+                    d = disposed.get(n, {})
+                    rules = {row.get("rule"), row.get("new_rule"),
+                             d["detail"] if d.get("kind") in ("bump", "new-rule") else None}
+                    lessons.append((day, f"{f.relative_to(repo_root)}:{n}", row["surface"], rules))
         lessons.sort(key=lambda x: x[:2])
     except Exception as exc:
         out["errors"].append(f"lessons: {type(exc).__name__}: {exc}")
@@ -568,14 +574,13 @@ def returned_fixes(repo_root: Path, *, write: bool) -> dict:
             if "LESSON-FIX" not in text:
                 continue
             for fix in ww.closed_lesson_fixes(ww._next_items(text, date.today())[1]):
-                later = [x for x in lessons if x[0] > fix["closed"] and x[2]["surface"] == fix["file"]]
-                hits = [x for x in later
-                        if {x[2].get("rule"), x[2].get("new_rule")} & set(fix["rules"])]
+                later = [x for x in lessons if x[0] > fix["closed"] and x[2] == fix["file"]]
+                hits = [x for x in later if x[3] & set(fix["rules"])]
                 out["same_file_other_rule"] += [{"lesson": ref, "closed_item": fix["id"]}
-                                                for _, ref, _ in (x for x in later if x not in hits)]
+                                                for _, ref, *_ in (x for x in later if x not in hits)]
                 if not hits:
                     continue
-                day, ref, _ = hits[0]
+                day, ref, *_ = hits[0]
                 test = f"test_lesson_fix_{fix['number']}_returned_{fix['id']}"
                 action = ww.lesson_fix_action(
                     fix["number"], fix["file"], fix["rules"],
@@ -834,6 +839,14 @@ def main(argv: list[str]) -> None:
                         f"- could not run promotion_schema: {exc}"]
     lines += schema_lines
 
+    returned = returned_fixes(repo_root, write=not args.dry_run)
+    report["returned_fixes"] = returned
+    lines += ["", "## Returned lesson fixes", ""]
+    lines += ([f"- {label}: {r['closed_item']}, lesson {r['lesson']}"
+               for label, key in (("reopened", "reopened"), ("same file, other rule", "same_file_other_rule"))
+               for r in returned[key]]
+              + [f"- error: {e}" for e in returned["errors"]]) or ["_none_"]
+
     lines += [
         "",
         "## Signal health",
@@ -871,7 +884,6 @@ def main(argv: list[str]) -> None:
                 capture_output=True, text=True,
             )
 
-    report["returned_fixes"] = returned_fixes(repo_root, write=not args.dry_run)
     report["backlog_written"] = str(backlog_path) if not args.dry_run else None
     sys.stdout.write(json.dumps(report, indent=2) + "\n")
     sys.exit(exit_code)

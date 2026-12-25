@@ -209,13 +209,13 @@ def closed_lesson_fixes(items: list) -> list:
             fix = fixes.get(item["closes"])
             if fix and item["by"].startswith("commit "):
                 closed.append({**fix, "id": item["closes"], "closed": item["date"]})
-            continue
-        try:
-            fix = parse_lesson_fix(item)
-        except WriteError:      # typed by hand, so add_next never saw it: it cannot be matched
-            continue
-        if fix:
-            fixes[item_id(item)] = fix
+        else:
+            try:
+                fix = parse_lesson_fix(item)
+            except WriteError:      # typed by hand, so add_next never saw it: it cannot be matched
+                continue
+            if fix:
+                fixes[item_id(item)] = fix
     reopened = {f["reopens"] for f in fixes.values()}
     return [c for c in closed if c["id"] not in reopened]
 
@@ -538,8 +538,9 @@ def _check_lesson_fix(root: Path, fix: dict, sha: str) -> None:
         raise WriteError("lesson_fix_not_proven", f"{fix['test']} does not prove the fix of "
                          f"{fix['file']} (read in the working tree of {root} and at the commit), so "
                          f"the item stays open: {'; '.join(problems)}. Give the commit that holds "
-                         "the fix and a test that fails without it, or close the item with the "
-                         "owner's ruling (done --ruling). On a timeout, run this again later")
+                         "the fix and a test that fails without it. Only if the owner dropped this "
+                         "fix, close the item with that ruling (done --ruling): a later lesson no "
+                         "longer reopens it. On a timeout, run this again later")
 
 
 def done(path: Path, item: str, *, commit: str | None = None, ruling: str | None = None) -> dict:

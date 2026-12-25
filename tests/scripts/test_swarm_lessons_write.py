@@ -753,3 +753,11 @@ def test_a_surface_is_an_existing_repo_file_or_a_reason(tmp_path, monkeypatch, c
         assert rows(tmp_path, "1226")[0]["surface"] == surface
     else:
         assert "surface" in out["reasons"][0]
+
+
+def test_the_surface_is_checked_only_on_a_row_that_is_otherwise_valid(tmp_path, monkeypatch, capsys):
+    code, out = _add_at(monkeypatch, capsys, tmp_path, "2026-12-26T12:00:00+00:00", "1226",
+                        "--lesson", "short")
+    assert (code, out["action"]) == (1, "refused")
+    (reason,) = out["reasons"]
+    assert reason.startswith("lesson")
