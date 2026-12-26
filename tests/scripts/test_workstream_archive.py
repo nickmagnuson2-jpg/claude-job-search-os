@@ -1,6 +1,7 @@
 """tools/workstream_archive.py: the old entries of a live workstream file move to the archive
 folder unchanged, and the entries a tool still looks up stay (2026-12-26)."""
 import json
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -60,6 +61,8 @@ def _archived(reg, before):
 def test_archive_before_moves_old_entries_unchanged_and_keeps_rulings(wa, reg, log, capsys):
     code, out = _call(wa, capsys, str(log), "--before", "2026-11-15")
     assert code == 0 and (out["moved"], out["stayed"]) == (3, 4), out
+    assert out.get("archive", "").endswith("/archive/log-before-2026-11-15.md"), out
+    assert "message" not in out, out
     assert _archived(reg, "2026-11-15") == OLD1 + UNDATED + OLD2
     live = log.read_text(encoding="utf-8")
     assert live.startswith(HEAD + "> 3 entries dated before 2026-11-15 moved unchanged")
@@ -121,6 +124,16 @@ def test_archive_before_keeps_the_entry_that_holds_the_state_block(wa, reg, log,
     code, out = _call(wa, capsys, str(log), "--before", "2026-11-15")
     assert code == 0 and _archived(reg, "2026-11-15") == OLD1
     assert log.read_text(encoding="utf-8").endswith("\n\n" + held + NEW1)
+
+
+def test_archive_before_refuses_a_split_that_changes_the_state_block_read(wa, reg, log, capsys):
+    quoting = OLD1.rstrip("\n") + f" quotes {wa._ws.BEGIN} in a line\n\n"
+    held = NEW1 + f"{wa._ws.BEGIN}\nstate\n{wa._ws.END}\n"
+    log.write_text(HEAD + quoting + held, encoding="utf-8")
+    before = log.read_bytes()
+    code, out = _call(wa, capsys, str(log), "--before", "2026-11-15")
+    assert code == 1 and out["code"] == "archive_unverified", out
+    assert log.read_bytes() == before and not (reg / "archive").exists()
 
 
 def test_archive_before_refuses_a_split_that_changes_what_the_registry_reads(wa, reg, log, capsys):
@@ -220,3 +233,10 @@ def test_archive_before_needs_a_date_and_takes_nothing_else(wa, log, extra):
     with pytest.raises(SystemExit) as e:
         wa.main([str(log), *extra])
     assert e.value.code == 2 and log.read_bytes() == before
+
+
+def test_the_file_run_as_a_script_reports_and_exits_1(tmp_path):
+    r = subprocess.run([sys.executable, workstream_archive.__file__, str(tmp_path / "x.md"),
+                        "--before", "2026-11-15"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1, r.stderr
+    assert json.loads(r.stdout)["code"] == "not_a_workstream"
