@@ -47,3 +47,12 @@ def test_each_test_starts_with_an_empty_store_second():
     """Runs after the one above in file order: its leftover folder is gone."""
     store = dc.store_dir()
     assert not (store / "left-behind").exists()
+
+
+def test_the_store_adds_no_entry_to_pytests_base_folder(tmp_path_factory):
+    """One numbered folder per test made pytest list every earlier one, so each test cost
+    more than the one before (measured 2026-12-24). The stores share one parent folder."""
+    store = Path(os.environ["DRAFT_CAPTURE_DIR"])
+    assert store.is_dir()
+    assert store.parent != tmp_path_factory.getbasetemp()
+    assert store.parent.parent == tmp_path_factory.getbasetemp()

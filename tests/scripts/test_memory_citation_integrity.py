@@ -5,9 +5,10 @@ been archived and deleted, creating recall dead-ends (and ghost-fact risk). Ever
 memory citation on the public surface must resolve as a live memory file OR appear
 in an archive rollup.
 
-Skips where the per-user memory sidecar isn't present (e.g. public CI), since the
-memory dir is gitignored and personal.
+Skips where the per-user memory sidecar holds no .md file (e.g. public CI, or the empty
+folder a model review leaves for a worktree), since the memory dir is personal.
 """
+import importlib.util
 import re
 from pathlib import Path
 
@@ -31,7 +32,8 @@ def _iter_citations(text):
         yield m.group(1) or m.group(2)
 
 
-@pytest.mark.skipif(not MEM.is_dir(), reason="memory sidecar not present (public CI env)")
+@pytest.mark.skipif(not any(MEM.glob("*.md")),
+                    reason="memory sidecar not present or empty (public CI env)")
 def test_no_dead_memory_citations_on_public_surface():
     archives = [p.read_text(encoding="utf-8", errors="ignore") for p in MEM.glob("archive-*.md")]
 
@@ -49,3 +51,23 @@ def test_no_dead_memory_citations_on_public_surface():
                 dead.append(f"{f.relative_to(REPO)} -> {slug}")
 
     assert not dead, "Memory citations resolving nowhere (file or archive):\n" + "\n".join(dead)
+
+
+@pytest.mark.parametrize("files, skipped", [
+    (None, True),                       # no folder
+    ([], True),                         # an empty folder, as a Fable review leaves behind
+    (["notes.txt"], True),              # a folder with no memory file
+    (["feedback_x.md"], False),         # a real memory folder
+])
+def test_the_citation_check_is_skipped_without_memory_files(tmp_path, monkeypatch, files, skipped):
+    if files is not None:
+        mem = tmp_path / MEM.relative_to(Path.home())
+        mem.mkdir(parents=True)
+        for name in files:
+            (mem / name).write_text("x", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    spec = importlib.util.spec_from_file_location("citation_module_under_test", __file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    mark, = module.test_no_dead_memory_citations_on_public_surface.pytestmark
+    assert bool(mark.args[0]) is skipped

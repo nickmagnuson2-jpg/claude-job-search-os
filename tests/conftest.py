@@ -3,6 +3,7 @@
 Currently one: refuse to run while a mutation run owns a source file.
 """
 import errno
+import itertools
 import os
 import sys
 from pathlib import Path
@@ -130,8 +131,14 @@ def _draft_captures_go_to_a_throwaway_store(tmp_path_factory):
             os.environ[name] = value
 
 
+@pytest.fixture(scope="session")
+def _capture_stores(tmp_path_factory):
+    """The one folder that holds every test's capture store, and the number of the next one."""
+    return tmp_path_factory.mktemp("capture-stores"), itertools.count()
+
+
 @pytest.fixture(autouse=True)
-def _each_test_gets_its_own_capture_store(tmp_path_factory, monkeypatch):
+def _each_test_gets_its_own_capture_store(_capture_stores, monkeypatch):
     """A fresh, empty draft-capture store for every test (page DP-121326-S7-1 v582, G77 d).
 
     draft_capture.store_dir() now returns the MAIN checkout's output/draft-captures unless
@@ -139,8 +146,14 @@ def _each_test_gets_its_own_capture_store(tmp_path_factory, monkeypatch):
     session-wide folder above keeps a test off the live store but is shared, so one test's
     unconfirmed draft for a contact blocked the next test's log for the same name. A folder
     per test removes both. A test that sets its own DRAFT_CAPTURE_DIR still wins.
+
+    Not tmp_path_factory.mktemp per test: it lists every folder already in pytest's base
+    folder to number the next one, so each test cost more than the one before.
     """
-    monkeypatch.setenv("DRAFT_CAPTURE_DIR", str(tmp_path_factory.mktemp("capture-store")))
+    parent, numbers = _capture_stores
+    store = parent / str(next(numbers))
+    store.mkdir(mode=0o700)
+    monkeypatch.setenv("DRAFT_CAPTURE_DIR", str(store))
 
 
 STUB_RC = 97
