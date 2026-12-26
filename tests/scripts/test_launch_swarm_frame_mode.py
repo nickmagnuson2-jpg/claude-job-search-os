@@ -570,3 +570,16 @@ def test_a_launch_prints_each_opened_section_and_waits_between_windows(repo, ope
     out = capsys.readouterr().out
     assert [ln for ln in out.splitlines() if ln.startswith("opened ")] == ["opened S1", "opened S2", "opened S3"]
     assert sleeps == [2, 2, 2]
+
+
+@pytest.mark.parametrize("dry", [True, False])
+def test_only_a_real_frame_launch_archives_the_log(repo, opened, monkeypatch, dry):
+    reviewed(repo)
+    ruling = repo / "data" / "workstreams" / "rulings.md"
+    ruling.parent.mkdir(parents=True, exist_ok=True)
+    ruling.write_text("RULING Q901 | option yes\n")
+    calls = []
+    monkeypatch.setattr(ls, "archive_log", calls.append)
+    monkeypatch.setattr(ls, "pause", lambda s: None)
+    assert run(repo, dry=dry, owner_yes="Q901") == 0
+    assert calls == ([] if dry else [repo.resolve()])
