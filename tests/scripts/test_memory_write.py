@@ -836,3 +836,28 @@ def test_bump_from_lessons_lists_a_closed_rules_fire_as_not_said(mem, swarm):
     assert [b["occurrences"] for b in out["bumped"]] == [3]
     assert [x["rule"] for x in out["gate_not_said"]] == ["feedback_example_rule.md"]
     assert text(mem).rstrip().endswith("[gate: unknown]")   # as the printed command writes it
+
+
+def test_bump_from_lessons_does_not_list_an_open_rules_fire_as_not_said(mem, swarm):
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["occurrences"] for b in out["bumped"]] == [3] and out["gate_not_said"] == []
+
+
+def test_a_counted_fire_whose_date_was_not_saved_exits_1(mem, monkeypatch, capsys):
+    # Harm: exit 0 would read as saved, and the rule would not come back.
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import memory_write as mw
+
+    def refuse(*_a, **_k):
+        raise mw.mf.WriteRefused(["refused here"])
+
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(mw.mf, "write", refuse)
+    f = mem / "feedback_example_rule.md"
+    f.write_text(CLOSED, encoding="utf-8")
+    code = mw.main(["--memory-dir", str(mem), "bump", str(f), "--fire", "2026-12-18: again",
+                    "--gate", "past"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 1 and out["action"] == "bumped_but_past_gate_not_saved"
+    assert out["occurrences"] == 3 and "do not bump again" in out["reasons"][-1]
