@@ -133,17 +133,23 @@ def test_archive_before_refuses_a_split_that_changes_what_the_registry_reads(wa,
 
 
 @pytest.mark.parametrize("quoted", [OLD1, NEW1])
-@pytest.mark.parametrize("close", ["```\n", ""])
-def test_a_dated_heading_inside_a_fence_never_cuts_an_entry(wa, reg, log, capsys, quoted, close):
-    recent = NEW1 + "```\n" + quoted + close + "- tail\n"
+@pytest.mark.parametrize("fence, close", [
+    ("```\n", "```\n"), ("```\n", ""), ("~~~markdown\n", "~~~\n"),
+    ("````\n```\n", "````\n"),    # a longer fence that quotes a shorter one
+    ("~~~\n```\n", "~~~\n"),      # one kind that quotes the other
+])
+def test_a_dated_heading_inside_a_fence_never_cuts_an_entry(
+        wa, reg, log, capsys, quoted, fence, close):
+    recent = NEW1 + fence + quoted + close + "- tail\n"
     log.write_text(HEAD + OLD1 + recent, encoding="utf-8")
     code, out = _call(wa, capsys, str(log), "--before", "2026-11-15")
     assert code == 0 and out["moved"] == 1 and _archived(reg, "2026-11-15") == OLD1
     assert log.read_text(encoding="utf-8").endswith("\n\n" + recent)
 
 
-def test_an_old_entry_that_quotes_a_recent_heading_stays(wa, reg, log, capsys):
-    held = OLD2 + "```\n" + NEW1 + "```\n"
+@pytest.mark.parametrize("fence", ["```\n", "~~~\n"])
+def test_an_old_entry_that_quotes_a_recent_heading_stays(wa, reg, log, capsys, fence):
+    held = OLD2 + fence + NEW1 + fence
     log.write_text(HEAD + OLD1 + held + NEW1, encoding="utf-8")
     assert _call(wa, capsys, str(log), "--before", "2026-11-15")[1]["moved"] == 1
     assert log.read_text(encoding="utf-8").endswith("\n\n" + held + NEW1)

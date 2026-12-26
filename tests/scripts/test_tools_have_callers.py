@@ -75,7 +75,8 @@ def without_caller(tools: list[str], texts: dict[str, str]) -> list[str]:
         if stem not in words[p]:
             return False
         return "_" in stem or bool(re.search(
-            rf"(?<![\w-]){re.escape(tool)}\b|^\s*(?:from|import)\s+{stem}\b", texts[p], re.M))
+            rf"(?<![\w-]){re.escape(tool)}\b|^\s*(?:(?:from|import)\s+(?:tools\.)?"
+            rf"|from\s+tools\s+import\s.*\b){stem}\b", texts[p], re.M))
 
     return [t for t in tools if not any(named(t, p) for p in texts if p != f"tools/{t}")]
 
@@ -101,6 +102,9 @@ def caller_errors(tools: list[str], texts: dict[str, str], allow: dict) -> list[
     ("CLAUDE.md", "foo.py", True),
     ("tools/b.py", "import foo_bar, my_foo", False),   # another name that holds this one
     ("tools/b.py", "ap.add_argument('--foo')  # a foo build", False),   # an ordinary word
+    ("tools/b.py", "from tools.foo import x", True),
+    ("tools/b.py", "    import tools.foo", True),
+    ("tools/b.py", "from tools import bar, foo", True),
     ("tools/foo.py", "foo.py: usage", False),          # itself
     ("tools/x-allow.json", '{"foo.py": "why"}', False),
     ("tests/scripts/test_foo.py", "import foo", False),

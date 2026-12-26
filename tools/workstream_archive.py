@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ruling_action_probe as rap  # noqa: E402
 import workstream_state as _ws  # noqa: E402
 import workstream_write as ww  # noqa: E402
+from context_file_audit import _fence_mask  # noqa: E402
 from inbox_lock import ConcurrentModification, LockTimeout, atomic_update  # noqa: E402
 
 DATED_ENTRY = re.compile(r"^## (\d{4}-\d{2}-\d{2})")
@@ -42,11 +43,10 @@ def _split_entries(text: str, cut: str, ruling_lines: set) -> list[tuple[bool, s
     before it. A heading inside a code fence starts no entry; its date counts for the entry
     around it, and the newest date decides, so a fence left open holds entries back."""
     lines = text.splitlines(keepends=True)
-    entries, date, start, fenced = [], None, 0, False
+    fenced = _fence_mask([line.rstrip("\n") for line in lines])[0]
+    entries, date, start = [], None, 0
     for i, line in enumerate(lines):
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-        elif fenced:
+        if fenced[i]:
             m = DATED_ENTRY.match(line)
             if m and date:
                 date = max(date, m.group(1))
