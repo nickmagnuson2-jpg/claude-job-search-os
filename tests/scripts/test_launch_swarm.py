@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2960,3 +2961,51 @@ def test_a_target_disposed_as_any_kind_but_fixed_is_not_counted_as_fixed(tmp_pat
     monkeypatch.setattr(sw, "dispositions", lambda rows: {n: {"kind": k} for n, k in kinds.items()})
     refs = {n: f"lessons-1202/lessons.jsonl:{n}" for n in kinds}
     assert ls.fixed_lessons(tmp_path, refs.values()) == {refs[n] for n, k in kinds.items() if k == "fixed"}
+
+
+# ---------------------------------------------------------------- the log archive (2026-12-26)
+
+@pytest.fixture
+def old_log(run_dir, monkeypatch):
+    """An orchestration log with one entry 8 days old and one 7 days old."""
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(run_dir.parents[1] / "locks"))
+    monkeypatch.setattr(ls, "pause", lambda s: None)
+    log = run_dir.parents[1] / "data" / "workstreams" / "orchestration.md"
+    log.write_text("# Log\n\n" + "".join(
+        f"## {datetime.now() - timedelta(days=n):%Y-%m-%d} 10:00 by `date` | S1: {what}\n- x\n\n"
+        for n, what in ((8, "old"), (7, "kept"))))
+    return log
+
+
+def _launch(run_dir, *extra):
+    p = write_brief(run_dir, filled_template())
+    return ls.main([str(p), "--org", "proj-org", "--repo", str(run_dir.parents[1]), *extra])
+
+
+def test_a_real_launch_archives_the_log_before_the_first_window(run_dir, old_log, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(ls, "open_window", lambda cmd: seen.append("S1: old" in old_log.read_text()))
+    assert _launch(run_dir) == 0
+    assert seen and not any(seen)
+    assert "S1: kept" in old_log.read_text()
+    [arc] = (old_log.parent / "archive").iterdir()
+    assert "S1: old" in arc.read_text() and "S1: kept" not in arc.read_text()
+    assert "archived 1 log entries" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra, rc", [(["--dry-run"], 0), (["S9"], 2)])
+def test_a_dry_run_or_a_refused_launch_leaves_the_log_alone(run_dir, old_log, monkeypatch, extra, rc):
+    monkeypatch.setattr(ls, "open_window", lambda cmd: None)
+    before = old_log.read_bytes()
+    assert _launch(run_dir, *extra) == rc
+    assert old_log.read_bytes() == before and not (old_log.parent / "archive").exists()
+
+
+def test_a_failed_archive_is_printed_and_every_window_still_opens(run_dir, old_log, monkeypatch, capsys):
+    opened = []
+    monkeypatch.setattr(ls, "open_window", lambda cmd: opened.append(cmd))
+    before = old_log.read_bytes()
+    (old_log.parent / "archive").write_text("a file where the folder belongs\n")
+    assert _launch(run_dir) == 0
+    assert len(opened) == 1 and old_log.read_bytes() == before
+    assert "were not archived" in capsys.readouterr().err

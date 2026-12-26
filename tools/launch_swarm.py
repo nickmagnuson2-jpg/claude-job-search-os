@@ -103,7 +103,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1412,6 +1412,25 @@ def write_org_cron(prompts: Path, org: str, repo: Path, brief_abs: Path, brief_r
     return f"wrote {path}"
 
 
+LOG_KEEP_DAYS = 7
+
+
+def archive_log(main_root: Path) -> None:
+    """Move the orchestration log's entries older than LOG_KEEP_DAYS to the archive folder. Called
+    once per real launch, before any window opens. A failure is printed and the launch goes on."""
+    log = main_root / "data" / "workstreams" / "orchestration.md"
+    try:
+        import workstream_write as ww
+        before = (ww._now().date() - timedelta(days=LOG_KEEP_DAYS)).isoformat()
+        out = ww.archive_before(log, before)
+    except Exception as exc:   # housekeeping: whatever fails here, the launch goes on
+        print(f"launch_swarm: old entries of {log} were not archived: {exc}. The launch goes on.",
+              file=sys.stderr)
+        return
+    print(out.get("message") or f"archived {out['moved']} log entries dated before {before} to "
+                                f"{out['archive']}")
+
+
 # A Terminal window opened from inside a Claude session inherits that session's env
 # (CLAUDECODE, CLAUDE_CODE_CHILD_SESSION, CLAUDE_CODE_SESSION_ID, CLAUDE_PID, AI_AGENT).
 # A claude started with them runs as a child session and writes no transcript, so
@@ -1628,6 +1647,8 @@ def frame_main(a) -> int:
     print(write_org_cron(prompts, a.org, repo, plan, plan_rel))
     stem = swarm_events.stem_of_brief(plan) or run.name
     parsed = {s.id: s for s in parse_brief(plan_text).sections}
+    if not a.dry_run:
+        archive_log(main_root)
     for s in d.sections:
         session = sessions[s.id]
         text_p = section_prompt(parsed[s.id], a.org, plan_rel)
@@ -1729,6 +1750,8 @@ def main(argv=None) -> int:
     brief_copy = prompts / f"brief-{stamp}-{sessions[wanted[0]][:8]}.md"
     with open(brief_copy, "x", encoding="utf-8") as fh:
         fh.write(a.brief.read_text())
+    if not a.dry_run:
+        archive_log(main_root)
     for x in wanted:
         session = sessions[x]
         p = prompts / f"{x}-{stamp}-{session[:8]}.txt"
