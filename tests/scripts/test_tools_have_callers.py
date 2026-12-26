@@ -1,10 +1,13 @@
 """Every tracked tools/*.py and tools/*.sh has a caller, or a written reason in NO_CALLER.
 
 Why: two tools landed on 2026-12-23 that nothing told anyone to run. A caller is a mention of the
-name as a whole word in another tracked file under CALLER_PATHS. This reads mentions, not runs: a
-comment that names a tool counts. Hooks are left out: the live test in
+name as a whole word in another tracked file under CALLER_PATHS. A one-word name (`closeout`) is
+also an ordinary word, so there only the file name or an import counts. This reads mentions, not
+runs: a comment that names a tool counts. Hooks are left out: the live test in
 test_check_hook_warn_tier.py already fails on a hook that is not wired and has no reason. The
-list can only shrink (an entry for a tool that is gone or now has a caller fails).
+list keeps no stale entry (one for a tool that is gone or now has a caller fails); a new tool
+nothing calls needs a new entry with a reason. docs/ is not a caller path: every tool has a row
+there.
 
 Its own file, not part of test_tools_documented.py: land_branch.py runs main's copy of that file
 on a branch's merged tree. There, main's NO_CALLER would refuse a branch that corrects the list.
@@ -20,8 +23,9 @@ CALLER_PATHS = ("tools", ".claude", "framework", "CLAUDE.md")
 OPEN = "no caller found, open: "
 NO_CALLER = {
     "calibration_review.py": "run by hand: the user fills its worksheet with outcome labels, then applies it",
+    "closeout.py": OPEN + "removes a finished worktree (owner ruling, 2026-12-20); only docs/ names it",
     "coaching_metrics.py": "the probe command of a workstream file, which git ignores",
-    "convert_pdfs.py": OPEN + "turns the PDF files in files/ into text; only requirements.txt names it",
+    "convert_pdfs.py": OPEN + "docs/usage.md gives the command; no skill or job runs it",
     "coverage_invariant.py": OPEN + "reports files neither git nor the backup holds; no job runs it",
     "deck_build.py": OPEN + "the one command that builds a deck PDF; no skill or framework file names it",
     "dossier_freshness.py": OPEN + "its docstring says it serves /act, and /act does not run it",
@@ -63,10 +67,17 @@ def caller_texts(root: Path) -> dict[str, str]:
 
 def without_caller(tools: list[str], texts: dict[str, str]) -> list[str]:
     words = {p: set(re.findall(r"\w+", t)) for p, t in texts.items()}
-    return [t for t in tools
-            if not any(Path(t).stem in w if re.fullmatch(r"\w+", Path(t).stem)
-                       else re.search(rf"(?<![\w-]){re.escape(Path(t).stem)}(?![\w-])", texts[p])
-                       for p, w in words.items() if p != f"tools/{t}")]
+
+    def named(tool: str, p: str) -> bool:
+        stem = Path(tool).stem
+        if "-" in stem:
+            return bool(re.search(rf"(?<![\w-]){re.escape(stem)}(?![\w-])", texts[p]))
+        if stem not in words[p]:
+            return False
+        return "_" in stem or bool(re.search(
+            rf"(?<![\w-]){re.escape(tool)}\b|^\s*(?:from|import)\s+{stem}\b", texts[p], re.M))
+
+    return [t for t in tools if not any(named(t, p) for p in texts if p != f"tools/{t}")]
 
 
 def caller_errors(tools: list[str], texts: dict[str, str], allow: dict) -> list[str]:
@@ -89,6 +100,7 @@ def caller_errors(tools: list[str], texts: dict[str, str], allow: dict) -> list[
     (".claude/skills/x/SKILL.md", "`tools/foo.py`", True),
     ("CLAUDE.md", "foo.py", True),
     ("tools/b.py", "import foo_bar, my_foo", False),   # another name that holds this one
+    ("tools/b.py", "ap.add_argument('--foo')  # a foo build", False),   # an ordinary word
     ("tools/foo.py", "foo.py: usage", False),          # itself
     ("tools/x-allow.json", '{"foo.py": "why"}', False),
     ("tests/scripts/test_foo.py", "import foo", False),

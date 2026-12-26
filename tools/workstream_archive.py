@@ -39,11 +39,18 @@ RULING_LINE = re.compile(r"^RULING Q\d+ \|")
 def _split_entries(text: str, cut: str, ruling_lines: set) -> list[tuple[bool, str]]:
     """[(stays, text)] in file order; the texts joined are `text`. The first one is everything
     before the first dated heading. An undated heading after it takes the date of the entry
-    before it."""
+    before it. A heading inside a code fence starts no entry; its date counts for the entry
+    around it, and the newest date decides, so a fence left open holds entries back."""
     lines = text.splitlines(keepends=True)
-    entries, date, start = [], None, 0
+    entries, date, start, fenced = [], None, 0, False
     for i, line in enumerate(lines):
-        if line.startswith("## "):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif fenced:
+            m = DATED_ENTRY.match(line)
+            if m and date:
+                date = max(date, m.group(1))
+        elif line.startswith("## "):
             m = DATED_ENTRY.match(line)
             if m or date:
                 entries.append((start, i, date))
@@ -64,6 +71,23 @@ def _registry_parts(text: str, today) -> tuple:
              if header["table"] else [])
     state = text[text.find(_ws.BEGIN):text.rfind(_ws.END)] if _ws.BEGIN in text else ""
     return header["rows"], items, state
+
+
+def _rulings(text: str, name: str) -> list[tuple]:
+    """The owner rulings ruling_action_probe reads from `text` as the live file `name`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / rap.WORKSTREAMS_REL
+        folder.mkdir(parents=True)
+        (folder / name).write_text(text, encoding="utf-8")
+        return [(r["key"], r["at"], r["line"], r["text"]) for r in rap.workstream_rulings(Path(tmp))]
+
+
+def live_and_archived(path: Path) -> list[Path]:
+    """The files that can hold an entry of the live workstream file `path`: itself, then the
+    archive files archive_before wrote for it."""
+    found = [path, *sorted((path.parent / ww.ARCHIVE_DIR).glob(
+        f"{path.stem}-before-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]{path.suffix}"))]
+    return [p for p in found if p.is_file()]
 
 
 def _write_once(path: Path, data: bytes) -> None:
@@ -105,16 +129,14 @@ def archive_before(path: Path, before: str) -> dict:
     if not valid or before > today.isoformat():
         raise ww.WriteError("bad_date", f"--before {before!r} is not a YYYY-MM-DD date up to today")
     dest = target.parent / ww.ARCHIVE_DIR / f"{target.stem}-before-{before}.md"
-    rel = (rap.WORKSTREAMS_REL / target.name).as_posix()
     seen = {}
 
     def transform(text: str) -> str:
         if b"\r" in target.read_bytes():
             raise ww.WriteError("carriage_return", f"{target} holds carriage returns, which a "
                              "rewrite would change; nothing was moved")
-        ruling_lines = {r["line"] for r in rap.workstream_rulings(target.parents[2])
-                        if r["file"] == rel}
-        parts = _split_entries(text, before, ruling_lines)
+        rulings = _rulings(text, target.name)
+        parts = _split_entries(text, before, {line for _, _, line, _ in rulings})
         moved = "".join(t for stays, t in parts if not stays)
         count = sum(not stays for stays, _ in parts)
         seen.update(moved=count, stayed=len(parts) - count)
@@ -135,10 +157,12 @@ def archive_before(path: Path, before: str) -> dict:
             back.append(left[stays][at[stays]:at[stays] + len(t)])
             at[stays] += len(t)
         if ("".join(back) != text or any(at[k] != len(left[k]) for k in left)
-                or _registry_parts(new, today) != _registry_parts(text, today)):
+                or _registry_parts(new, today) != _registry_parts(text, today)
+                or [(k, when, t) for k, when, _, t in _rulings(new, target.name)]
+                != [(k, when, t) for k, when, _, t in rulings]):
             raise ww.WriteError("archive_unverified", "the split does not give the old file back, "
-                             "or would change its header, next list or STATE-BLOCK; nothing "
-                             "was moved")
+                             "or would change its header, next list, STATE-BLOCK or a "
+                             "ruling's date; nothing was moved")
         _write_once(dest, f"# Archive of {target.name}: entries dated before {before}\n\n"
                           f"{moved}".encode("utf-8"))
         return new
@@ -163,8 +187,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         result = archive_before(Path(args.file), args.before)
-    except ww.WriteError as e:
-        print(json.dumps({"status": "error", "code": e.code, "message": str(e)},
+    except (ww.WriteError, OSError, UnicodeDecodeError) as e:
+        print(json.dumps({"status": "error", "code": getattr(e, "code", "io"), "message": str(e)},
                          ensure_ascii=False))
         return 1
     print(json.dumps(result, ensure_ascii=False))

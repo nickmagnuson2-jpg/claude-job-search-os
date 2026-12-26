@@ -132,6 +132,54 @@ def test_archive_before_refuses_a_split_that_changes_what_the_registry_reads(wa,
     assert log.read_bytes() == before and not (reg / "archive").exists()
 
 
+@pytest.mark.parametrize("quoted", [OLD1, NEW1])
+@pytest.mark.parametrize("close", ["```\n", ""])
+def test_a_dated_heading_inside_a_fence_never_cuts_an_entry(wa, reg, log, capsys, quoted, close):
+    recent = NEW1 + "```\n" + quoted + close + "- tail\n"
+    log.write_text(HEAD + OLD1 + recent, encoding="utf-8")
+    code, out = _call(wa, capsys, str(log), "--before", "2026-11-15")
+    assert code == 0 and out["moved"] == 1 and _archived(reg, "2026-11-15") == OLD1
+    assert log.read_text(encoding="utf-8").endswith("\n\n" + recent)
+
+
+def test_an_old_entry_that_quotes_a_recent_heading_stays(wa, reg, log, capsys):
+    held = OLD2 + "```\n" + NEW1 + "```\n"
+    log.write_text(HEAD + OLD1 + held + NEW1, encoding="utf-8")
+    assert _call(wa, capsys, str(log), "--before", "2026-11-15")[1]["moved"] == 1
+    assert log.read_text(encoding="utf-8").endswith("\n\n" + held + NEW1)
+
+
+def test_archive_before_refuses_a_split_that_changes_the_date_of_a_ruling(wa, reg, log, capsys):
+    # The ruling's own heading has no clock time, so its stamp is that of the entry above it.
+    ruled = NEW1[:13] + " no clock time\n- RULING (Nick): yes\n\n"
+    log.write_text(HEAD + OLD1 + ruled + NEW1, encoding="utf-8")
+    before = log.read_bytes()
+    code, out = _call(wa, capsys, str(log), "--before", "2026-11-15")
+    assert code == 1 and out["code"] == "archive_unverified"
+    assert log.read_bytes() == before and not (reg / "archive").exists()
+
+
+def test_a_blocked_archive_folder_is_reported_as_json(wa, reg, log, capsys):
+    (reg / "archive").write_text("a file, not a folder\n")
+    before = log.read_bytes()
+    code, out = _call(wa, capsys, str(log), "--before", "2026-11-15")
+    assert code == 1 and out["code"] == "io" and log.read_bytes() == before
+
+
+def test_a_moved_entry_can_still_be_cited(wa, reg, log, capsys):
+    import brief_write
+    import design_write
+    _call(wa, capsys, str(log), "--before", "2026-11-15")
+    (reg / "archive" / "log-other.md").write_text(OLD1.replace("2026-11-01", "2026-10-01"))
+    assert wa.live_and_archived(log) == [log, reg / "archive" / "log-before-2026-11-15.md"]
+    assert wa.live_and_archived(reg / "gone.md") == []
+    for entry, there in ((OLD1, True), (NEW1, True),
+                         (OLD1.replace("2026-11-01", "2026-10-01"), False)):
+        stamp = entry[3:19]
+        assert brief_write._ref_exists(f"data/workstreams/log.md {stamp}", reg.parents[1]) is there
+        assert design_write.heading_resolves(reg.parents[1], f"log.md ## {stamp}") is there
+
+
 def test_archive_before_replays_the_split_before_writing(wa, reg, log, capsys, monkeypatch):
     real = wa._split_entries
 

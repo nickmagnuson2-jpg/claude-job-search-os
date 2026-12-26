@@ -73,6 +73,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from inbox_lock import ConcurrentModification, LockTimeout, atomic_update, file_lock  # noqa: E402
 import launch_swarm as _ls  # noqa: E402
+from workstream_archive import live_and_archived  # noqa: E402
 import open_successor  # noqa: E402  (handover_problems: the one handover check, swarm 122026 S4)
 import swarm_events  # noqa: E402
 import swarm_retro  # noqa: E402  (amendments: the one reader of the rows amend writes)
@@ -359,8 +360,8 @@ def _ref_exists(ref: str, root: Path) -> bool:
     if ref.startswith("RULING "):
         return swarm_retro._cited(ref, root) is not None
     name, stamp = ref.split(" ", 1)
-    p = root / name
-    return p.is_file() and any(ln.startswith(f"## {stamp} ") for ln in p.read_text().splitlines())
+    return any(ln.startswith(f"## {stamp} ") for p in live_and_archived(root / name)
+               for ln in p.read_text().splitlines())
 
 
 def amend(path: Path, section: str, field: str, new: str, ref: str) -> dict:

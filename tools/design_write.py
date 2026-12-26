@@ -79,6 +79,7 @@ from vault_paths import main_checkout  # noqa: E402
 import finding_write as fw  # noqa: E402  (the review-ledger reader and address parser)
 import cross_model_gate as cmg  # noqa: E402
 import launch_swarm as ls  # noqa: E402  (review families, the premise-check sandbox)
+from workstream_archive import live_and_archived  # noqa: E402
 import decision_write as dq  # noqa: E402  (question queue readers for the waiver)
 import check_guard_edit_approval as guards  # noqa: E402  (the repo's one guard-file test)
 
@@ -712,11 +713,12 @@ def migrate(d: dict) -> dict:
 # ---------------------------------------------------------------- finalize
 
 def heading_resolves(root: Path, ev: str) -> bool:
-    """`<file>.md ## <heading start>` names a heading in that data/workstreams/ file."""
+    """`<file>.md ## <heading start>` names a heading in that data/workstreams/ file or in
+    the archive files of its old entries."""
     m = HEADING_EVIDENCE_RE.match(ev)
     f = dq.paths(root)["workstreams"] / m.group(1)
-    return f.is_file() and any(line.startswith(m.group(2))
-                               for line in f.read_text(encoding="utf-8").splitlines())
+    return any(line.startswith(m.group(2)) for p in live_and_archived(f)
+               for line in p.read_text(encoding="utf-8").splitlines())
 
 
 def waiver_problem(d: dict, root: Path, qid: str):
