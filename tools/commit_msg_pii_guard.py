@@ -35,7 +35,6 @@ import check_public_pii as pii  # noqa: E402
 import precommit_pii_guard as pre  # noqa: E402
 
 SCISSORS = "------------------------ >8 ------------------------"
-AUTO_CHARS = tuple("#;@!$%^&|:")   # what core.commentChar=auto picks from (git builtin/commit.c)
 
 
 def _config(root: Path, key_regex: str) -> str | None:
@@ -66,13 +65,12 @@ def _comment_setting(root: Path) -> str:
 
 
 def scissors_lines(root: Path, env=os.environ) -> tuple[str, ...]:
-    """The exact lines git can write as the scissors line of this message: none without an
-    editor, and one per character that 'auto' can pick."""
+    """The exact line git writes as the scissors line of this message: none without an editor.
+    With 'auto' the hook is not told git's character, so no line hides what is below it."""
     if env.get("GIT_EDITOR") == ":":
         return ()
     value = _comment_setting(root)
-    prefixes = AUTO_CHARS if value == "auto" else (value,)
-    return tuple(f"{p} {SCISSORS}" for p in prefixes if p)
+    return () if value in ("", "auto") else (f"{value} {SCISSORS}",)
 
 
 def message_text(raw: str, comment: str | None, scissors: tuple[str, ...] = ()) -> str:

@@ -154,7 +154,7 @@ def test_everything_below_the_scissors_line_is_dropped():
 @pytest.mark.parametrize("config,editor,expected", [
     ({}, "vi", ["#"]), ({}, ":", []), ({"core.commentChar": ";"}, "vi", [";"]),
     ({"core.commentString": "//"}, "vi", ["//"]),
-    ({"core.commentChar": "auto"}, "vi", list("#;@!$%^&|:")),
+    ({"core.commentChar": "auto"}, "vi", []),
     ({"commit.cleanup": "scissors"}, "vi", ["#"]),
 ])
 def test_scissors_lines(repo, config, editor, expected):
