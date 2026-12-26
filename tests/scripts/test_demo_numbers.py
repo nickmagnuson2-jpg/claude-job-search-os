@@ -16,7 +16,8 @@ def _repo(tmp_path: Path, claims: list[dict] | None = None, targets: list[str] |
     settings = {"hooks": {"PreToolUse": [
         {"matcher": "Write", "hooks": [{"command": "python3 tools/check_alpha.py"},
                                         {"command": "python3 tools/check_beta.py"}]},
-        {"matcher": "Bash", "hooks": [{"command": "python3 tools/check_alpha.py"}]},
+        {"matcher": "Bash", "hooks": [
+            {"command": "python3 tools/check_hook_multi.py tools/check_alpha.py"}]},
     ]}}
     (tmp_path / ".claude" / "settings.json").write_text(json.dumps(settings))
     ld = tmp_path / "tools" / "launchd"

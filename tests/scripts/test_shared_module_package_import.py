@@ -51,6 +51,7 @@ TOOLS = (
     "check_handoff_producer",
     "check_heavy_grant",
     "check_heredoc_quoting",
+    "check_hook_multi",
     "check_lessons_write",
     "check_living_log_purity",
     "check_memory_frontmatter_write",

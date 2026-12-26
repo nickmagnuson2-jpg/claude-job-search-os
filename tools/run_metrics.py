@@ -88,6 +88,7 @@ from pathlib import Path
 # tools/ is sys.path[0] only for a script run; this line keeps `import tools.run_metrics` working
 # (tests/scripts/test_shared_module_package_import.py).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from friction_surface import drop_runner  # noqa: E402
 from hook_runtime import claude_project_dir  # noqa: E402
 # The sealed markers come from the guard by import, never typed or re-parsed here: a rename
 # there breaks tests/scripts/test_run_metrics_sealed.py, not this filter silently (KB-S2).
@@ -654,6 +655,7 @@ def failures(s: Session, names: dict, org_names: set) -> list:
     for t, text in s.hook_errors:
         if text is None:
             continue
+        text = drop_runner(text)
         m = HOOK_RE.search(text)
         out.append(_event(t, me, f"hook:{m.group(1)}", "hook", "hook_block", text))
     for t, text in s.human:

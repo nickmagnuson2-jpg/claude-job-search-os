@@ -50,7 +50,7 @@ def count_checks(repo: Path) -> int:
     for entry in settings.get("hooks", {}).get("PreToolUse", []):
         for hook in entry.get("hooks", []):
             names.update(re.findall(r"(check_\w+\.py)", hook.get("command", "")))
-    return len(names)
+    return len(names - {"check_hook_multi.py"})  # it runs the others and judges nothing
 
 
 def launchd_jobs(repo: Path) -> tuple[int, str | None]:

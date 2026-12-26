@@ -48,19 +48,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_draft_voice.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_draft_pleasantry.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_draft_weekday.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_draft_artifact.py"
+            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_hook_multi.py $CLAUDE_PROJECT_DIR/tools/check_draft_voice.py $CLAUDE_PROJECT_DIR/tools/check_draft_pleasantry.py $CLAUDE_PROJECT_DIR/tools/check_draft_weekday.py $CLAUDE_PROJECT_DIR/tools/check_draft_artifact.py $CLAUDE_PROJECT_DIR/tools/check_todo_write_kwargs.py $CLAUDE_PROJECT_DIR/tools/check_bare_python.py $CLAUDE_PROJECT_DIR/tools/check_screenshot_path.py $CLAUDE_PROJECT_DIR/tools/check_unquoted_glob.py $CLAUDE_PROJECT_DIR/tools/check_zsh_word_split.py $CLAUDE_PROJECT_DIR/tools/check_ats_raw_fetch.py $CLAUDE_PROJECT_DIR/tools/check_poller_self_match.py $CLAUDE_PROJECT_DIR/tools/check_pipe_close_via_update.py $CLAUDE_PROJECT_DIR/tools/check_public_pii.py $CLAUDE_PROJECT_DIR/tools/check_scanner_examined_something.py $CLAUDE_PROJECT_DIR/tools/check_pipeline_exit_status.py $CLAUDE_PROJECT_DIR/tools/check_heredoc_quoting.py $CLAUDE_PROJECT_DIR/tools/check_file_form_path.py $CLAUDE_PROJECT_DIR/tools/check_guard_edit_approval.py $CLAUDE_PROJECT_DIR/tools/check_network_git.py $CLAUDE_PROJECT_DIR/tools/check_heavy_grant.py $CLAUDE_PROJECT_DIR/tools/check_sealed_read.py $CLAUDE_PROJECT_DIR/tools/check_zuora_principal_title.py $CLAUDE_PROJECT_DIR/tools/check_handoff_producer.py $CLAUDE_PROJECT_DIR/tools/check_eic_review.py $CLAUDE_PROJECT_DIR/tools/check_build_log_present.py $CLAUDE_PROJECT_DIR/tools/check_design_page_write.py $CLAUDE_PROJECT_DIR/tools/check_memory_frontmatter_write.py $CLAUDE_PROJECT_DIR/tools/check_lessons_write.py $CLAUDE_PROJECT_DIR/tools/check_workstream_heading_time.py",
+            "onFailure": "block"
           }
         ]
       },
@@ -80,75 +69,6 @@
             "type": "command",
             "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_calendar_mcp.py",
             "timeout": 240
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_todo_write_kwargs.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_bare_python.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_screenshot_path.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_unquoted_glob.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_zsh_word_split.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_ats_raw_fetch.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_poller_self_match.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_pipe_close_via_update.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_public_pii.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_scanner_examined_something.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_pipeline_exit_status.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_heredoc_quoting.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_file_form_path.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_guard_edit_approval.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_network_git.py"
-          },
-          {
-            "type": "command",
-            "command": "PYTHONIOENCODING=utf-8 python3 $CLAUDE_PROJECT_DIR/tools/check_heavy_grant.py"
           }
         ]
       },
@@ -179,7 +99,7 @@
         ]
       },
       {
-        "matcher": "Read|Grep|Glob|Bash",
+        "matcher": "Read|Grep|Glob",
         "hooks": [
           {
             "type": "command",
@@ -197,7 +117,7 @@
         ]
       },
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
         "hooks": [
           {
             "type": "command",
@@ -222,7 +142,7 @@
         ]
       },
       {
-        "matcher": "Write|Edit|MultiEdit|Bash",
+        "matcher": "Write|Edit|MultiEdit",
         "hooks": [
           {
             "type": "command",

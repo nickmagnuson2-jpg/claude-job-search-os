@@ -356,6 +356,18 @@ _HOOK_HEADER_RE = re.compile(
     r"^(?:Exit code \S+\s*)?PreToolUse:\w+ hook error: \[[^\]\n]*?tools/([A-Za-z0-9_]+\.py)[^\]\n]*\]")
 
 
+# The Bash hooks run in one process (check_hook_multi.py), so the header names that program and
+# its text opens with `[tools/<hook>.py]: ` for the hook that blocked. Only the first bracket of
+# the error is the header; a later one is text that a hook quoted.
+_RUNNER_HEADER_RE = re.compile(
+    r"\A([^\[]*)\[[^\]\n]*tools/check_hook_multi\.py[^\]\n]*\]:\s*(?=\[tools/check_\w+\.py\]: )")
+
+
+def drop_runner(error_text: str) -> str:
+    """The hook error as if the blocking hook had been started alone; other text unchanged."""
+    return _RUNNER_HEADER_RE.sub(r"\1", error_text)
+
+
 # A harness message OPENS the tool result; the phrase must start within this many characters
 # ("ls in '<path>' was blocked" puts a path first). Searching the whole result filed a real
 # failure that quoted a denial as a harness event and dropped it (Codex r2 3.F2, P0).
@@ -393,7 +405,7 @@ _BLOCK_SIGNAL_RE = re.compile(r"[\s:]*BLOCKED\b")
 
 def _hook_header(error_text: str):
     """(hook, is_designed_block) for a harness hook header at the start of the text, else None."""
-    text = (error_text or "").lstrip()
+    text = drop_runner((error_text or "").lstrip())
     m = _HOOK_HEADER_RE.match(text)
     if not m:
         return None
@@ -505,7 +517,7 @@ def derive_nature(error_text: str, tag: str = "auto") -> str:
     `ExceptionType: message`), not the "Traceback (most recent call last):"
     header — so tracebacks are summarized by their exception line.
     """
-    error_text = error_text or ""
+    error_text = drop_runner(error_text or "")
     m = re.search(r'"message"\s*:\s*"([^"]{1,300})"', error_text)
     if m:
         nature = m.group(1)
