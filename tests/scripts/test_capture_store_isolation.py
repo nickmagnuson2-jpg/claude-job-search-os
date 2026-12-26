@@ -8,6 +8,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 import draft_capture as dc  # noqa: E402
@@ -38,7 +40,6 @@ def test_a_pending_capture_in_the_main_checkout_store_is_not_seen(tmp_path, monk
 
 def test_each_test_starts_with_an_empty_store_first():
     store = dc.store_dir()
-    store.mkdir(parents=True, exist_ok=True)
     assert list(store.iterdir()) == []
     (store / "left-behind").mkdir()
 
@@ -49,10 +50,12 @@ def test_each_test_starts_with_an_empty_store_second():
     assert not (store / "left-behind").exists()
 
 
-def test_the_store_adds_no_entry_to_pytests_base_folder(tmp_path_factory):
+@pytest.mark.parametrize("nth", [1, 2])
+def test_the_store_adds_no_entry_to_pytests_base_folder(tmp_path_factory, nth):
     """One numbered folder per test made pytest list every earlier one, so each test cost
-    more than the one before (measured 2026-12-24). The stores share one parent folder."""
+    more than the one before (measured 2026-12-24). The stores share one parent folder.
+    Two tests, because a parent made anew per test shows only from the second one on."""
     store = Path(os.environ["DRAFT_CAPTURE_DIR"])
     assert store.is_dir()
-    assert store.parent != tmp_path_factory.getbasetemp()
-    assert store.parent.parent == tmp_path_factory.getbasetemp()
+    in_base = tmp_path_factory.getbasetemp().glob("capture-store*")
+    assert [d for d in in_base if not d.is_symlink()] == [store.parent]   # pytest's "current" link
