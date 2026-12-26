@@ -847,7 +847,7 @@ def test_the_hook_captures_stdin_before_the_pii_guard_consumes_it():
     src = (REPO_ROOT / "tools" / "hooks" / "pre-push").read_text(encoding="utf-8")
     capture = src.index('refs="$(cat)"')
     # the INVOCATION, not the mention in the header comment
-    guard = src.index('python3 "$root/tools/prepush_pii_guard.py"')
+    guard = src.index('python3 "$checks/prepush_pii_guard.py"')
     loop = src.index("while read -r")
     assert capture < guard, "stdin must be captured BEFORE the PII guard reads it"
     assert capture < loop, "stdin must be captured BEFORE the ref loop"
