@@ -1420,9 +1420,9 @@ def archive_log(main_root: Path) -> None:
     once per real launch, before any window opens. A failure is printed and the launch goes on."""
     log = main_root / "data" / "workstreams" / "orchestration.md"
     try:
-        import workstream_write as ww
-        before = (ww._now().date() - timedelta(days=LOG_KEEP_DAYS)).isoformat()
-        out = ww.archive_before(log, before)
+        import workstream_archive as wa
+        before = (wa.ww._now().date() - timedelta(days=LOG_KEEP_DAYS)).isoformat()
+        out = wa.archive_before(log, before)
     except Exception as exc:   # housekeeping: whatever fails here, the launch goes on
         print(f"launch_swarm: old entries of {log} were not archived: {exc}. The launch goes on.",
               file=sys.stderr)

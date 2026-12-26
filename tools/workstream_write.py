@@ -6,7 +6,6 @@ the clock by this script, never typed.
     add-next    FILE --action TEXT --done-when TEXT
     done        FILE --item ID (--commit SHA | --ruling Q<n>)   |   done FILE --list
     set-field   FILE --field NAME --value TEXT
-    archive     FILE (--reason TEXT [--folded-into SLUG] | --before YYYY-MM-DD)
 
 add-section writes, at the end of FILE:
 
@@ -70,8 +69,7 @@ not being handwritten") writes a NEW file with the full backlog header, a PROBE 
 next block, after workstream_state.check_workstream accepts the rendered text; O_EXCL, never
 overwrites. ARCHIVE moves a TERMINAL or PARKED workstream (or one --folded-into another) to
 data/workstreams/archive/, appends the reason to archive/_archived.jsonl and drops the slug
-from backlog-exempt.json. ARCHIVE --before YYYY-MM-DD moves only the old entries of a live
-file (archive_before); launch_swarm.py runs it on orchestration.md. Before these existed, workstreams were written with Write and
+from backlog-exempt.json. Before these existed, workstreams were written with Write and
 retired with mv.
 
 Output: JSON. ok -> {"status": "ok", "file", "heading", "bytes"} exit 0;
@@ -834,130 +832,6 @@ def archive(path: Path, reason: str, folded_into: str | None = None) -> dict:
     return {"status": "ok", "file": str(dest), "entry": entry, "exemption_dropped": dropped}
 
 
-DATED_ENTRY = re.compile(r"^## (\d{4}-\d{2}-\d{2})")
-RULING_LINE = re.compile(r"^RULING Q\d+ \|")
-
-
-def _split_entries(text: str, cut: str, ruling_lines: set) -> list[tuple[bool, str]]:
-    """[(stays, text)] in file order; the texts joined are `text`. The first one is everything
-    before the first dated heading. An undated heading after it takes the date of the entry
-    before it."""
-    lines = text.splitlines(keepends=True)
-    entries, date, start = [], None, 0
-    for i, line in enumerate(lines):
-        if line.startswith("## "):
-            m = DATED_ENTRY.match(line)
-            if m or date:
-                entries.append((start, i, date))
-                start = i
-                if m:
-                    date = m.group(1)
-    entries.append((start, len(lines), date))
-    return [(d is None or d >= cut or any(n in ruling_lines for n in range(a + 1, b + 1))
-             or any(RULING_LINE.match(x) or x.strip() == _ws.BEGIN for x in lines[a:b]),
-             "".join(lines[a:b]))
-            for a, b, d in entries]
-
-
-def _registry_parts(text: str, today) -> tuple:
-    """What the registry reads from a workstream file: header rows, next items, STATE-BLOCK."""
-    header = _ws.read_header(text)
-    items = (_ws._read_next(_ws._visible_lines(text), header["end"], today)[0]
-             if header["table"] else [])
-    state = text[text.find(_ws.BEGIN):text.rfind(_ws.END)] if _ws.BEGIN in text else ""
-    return header["rows"], items, state
-
-
-def _write_once(path: Path, data: bytes) -> None:
-    """Create `path` with `data`, complete or not at all. A file already there is never replaced;
-    one that holds exactly `data` (a run stopped after this step) is accepted."""
-    path.parent.mkdir(exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.link(tmp, path)
-    except FileExistsError:
-        pass
-    finally:
-        os.unlink(tmp)
-    if path.read_bytes() != data:
-        raise WriteError("exists", f"{path} already exists with other content; nothing was moved")
-
-
-def archive_before(path: Path, before: str) -> dict:
-    """Move the entries dated before `before` to archive/<slug>-before-<before>.md.
-
-    Entries move byte for byte and in order. These stay: the text before the first dated entry,
-    entries dated `before` or later, an older entry holding the generated STATE-BLOCK (it is
-    rewritten in place), and older entries holding a ruling that a tool looks up in the live
-    folder (a RULING Q<n> line, or an owner ruling as ruling_action_probe reads it).
-    One pointer line per run goes just above the first dated entry, in the part that never
-    moves, so a later run with a later date leaves it in place. The archive file is written
-    first; a stop between the two writes leaves a second copy, never a loss. Nothing old enough:
-    nothing is written and `moved` is 0."""
-    import ruling_action_probe as rap
-    target = check_target(path)
-    today = _now().date()
-    try:
-        valid = datetime.strptime(before, "%Y-%m-%d").strftime("%Y-%m-%d") == before
-    except ValueError:
-        valid = False
-    if not valid or before > today.isoformat():
-        raise WriteError("bad_date", f"--before {before!r} is not a YYYY-MM-DD date up to today")
-    dest = target.parent / ARCHIVE_DIR / f"{target.stem}-before-{before}.md"
-    rel = (rap.WORKSTREAMS_REL / target.name).as_posix()
-    seen = {}
-
-    def transform(text: str) -> str:
-        if b"\r" in target.read_bytes():
-            raise WriteError("carriage_return", f"{target} holds carriage returns, which a "
-                             "rewrite would change; nothing was moved")
-        ruling_lines = {r["line"] for r in rap.workstream_rulings(target.parents[2])
-                        if r["file"] == rel}
-        parts = _split_entries(text, before, ruling_lines)
-        moved = "".join(t for stays, t in parts if not stays)
-        count = sum(not stays for stays, _ in parts)
-        seen.update(moved=count, stayed=len(parts) - count)
-        if not count:
-            return text
-        sha = hashlib.sha256(moved.encode("utf-8")).hexdigest()
-        head = parts[0][1]
-        kept = "".join(t for stays, t in parts if stays)
-        pointer = (f"> {count} entries dated before {before} moved unchanged to "
-                   f"`{(rap.WORKSTREAMS_REL / ARCHIVE_DIR / dest.name).as_posix()}` (sha256 of "
-                   f"the moved text: {sha[:16]}). Older entries that hold a ruling stayed here.\n\n")
-        new = head + pointer + kept[len(head):]
-        # Replay: the two results, taken in the old order, give the old text back with nothing
-        # left over.
-        left = {True: new[:len(head)] + new[len(head) + len(pointer):], False: moved}
-        at, back = {True: 0, False: 0}, []
-        for stays, t in parts:
-            back.append(left[stays][at[stays]:at[stays] + len(t)])
-            at[stays] += len(t)
-        if ("".join(back) != text or any(at[k] != len(left[k]) for k in left)
-                or _registry_parts(new, today) != _registry_parts(text, today)):
-            raise WriteError("archive_unverified", "the split does not give the old file back, "
-                             "or would change its header, next list or STATE-BLOCK; nothing "
-                             "was moved")
-        _write_once(dest, f"# Archive of {target.name}: entries dated before {before}\n\n"
-                          f"{moved}".encode("utf-8"))
-        return new
-
-    try:
-        atomic_update(target, transform, timeout=LOCK_TIMEOUT_S)
-    except LockTimeout as e:
-        raise WriteError("lock_timeout", str(e)) from None
-    except ConcurrentModification as e:
-        raise WriteError("concurrent_modification", str(e)) from None
-    if not seen["moved"]:
-        return {"status": "ok", "file": str(target), **seen,
-                "message": f"no entry dated before {before} can move; nothing was changed"}
-    return {"status": "ok", "file": str(target), **seen, "archive": str(dest)}
-
-
 def _ends_with_newline(path: Path) -> bool:
     with path.open("rb") as f:
         f.seek(-1, os.SEEK_END)
@@ -1011,13 +885,9 @@ def main(argv: list[str] | None = None) -> int:
     cr.add_argument("--blocker", default="none")
     ar = sub.add_parser("archive")
     ar.add_argument("file")
-    what = ar.add_mutually_exclusive_group(required=True)
-    what.add_argument("--reason", help="move the whole closed workstream; why")
-    what.add_argument("--before", metavar="YYYY-MM-DD", help="move only the entries dated before")
+    ar.add_argument("--reason", required=True)
     ar.add_argument("--folded-into")
     args = ap.parse_args(argv)
-    if args.command == "archive" and args.before is not None and args.folded_into is not None:
-        ap.error("--folded-into goes with --reason, not with --before")
     try:
         if args.command == "create":
             result = create(Path(args.file), title=args.title, purpose=args.purpose,
@@ -1027,8 +897,7 @@ def main(argv: list[str] | None = None) -> int:
                             files=args.files, action=args.action, done_when=args.done_when,
                             owner=args.owner, blocker=args.blocker)
         elif args.command == "archive":
-            result = (archive_before(Path(args.file), args.before) if args.before is not None
-                      else archive(Path(args.file), args.reason, args.folded_into))
+            result = archive(Path(args.file), args.reason, args.folded_into)
         elif args.command == "set-field":
             result = set_field(Path(args.file), args.field, args.value)
         elif args.command == "done":
