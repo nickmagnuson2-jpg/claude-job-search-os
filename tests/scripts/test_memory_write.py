@@ -793,30 +793,37 @@ def test_bump_on_a_closed_rule_must_say_what_the_gate_did(mem):
     # The printed command, with a choice put in, is accepted as it stands.
     import shlex
     words = shlex.split(out["reasons"][0].split("tools/memory_write.py ")[1])
+    assert words[1] == str(mem / "feedback_example_rule.md")   # a run on a copy stays on the copy
     code, _, p = run([w.replace("CHOICE", "past") for w in words], mem)
     assert code == 0, p.stdout + p.stderr
 
 
 @pytest.mark.parametrize("fire", ["closed 2026-11-25, failed again on 2026-12-22",
                                   "2026-11-25: failed on the day it closed"])
-def test_bump_past_the_gate_refuses_a_date_that_would_not_count(mem, fire):
+@pytest.mark.parametrize("rule", [CLOSED, CLOSED.replace("\n  promoted_date: 2026-11-25", "")],
+                         ids=["promoted_date", "date only in promoted"])
+def test_bump_past_the_gate_refuses_a_date_that_would_not_count(mem, fire, rule):
     # Harm: the bump reports success, but the date is ignored and the repeat stays hidden.
-    (mem / "feedback_example_rule.md").write_text(CLOSED, encoding="utf-8")
+    (mem / "feedback_example_rule.md").write_text(rule, encoding="utf-8")
     code, out, _ = run(["bump", "feedback_example_rule.md", "--fire", fire, "--gate", "past"], mem)
     assert code == 1 and out["action"] == "refused"
-    assert text(mem) == CLOSED
+    assert text(mem) == rule
 
 
-@pytest.mark.parametrize("args", [
-    ["set", "feedback_example_rule.md", "promoted_date=2999-01-02"],
-    ["set", "feedback_example_rule.md", "past_gate=2026-12-09, 2999-01-02"],
-    ["bump", "feedback_example_rule.md", "--fire", "2999-01-02: again", "--gate", "past"]])
-def test_a_day_that_has_not_come_is_refused(mem, args):
-    # Harm: a future close hides every fire until that day; a future fire outlives each new close.
+@pytest.mark.parametrize("bad, args", [
+    ("2999-01-02", ["set", "feedback_example_rule.md", "promoted_date=2999-01-02"]),
+    ("2999-01-02", ["set", "feedback_example_rule.md", "past_gate=2026-12-09, 2999-01-02"]),
+    ("2999-01-02", ["bump", "feedback_example_rule.md", "--fire", "2999-01-02: x", "--gate", "past"]),
+    ("2026-11-31", ["set", "feedback_example_rule.md", "past_gate=2026-11-31"]),
+    ("2026-11-31", ["bump", "feedback_example_rule.md", "--fire", "2026-11-31: x", "--gate", "past"]),
+    ("DATES", ["set", "feedback_example_rule.md", "past_gate=DATES"])])   # printed by gate_not_said
+def test_a_day_that_has_not_come_or_does_not_exist_is_refused(mem, bad, args):
+    # Harm: a future close hides every fire until that day; a future fire outlives each new close;
+    # a value with no real day in it is saved, reported as success and never counted.
     (mem / "feedback_example_rule.md").write_text(CLOSED, encoding="utf-8")
     code, out, _ = run(args, mem)
     assert code == 1 and out["action"] == "refused"
-    assert "2999-01-02" in out["reasons"][0]
+    assert bad in out["reasons"][0]
     assert text(mem) == CLOSED
 
 

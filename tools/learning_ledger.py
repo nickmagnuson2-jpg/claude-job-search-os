@@ -169,13 +169,19 @@ PAST_GATE_LIMIT = 2
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+def close_day(fields: dict) -> str:
+    """The day a promoted memory rule closed: its promoted_date, else the first date in `promoted`
+    (older rules carry it only there), else ""."""
+    days = (_DAY_RE.search(str(fields.get(k) or "")) for k in ("promoted_date", "promoted"))
+    return next((d.group() for d in days if d), "")
+
+
 def past_gate_since_close(fields: dict) -> list[str]:
-    """The dates in a memory rule's `past_gate` that are later than its promoted_date, so a new
-    promoted_date clears the old ones. With no readable promoted_date every date counts: the rule
-    shows rather than hides. Each date counts once: two sessions often record one incident."""
-    closed = _DAY_RE.search(str(fields.get("promoted_date") or ""))
-    return sorted({d for d in _DAY_RE.findall(str(fields.get("past_gate") or ""))
-                   if closed is None or d > closed.group()})
+    """The dates in a memory rule's `past_gate` that are later than its close_day, so a new
+    promoted_date clears the old ones. With no close day every date counts: the rule shows
+    rather than hides. Each date counts once: two sessions often record one incident."""
+    closed = close_day(fields)
+    return sorted({d for d in _DAY_RE.findall(str(fields.get("past_gate") or "")) if d > closed})
 
 
 def memory_close_kind(fields: dict) -> str | None:

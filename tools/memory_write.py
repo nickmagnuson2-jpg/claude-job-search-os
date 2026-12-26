@@ -23,7 +23,7 @@ Subcommands:
       changes `occurrences`. --gate says what the rule's own gate did and is required on a
       closed rule: `past` (it got past the gate, or happened where the gate does not look)
       also adds the fire's date, the first one in --fire, to the `past_gate` field, and is
-      refused when that date is not later than promoted_date; two different such dates make the
+      refused when that date is not later than the day it closed; two different such dates make the
       rule due again (learning_ledger.close_defects; Nick, 2026-12-24). `stopped` and
       `unknown` only add to the count. The answer is kept at the end of the evidence line.
       For a fire already on file: set <file> past_gate="<dates>".
@@ -58,7 +58,8 @@ carry CLAUDECODE, so the tripwire does not stop them; the rule above does.
 path. --memory-dir overrides the folder (tests, dry runs on a copy).
 
 Output: one JSON object on stdout. Exit 0 on success, 1 when the write was refused
-(nothing written; `reasons` lists why), 2 on a usage error.
+(nothing written; `reasons` lists why), 2 on a usage error. One exit 1 has written: action
+`bumped_but_past_gate_not_saved`, where the fire is counted and must not be bumped again.
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/memory_write.py set feedback_x.md promoted="hook, 2026-11-22" reopen_at=3
@@ -168,12 +169,18 @@ def close_refusal(path: Path, updates: dict, memory_dir: Path) -> list[str]:
         memory_dir=memory_dir)]
 
 
-def _not_yet(key: str, value) -> list[str]:
-    """A refusal for each day in `value` that has not come. A promoted_date ahead of today hides
-    every fire until then, and a past_gate date ahead of today outlives each new close."""
-    today = _dt.date.today().isoformat()
-    return [f"{key}: {d} is later than today, {today}"
-            for d in re.findall(r"\d{4}-\d{2}-\d{2}", str(value)) if d > today]
+def _bad_days(key: str, value) -> list[str]:
+    """A refusal for each date in `value` that is no calendar day or has not come. A promoted_date
+    ahead of today hides every fire until then, and a past_gate date ahead of today outlives each
+    new close."""
+    out, today = [], _dt.date.today()
+    for d in re.findall(r"\d{4}-\d{2}-\d{2}", str(value)):
+        try:
+            if _dt.date.fromisoformat(d) > today:
+                out.append(f"{key}: {d} is later than today, {today}")
+        except ValueError:
+            out.append(f"{key}: {d} is not a day in the calendar")
+    return out
 
 
 def cmd_set(args, memory_dir: Path) -> int:
@@ -186,7 +193,10 @@ def cmd_set(args, memory_dir: Path) -> int:
                      "reasons": [f"{k}: never machine-written; record a witnessed fire "
                                  f"with `memory_write.py bump <file> --fire ...`"
                                  for k in refused]}, 1)
-    why = [w for k in ("promoted_date", "past_gate") for w in _not_yet(k, updates.get(k))]
+    why = [w for k in ("promoted_date", "past_gate") for w in _bad_days(k, updates.get(k))]
+    if not re.fullmatch(r"(\d{4}-\d{2}-\d{2}(, *|$))*", str(updates.get("past_gate", ""))):
+        why.append(f"past_gate: {updates['past_gate']!r} is not a list of dates such as "
+                   "2026-01-02, 2026-01-09")
     why += close_refusal(args.path, updates, memory_dir)
     if why:
         return emit({"action": "refused", "file": str(args.path), "reasons": why}, 1)
@@ -222,18 +232,18 @@ def cmd_bump(args, memory_dir: Path) -> int:
         return emit({"action": "refused", "file": str(args.path), "reasons": [
             "the rule is closed, so say what its gate did with this fire. Run this with CHOICE "
             "replaced by past (it got past the gate, or the gate does not look there), stopped "
-            f"(the gate blocked it) or unknown: {MW} bump {shlex.quote(args.file)} "
+            f"(the gate blocked it) or unknown: {MW} bump {shlex.quote(str(args.path))} "
             f"--fire {shlex.quote(args.fire)} --gate CHOICE"]}, 1)
     day = _fire_day(args.fire)
-    if args.gate == "past" and _not_yet("--fire", day):
+    if args.gate == "past" and _bad_days("--fire", day):
         return emit({"action": "refused", "file": str(args.path),
-                     "reasons": _not_yet("--fire", day)}, 1)
+                     "reasons": _bad_days("--fire", day)}, 1)
     if args.gate == "past" and day and _closed_by_a_gate(fields):
         import learning_ledger as ll
         if not ll.past_gate_since_close(dict(fields, past_gate=day)):
             return emit({"action": "refused", "file": str(args.path), "reasons": [
                 f"the first date in --fire, {day}, is taken as the day of the fire, and it is not "
-                f"later than promoted_date {fields.get('promoted_date')}, so the fire would not "
+                f"later than the day the rule closed, {ll.close_day(fields)}, so it would not "
                 "count against the gate. Put the day of the fire first in --fire; if it did "
                 "happen on or before the day the rule closed, use --gate unknown"]}, 1)
     try:
@@ -250,7 +260,8 @@ def cmd_bump(args, memory_dir: Path) -> int:
         except mf.WriteRefused as exc:
             return emit(dict(out, action="bumped_but_past_gate_not_saved", reasons=[
                 *exc.reasons, "the fire is counted; do not bump again. Save the date with: "
-                f"{MW} set {shlex.quote(args.file)} past_gate={shlex.quote(out['past_gate'])}"]), 1)
+                f"{MW} set {shlex.quote(str(args.path))} "
+                f"past_gate={shlex.quote(out['past_gate'])}"]), 1)
     return emit(out, 0)
 
 
@@ -320,7 +331,8 @@ def plan_lesson_bumps(repo_root: Path, memory_dir: Path) -> dict:
                 plan["gate_not_said"].append(dict(
                     item, past_gate_now=str(fields.get("past_gate") or ""),
                     if_it_got_past="add the fire's date to past_gate, keeping the dates in it: "
-                                   f"{MW} set {shlex.quote(r['rule'])} past_gate=DATES"))
+                                   f"{MW} set {shlex.quote(str(memory_dir / r['rule']))} "
+                                   "past_gate=DATES"))
         elif st == "recorded":
             extra = _dispose_fields(r["ref"], r["rule"])
             (plan["dispose_only"] if extra else plan["already_recorded"]).append(dict(item, **extra))
