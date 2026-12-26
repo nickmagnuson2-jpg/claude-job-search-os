@@ -666,15 +666,21 @@ def audit_check(tools: Path | None, wt: Path, tip: str) -> dict:
             "message": message}
 
 
-def changed_files(wt: Path, base: str, tip: str) -> list[str]:
+def changed_files(wt: Path, base: str, tip: str) -> list[str] | None:
+    """The added and modified files, or None when git could not list them. --no-renames: a
+    renamed and edited file has status R otherwise, and the A/M filter drops it."""
     rc, mb, _ = git(["merge-base", base, tip], wt)
     if rc != 0:
-        return []
-    rc, out, _ = git(["diff", "--name-only", "--diff-filter=AM", f"{mb.strip()}..{tip}"], wt)
-    return [ln for ln in out.splitlines() if ln.strip()] if rc == 0 else []
+        return None
+    rc, out, _ = git(["diff", "--name-only", "--no-renames", "--diff-filter=AM",
+                      f"{mb.strip()}..{tip}"], wt)
+    return [ln for ln in out.splitlines() if ln.strip()] if rc == 0 else None
 
 
-def pii_scan(tools: Path | None, wt: Path, files: list[str]) -> dict:
+def pii_scan(tools: Path | None, wt: Path, files: list[str] | None) -> dict:
+    if files is None:
+        return {"rc": None, "ok": False, "hits": [], "ambiguous": [],
+                "error": "git could not list the changed files, so none was scanned"}
     if not files:
         return {"rc": None, "ok": True, "hits": [], "ambiguous": [], "note": "no A/M files"}
     if tools is None:

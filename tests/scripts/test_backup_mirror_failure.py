@@ -22,6 +22,7 @@ if [ "$name" = "${FAIL_CMD:-}" ] && [[ "$*" == *"$FAIL_ON"* ]]; then
   n=$(grep -c "^$name .*$FAIL_ON" "$STUB_LOG")
   [ "$n" -le "$FAIL_TIMES" ] && exit "$FAIL_CODE"
 fi
+[[ "$*" == *"remote get-url"* ]] && echo stub
 exit 0
 """
 

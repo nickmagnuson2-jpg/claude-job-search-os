@@ -42,7 +42,7 @@ def world(tmp_path):
     (work / "output" / "dossier.md").write_text("dossier\n", encoding="utf-8")
     shutil.copy(SCRIPT, work / "tools" / "backup-data.sh")
     (work / "tools" / ".private-backup.conf").write_text(
-        f'PRIVATE_GIT_DIR="{overlay}"\nPRIVATE_REPO_URL="local test remote"\n', encoding="utf-8")
+        f'PRIVATE_GIT_DIR="{overlay}"\nPRIVATE_REPO_URL="https://example.invalid/{tmp_path.name}/remote"\n', encoding="utf-8")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(remote)], check=True)
     subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(overlay)], check=True)
     _git(overlay, "remote", "add", "origin", str(remote))
@@ -274,3 +274,14 @@ def test_nested_repo_in_sealed_tree_refuses(world, check_only):
     assert r.returncode != 0, r.stdout + r.stderr
     assert "NESTED GIT REPO: data/project-background/sub/repo\n" in r.stderr, r.stderr
     assert _commits(overlay) == [] and _commits(remote) == []
+
+
+def test_nothing_is_pushed_when_origin_is_not_the_configured_repo(world):
+    """The other tests are the control: there the config names the same repo in another form."""
+    _, overlay, _, tmp = world
+    other = tmp / "public.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(other)], check=True)
+    _git(overlay, "remote", "set-url", "origin", str(other))
+    r = _backup(world)
+    assert r.returncode != 0 and "Nothing was pushed" in r.stderr, r.stdout + r.stderr
+    assert _commits(other) == [] and str(other) not in r.stdout + r.stderr

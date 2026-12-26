@@ -127,3 +127,31 @@ def test_the_generator_actually_consumes_the_inbox(tmp_path):
     assert "zephyrine" in tokens, (
         "a company present ONLY in data/inbox.md did not reach the denylist -- the "
         "generator is not consuming the inbox, which is the exact gap this change closes")
+
+
+def test_a_company_only_in_the_discovery_queue_is_on_the_list_and_a_broken_queue_stops(tmp_path):
+    """Discovery writes tools/.company-queue.json since 2026-11-17, not the inbox."""
+    import json
+    import subprocess
+    (tmp_path / "tools").mkdir()
+    queue, out = tmp_path / "tools" / ".company-queue.json", tmp_path / "tools" / ".pii-denylist.txt"
+
+    def generate():
+        return subprocess.run(
+            [sys.executable, str(REPO_ROOT / "tools" / "gen_pii_denylist.py"), "--repo-root", str(tmp_path)],
+            capture_output=True, text=True, timeout=60,
+            env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin:/usr/local/bin"})
+
+    queue.write_text(json.dumps({"pending": [{"entity": "company", "name": "Zephyrine"},
+                                             {"entity": "person", "name": "Jordan Quillfeather"}],
+                                 "decided": [{"entity": "company", "name": "Quorvexa"}]}), encoding="utf-8")
+    r = generate()
+    assert r.returncode == 0, r.stderr
+    listed = out.read_text(encoding="utf-8").splitlines()
+    assert "Zephyrine" in listed and "Quorvexa" in listed
+    assert not any("Quillfeather" in line for line in listed)
+    out.unlink()
+    queue.write_text("{broken", encoding="utf-8")
+    r = generate()
+    assert r.returncode != 0 and "company-queue.json cannot be read" in r.stderr
+    assert not out.exists()

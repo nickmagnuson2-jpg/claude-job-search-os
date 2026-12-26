@@ -3,7 +3,8 @@
 gen_pii_denylist.py — Generate the gitignored PII denylist used by check_public_pii.py.
 
 Reads the canonical real-entity sources (data/networking.md contacts + interaction
-log, data/job-pipeline.md company column, data/scan-targets.yaml, plus the
+log, data/job-pipeline.md company column, data/scan-targets.yaml, data/inbox.md and the
+discovery queue tools/.company-queue.json, plus the
 hand-maintained tools/.pii-manual-additions.txt for real entities that live only in
 data/projects/, source articles, or the personal vault) and emits distinctive tokens that must
 NEVER appear in a public-repo artifact (tests/, .claude/skills/, framework/, docs/,
@@ -40,6 +41,7 @@ AMBIGUOUS_REL = "tools/.pii-denylist-ambiguous.txt"
 RETIRED_REL = "tools/.pii-denylist-retired.txt"
 TARGET_WORDS_REL = "tools/.pii-denylist-targetwords.txt"
 MANUAL_REL = "tools/.pii-manual-additions.txt"
+QUEUE_REL = "tools/.company-queue.json"   # written by company_queue.py
 
 MANUAL_TEMPLATE = """# Hand-maintained PII additions — GITIGNORED, do not commit.
 #
@@ -323,6 +325,20 @@ def parse_inbox_companies(content: str) -> set[str]:
             if name:
                 companies.add(name)
     return companies
+
+
+def queue_companies(root: Path) -> set[str]:
+    """Company names from the discovery queue, pending and decided. Discovery output moved there
+    from data/inbox.md (d5f595e0, efb64088) and this list was not changed with it. A missing
+    queue gives nothing; a broken one raises. Person rows stay out, as in the inbox. The file is
+    read here and not through company_queue: todo_write imports this module, so that import
+    would add three modules to what the guards load."""
+    try:
+        data = json.loads((root / QUEUE_REL).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    return {r["name"].strip() for r in data["pending"] + data["decided"]
+            if r.get("entity") == "company" and r.get("name")}
 
 
 def parse_pipeline_companies(content: str) -> set[str]:
@@ -826,6 +842,10 @@ def main():
     # `read_file` returns "" for a missing inbox, so this degrades to a no-op rather than
     # failing the whole regeneration.
     companies |= parse_inbox_companies(read_file(root / "data" / "inbox.md"))
+    try:
+        companies |= queue_companies(root)
+    except Exception as e:
+        sys.exit(f"{QUEUE_REL} cannot be read, no list was written: {e!r}")
     dictionary = load_dictionary()
     # Names in the pipeline's Company column bypass the ordinary-word filter: they are
     # targets by construction, so a dictionary hit must not leave them on WARN only.

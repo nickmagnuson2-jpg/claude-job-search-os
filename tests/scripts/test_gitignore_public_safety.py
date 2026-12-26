@@ -77,3 +77,12 @@ def test_private_classifier_configs_and_their_copies_are_gitignored():
                       (".private-calendar-domains", ".txt")):
         for name in (f"{stem}{ext}", f"{stem}{ext}.bak", f"{stem} 2{ext}", f"{stem}{ext}~"):
             assert _is_ignored(f"tools/{name}"), name
+
+
+def test_the_private_folders_and_the_env_file_are_ignored_by_the_tracked_gitignore():
+    # -v names the file that holds the matching rule: a rule in .git/info/exclude or in the
+    # user's global ignore file protects this machine only, not another clone.
+    for rel in ("data/x.md", "output/x.md", "memory/x.md", "coaching/x.md", "inbox/x.md", ".env"):
+        r = subprocess.run(["git", "-C", str(REPO), "check-ignore", "-v", "--no-index", rel],
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.startswith(".gitignore:"), (rel, r.stdout, r.stderr)

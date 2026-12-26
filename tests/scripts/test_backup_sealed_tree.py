@@ -42,7 +42,7 @@ def world(tmp_path):
             target.write_text("x\n", encoding="utf-8")
     shutil.copy(SCRIPT, work / "tools" / "backup-data.sh")
     (work / "tools" / ".private-backup.conf").write_text(
-        f'PRIVATE_GIT_DIR="{overlay}"\nPRIVATE_REPO_URL="local test remote"\n', encoding="utf-8")
+        f'PRIVATE_GIT_DIR="{overlay}"\nPRIVATE_REPO_URL="https://example.invalid/{tmp_path.name}/remote"\n', encoding="utf-8")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(remote)], check=True)
     subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(overlay)], check=True)
     _git(overlay, "remote", "add", "origin", str(remote))
