@@ -763,3 +763,101 @@ def test_start_count_bad_values_are_refused_and_nothing_written(bare, args, rc, 
 def test_start_count_refuses_without_claudecode(bare):
     rc, out, _ = run(START, bare, claudecode=None)
     assert rc == 1 and _bare_text(bare) == BARE
+
+
+# ------------------------------------------------------------------ --gate (Nick, 2026-12-24)
+# Harm: a fire that got past a closed rule's gate is counted, but nothing brings the rule back.
+
+CLOSED = RULE.replace("promoted: no", "promoted: hook, 2026-11-25\n  promoted_date: 2026-11-25")
+
+
+@pytest.mark.parametrize("answer, field", [("past", "2026-12-09, 2026-12-18"),
+                                           ("stopped", "2026-12-09"), ("unknown", "2026-12-09")])
+def test_bump_gate_counts_every_fire_and_dates_only_those_past_the_gate(mem, answer, field):
+    import yaml
+    (mem / "feedback_example_rule.md").write_text(CLOSED.replace(
+        "  last_cited", '  past_gate: "2026-12-09"\n  last_cited'), encoding="utf-8")
+    code, _, p = run(["bump", "feedback_example_rule.md", "--fire", "2026-12-18: again",
+                      "--gate", answer], mem)
+    assert code == 0, p.stdout + p.stderr
+    meta = yaml.safe_load(text(mem).split("---")[1])["metadata"]
+    assert (meta["occurrences"], meta["past_gate"]) == (3, field)
+    assert f"2026-12-18: again [gate: {answer}]" in text(mem)
+
+
+def test_bump_on_a_closed_rule_must_say_what_the_gate_did(mem):
+    (mem / "feedback_example_rule.md").write_text(CLOSED, encoding="utf-8")
+    code, out, _ = run(["bump", "feedback_example_rule.md", "--fire", "2026-12-18: it's back"], mem)
+    assert code == 1 and out["action"] == "refused"
+    assert text(mem) == CLOSED
+    # The printed command, with a choice put in, is accepted as it stands.
+    import shlex
+    words = shlex.split(out["reasons"][0].split("tools/memory_write.py ")[1])
+    assert words[1] == str(mem / "feedback_example_rule.md")   # a run on a copy stays on the copy
+    code, _, p = run([w.replace("CHOICE", "past") for w in words], mem)
+    assert code == 0, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("fire", ["closed 2026-11-25, failed again on 2026-12-22",
+                                  "2026-11-25: failed on the day it closed"])
+@pytest.mark.parametrize("rule", [CLOSED, CLOSED.replace("\n  promoted_date: 2026-11-25", "")],
+                         ids=["promoted_date", "date only in promoted"])
+def test_bump_past_the_gate_refuses_a_date_that_would_not_count(mem, fire, rule):
+    # Harm: the bump reports success, but the date is ignored and the repeat stays hidden.
+    (mem / "feedback_example_rule.md").write_text(rule, encoding="utf-8")
+    code, out, _ = run(["bump", "feedback_example_rule.md", "--fire", fire, "--gate", "past"], mem)
+    assert code == 1 and out["action"] == "refused"
+    assert text(mem) == rule
+
+
+@pytest.mark.parametrize("bad, args", [
+    ("2999-01-02", ["set", "feedback_example_rule.md", "promoted_date=2999-01-02"]),
+    ("2999-01-02", ["set", "feedback_example_rule.md", "past_gate=2026-12-09, 2999-01-02"]),
+    ("2999-01-02", ["bump", "feedback_example_rule.md", "--fire", "2999-01-02: x", "--gate", "past"]),
+    ("2026-11-31", ["set", "feedback_example_rule.md", "past_gate=2026-11-31"]),
+    ("2026-11-31", ["bump", "feedback_example_rule.md", "--fire", "2026-11-31: x", "--gate", "past"]),
+    ("DATES", ["set", "feedback_example_rule.md", "past_gate=DATES"])])   # printed by gate_not_said
+def test_a_day_that_has_not_come_or_does_not_exist_is_refused(mem, bad, args):
+    # Harm: a future close hides every fire until that day; a future fire outlives each new close;
+    # a value with no real day in it is saved, reported as success and never counted.
+    (mem / "feedback_example_rule.md").write_text(CLOSED, encoding="utf-8")
+    code, out, _ = run(args, mem)
+    assert code == 1 and out["action"] == "refused"
+    assert bad in out["reasons"][0]
+    assert text(mem) == CLOSED
+
+
+def test_bump_from_lessons_lists_a_closed_rules_fire_as_not_said(mem, swarm):
+    (mem / "feedback_example_rule.md").write_text(CLOSED, encoding="utf-8")
+    code, plan, _ = run(["bump-from-lessons", "--repo-root", str(swarm), "--dry-run"], mem)
+    assert plan["bump"][0]["command"].endswith(" --gate unknown")   # it runs as printed
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["occurrences"] for b in out["bumped"]] == [3]
+    assert [x["rule"] for x in out["gate_not_said"]] == ["feedback_example_rule.md"]
+    assert text(mem).rstrip().endswith("[gate: unknown]")   # as the printed command writes it
+
+
+def test_bump_from_lessons_does_not_list_an_open_rules_fire_as_not_said(mem, swarm):
+    code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert code == 0, p.stdout + p.stderr
+    assert [b["occurrences"] for b in out["bumped"]] == [3] and out["gate_not_said"] == []
+
+
+def test_a_counted_fire_whose_date_was_not_saved_exits_1(mem, monkeypatch, capsys):
+    # Harm: exit 0 would read as saved, and the rule would not come back.
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import memory_write as mw
+
+    def refuse(*_a, **_k):
+        raise mw.mf.WriteRefused(["refused here"])
+
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setattr(mw.mf, "write", refuse)
+    f = mem / "feedback_example_rule.md"
+    f.write_text(CLOSED, encoding="utf-8")
+    code = mw.main(["--memory-dir", str(mem), "bump", str(f), "--fire", "2026-12-18: again",
+                    "--gate", "past"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 1 and out["action"] == "bumped_but_past_gate_not_saved"
+    assert out["occurrences"] == 3 and "do not bump again" in out["reasons"][-1]

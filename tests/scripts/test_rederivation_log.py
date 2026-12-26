@@ -143,11 +143,12 @@ def test_real_ledger_round_trips_unchanged(tmp_path):
     real = REPO_ROOT / "memory" / "rederivation-log.md"
     p = ledger(tmp_path)
     p.parent.mkdir(parents=True)
-    p.write_text(real.read_text(encoding="utf-8"), encoding="utf-8")
+    text = real.read_text(encoding="utf-8")   # read once: another session may append to it
+    p.write_text(text, encoding="utf-8")
     before = (rl.read_rows(p), rl.read_wired(p))
     rl.write_rows(p, before[0], before[1])
     assert (rl.read_rows(p), rl.read_wired(p)) == before
-    assert p.read_text(encoding="utf-8") == real.read_text(encoding="utf-8")
+    assert p.read_text(encoding="utf-8") == text
 
 
 # ---- region-parser edges (mutation survivors, 2026-11-06) -------------------------------

@@ -952,6 +952,14 @@ def test_the_contract_refuses_forms_the_form_check_accepts(tmp_path, kind, detai
                             memory_dir=tmp_path)
 
 
+def test_fires_past_a_gate_reopen_only_a_promoted_close(tmp_path):
+    fields = {"past_gate": "2026-12-01, 2026-12-02"}
+    record = {"detail": "terminal", "fields": fields}
+    assert ll.close_defects("memory", "terminal", record, repo_root=tmp_path, memory_dir=tmp_path) == []
+    assert "got past the gate" in ll.close_defects(
+        "memory", "hook", dict(record, detail="hook"), repo_root=tmp_path, memory_dir=tmp_path)[0]
+
+
 @pytest.mark.parametrize("swarm,at,need", [
     ("1202", "2026-12-02T23:00:00+00:00", True), ("1203", "2026-12-03T01:00:00+00:00", True),
     ("1201", "2026-12-01T23:00:00+00:00", False), ("1129b", "2026-11-29T10:00:00+00:00", False),
