@@ -135,25 +135,173 @@ def test_no_verify_is_git_s_own_escape(repo):
 # --- in-process: exact text handling and return codes ---
 
 def test_comment_lines_are_dropped():
-    assert guard.message_text("keep\n# Zorpcorp in a comment\nalso keep") == "keep\nalso keep"
+    assert guard.message_text("keep\n# Zorpcorp in a comment\nalso keep", "#") == "keep\nalso keep"
+
+
+def test_no_comment_string_keeps_every_line():
+    assert guard.message_text("keep\n# Zorpcorp", None) == "keep\n# Zorpcorp"
 
 
 def test_everything_below_the_scissors_line_is_dropped():
     raw = ("subject\n# " + guard.SCISSORS + "\n# Do not modify the line above.\n"
            "diff --git a/x b/x\n+Zorpcorp\n")
-    assert guard.message_text(raw) == "subject"
+    cut = ("# " + guard.SCISSORS,)
+    assert guard.message_text(raw, "#", cut) == "subject"
+    assert guard.message_text(raw, None, cut) == "subject"
+    assert guard.message_text(raw, None) == raw
+
+
+@pytest.mark.parametrize("config,editor,expected", [
+    ({}, "vi", ["#"]), ({}, ":", []), ({"core.commentChar": ";"}, "vi", [";"]),
+    ({"core.commentString": "//"}, "vi", ["//"]),
+    ({"core.commentChar": "auto"}, "vi", list("#;@!$%^&|:")),
+    ({"commit.cleanup": "scissors"}, "vi", ["#"]),
+])
+def test_scissors_lines(repo, config, editor, expected):
+    for key, value in config.items():
+        _git(repo, "config", key, value)
+    assert guard.scissors_lines(repo, {"GIT_EDITOR": editor}) == tuple(
+        f"{c} {guard.SCISSORS}" for c in expected)
+
+
+@pytest.mark.parametrize("line", [
+    "X " + guard.SCISSORS, "see the " + guard.SCISSORS, guard.SCISSORS, "; " + guard.SCISSORS,
+    " # " + guard.SCISSORS, "## " + guard.SCISSORS, "# " + guard.SCISSORS + " x",
+])
+@pytest.mark.parametrize("args", [(), ("-v",)], ids=["plain", "verbose"])
+def test_a_line_that_only_looks_like_the_scissors_line_hides_nothing(repo, line, args):
+    """git stores the name below such a line, so the hook must read it (Codex F1)."""
+    env = _editor(repo, "subject\n\n" + line + "\nZorpcorp\n")
+    r = _git(repo, "commit", "-q", "--allow-empty", *args, env=env, check=False)
+    assert r.returncode != 0 and "Zorpcorp" in r.stderr
+    _git(repo, "commit", "-q", "--allow-empty", "--no-verify", *args, env=env)
+    assert "Zorpcorp" in _stored(repo)
 
 
 def test_a_custom_comment_char_is_honoured():
     assert guard.message_text("keep\n; Zorpcorp\n# kept", ";") == "keep\n# kept"
 
 
-def test_comment_char_reads_git_config(repo):
-    assert guard.comment_char(repo) == "#"
-    _git(repo, "config", "core.commentChar", ";")
-    assert guard.comment_char(repo) == ";"
-    _git(repo, "config", "core.commentChar", "auto")
-    assert guard.comment_char(repo) == "#"
+@pytest.mark.parametrize("config,editor,expected", [
+    ({}, "vi", "#"),
+    ({}, None, "#"),
+    ({}, ":", None),
+    ({"core.commentChar": ";"}, "vi", ";"),
+    ({"core.commentChar": ";"}, ":", None),
+    ({"core.commentString": "//"}, "vi", "//"),
+    ({"core.commentString": ";", "core.commentChar": "#"}, "vi", "#"),
+    ({"core.commentChar": "#", "core.commentString": ";"}, "vi", ";"),
+    ({"core.commentString": ";", "core.commentChar": "auto"}, "vi", None),
+    ({"core.commentChar": "auto"}, "vi", None),
+    ({"commit.cleanup": "strip"}, "vi", "#"),
+    ({"commit.cleanup": "default"}, "vi", "#"),
+    ({"commit.cleanup": "whitespace"}, "vi", None),
+    ({"commit.cleanup": "verbatim"}, "vi", None),
+    ({"commit.cleanup": "scissors"}, "vi", None),
+])
+def test_comment_string(repo, config, editor, expected):
+    for key, value in config.items():
+        _git(repo, "config", key, value)
+    assert guard.comment_string(repo, {} if editor is None else {"GIT_EDITOR": editor}) == expected
+
+
+# --- a line that starts with the comment character, through real git (G095) ---
+
+def _stored(repo):
+    return _git(repo, "log", "-1", "--format=%B").stdout
+
+
+@pytest.mark.parametrize("line", ["# Zorpcorp case", "#Zorpcorp", "## Zorpcorp", "; Zorpcorp"])
+@pytest.mark.parametrize("config", [
+    {}, {"core.commentChar": "auto"}, {"core.commentChar": ";"}, {"core.commentChar": "#"},
+    {"commit.cleanup": "whitespace"}, {"commit.cleanup": "verbatim"},
+], ids=["unset", "auto", "semicolon", "hash", "whitespace", "verbatim"])
+def test_a_comment_line_given_without_an_editor_is_refused(repo, config, line):
+    """git stores it, as the --no-verify commit shows, so the hook must judge it."""
+    for key, value in config.items():
+        _git(repo, "config", key, value)
+    r = _commit(repo, "fix: a case\n\n" + line)
+    assert r.returncode != 0 and "Zorpcorp" in r.stderr
+    assert _commit(repo, "fix: a case\n\n" + line, args=("--no-verify",)).returncode == 0
+    assert line in _stored(repo)
+
+
+@pytest.mark.parametrize("args", [("-F", "msg.txt"), ("--amend", "-F", "msg.txt")],
+                         ids=["file", "amend"])
+def test_a_comment_line_from_a_file_is_refused(repo, args):
+    (repo / "msg.txt").write_text("fix: a case\n\n# Zorpcorp\n")
+    r = _git(repo, "commit", "-q", "--allow-empty", *args, check=False)
+    assert r.returncode != 0 and "Zorpcorp" in r.stderr
+
+
+def test_a_name_below_a_scissors_line_given_without_an_editor_is_refused(repo):
+    message = "fix: a case\n\n# " + guard.SCISSORS + "\nZorpcorp"
+    assert _commit(repo, message).returncode != 0
+    assert _commit(repo, message, args=("--no-verify",)).returncode == 0
+    assert "Zorpcorp" in _stored(repo)
+
+
+def _editor(repo, text):
+    """An editor that puts `text` above what git wrote into the message file."""
+    p = repo.parent / "editor.py"
+    p.write_text("import sys\np = sys.argv[1]\nold = open(p).read()\n"
+                 f"open(p, 'w').write({text!r} + old)\n")
+    return {"GIT_EDITOR": f"{sys.executable} {p}"}
+
+
+@pytest.mark.parametrize("config,refused", [
+    ({}, False), ({"commit.cleanup": "strip"}, False), ({"core.commentChar": "#"}, False),
+    ({"commit.cleanup": "whitespace"}, True), ({"commit.cleanup": "verbatim"}, True),
+    ({"commit.cleanup": "scissors"}, True),
+], ids=["unset", "strip", "hash", "whitespace", "verbatim", "scissors"])
+def test_a_comment_line_after_an_editor_is_refused_only_when_git_stores_it(repo, config, refused):
+    for key, value in config.items():
+        _git(repo, "config", key, value)
+    env = _editor(repo, "fix: a case\n\n# Zorpcorp\n")
+    r = _git(repo, "commit", "-q", "--allow-empty", env=env, check=False)
+    assert (r.returncode != 0) is refused, r.stderr
+    _git(repo, "commit", "-q", "--allow-empty", "--no-verify", env=env)
+    assert ("Zorpcorp" in _stored(repo)) is refused
+
+
+@pytest.mark.parametrize("keys,stored,dropped", [
+    (("core.commentString", "core.commentChar"), "; Zorpcorp", "# Zorpcorp"),
+    (("core.commentChar", "core.commentString"), "# Zorpcorp", "; Zorpcorp"),
+], ids=["char-is-last", "string-is-last"])
+def test_the_later_of_the_two_comment_keys_decides_as_in_git(repo, keys, stored, dropped):
+    """Each key holds its own character; the character of the earlier key is stored text."""
+    chars = {"core.commentString": ";", "core.commentChar": "#"}
+    for key in keys:
+        _git(repo, "config", key, chars[key])
+    for line, refused in ((stored, True), (dropped, False)):
+        env = _editor(repo, "fix: a case\n\n" + line + "\n")
+        r = _git(repo, "commit", "-q", "--allow-empty", env=env, check=False)
+        assert (r.returncode != 0) is refused, (line, r.stderr)
+        _git(repo, "commit", "-q", "--allow-empty", "--no-verify", env=env)
+        assert ("Zorpcorp" in _stored(repo)) is refused
+
+
+def test_a_path_in_git_s_own_status_lines_does_not_block_an_edited_message(repo):
+    (repo / "Zorpcorp.txt").write_text("x\n")          # untracked: git lists it as a comment
+    r = _git(repo, "commit", "-q", "--allow-empty", env=_editor(repo, "fix: a case\n"), check=False)
+    assert r.returncode == 0, r.stderr
+    assert "Zorpcorp" not in _stored(repo)
+
+
+def test_a_verbose_diff_does_not_block_an_edited_message(repo):
+    (repo / "note.md").write_text("Zorpcorp\n")
+    _git(repo, "add", "--", "note.md")
+    r = _git(repo, "commit", "-q", "-v", env=_editor(repo, "fix: a case\n"), check=False)
+    assert r.returncode == 0, r.stderr
+    assert "Zorpcorp" not in _stored(repo)
+
+
+def test_a_merge_message_is_judged_whole(repo):
+    _git(repo, "checkout", "-q", "-b", "side")
+    assert _commit(repo, "feat: side").returncode == 0
+    _git(repo, "checkout", "-q", "main")
+    r = _git(repo, "merge", "--no-ff", "-m", "merge side\n\n# Zorpcorp", "side", check=False)
+    assert r.returncode != 0 and "Zorpcorp" in r.stderr
 
 
 def test_judge_separates_block_and_warn(repo):

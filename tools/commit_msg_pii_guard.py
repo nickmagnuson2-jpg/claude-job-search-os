@@ -7,8 +7,12 @@ hand-run sweep before the push caught them. Fixing it then meant rewriting unpus
 history. The pre-push guard scans the files a push carries, not the messages.
 
 Run by tools/hooks/commit-msg, which git calls with the path of the message file.
-Comment lines (core.commentChar, '#' by default) and everything below the scissors line
-are dropped first: git removes them from the final message, and they list staged paths.
+The message is judged as git will store it. With no editor (git commit -m or -F, a merge)
+git stores every line, also one that starts with '#', so every line is judged. After an
+editor git removes the comment lines and what is below the scissors line, which list staged
+paths, so those are dropped, unless the config says that git keeps them.
+Not seen from here: `--cleanup=whitespace` or `verbatim` on the command line together with an
+editor. tools/scan_commit_messages.py (/audit-pii) reads the stored messages.
 
 What blocks: a BLOCK-tier denylist token in the message; a denylist file that exists but
 is empty; a message file that cannot be read.
@@ -31,23 +35,54 @@ import check_public_pii as pii  # noqa: E402
 import precommit_pii_guard as pre  # noqa: E402
 
 SCISSORS = "------------------------ >8 ------------------------"
+AUTO_CHARS = tuple("#;@!$%^&|:")   # what core.commentChar=auto picks from (git builtin/commit.c)
 
 
-def comment_char(root: Path) -> str:
-    """git's core.commentChar, or '#'. 'auto' picks per message, so assume the default."""
-    r = subprocess.run(["git", "config", "--get", "core.commentChar"], cwd=str(root),
+def _config(root: Path, key_regex: str) -> str | None:
+    """The value git uses for the setting: the last one in git's own reading order, or None."""
+    r = subprocess.run(["git", "config", "--get-regexp", key_regex], cwd=str(root),
                        capture_output=True, text=True)
-    value = r.stdout.strip()
-    return value if value and value != "auto" else "#"
+    lines = r.stdout.splitlines()
+    return lines[-1].partition(" ")[2].strip() if lines else None
 
 
-def message_text(raw: str, cc: str = "#") -> str:
-    """The part of the message git keeps: no comment lines, nothing below the scissors."""
+def comment_string(root: Path, env=os.environ) -> str | None:
+    """What git's own lines start with in this message, or None when git stores comment lines.
+
+    git sets GIT_EDITOR to ':' for the hook when it opened no editor. With 'auto' git picks
+    the character per message and the hook is not told which, so no line is dropped."""
+    if env.get("GIT_EDITOR") == ":":
+        return None
+    if _config(root, r"^commit\.cleanup$") not in (None, "default", "strip"):
+        return None
+    value = _comment_setting(root)
+    return None if value in ("", "auto") else value
+
+
+def _comment_setting(root: Path) -> str:
+    """core.commentChar and core.commentString are one setting to git: the later line wins."""
+    value = _config(root, r"^core\.comment(char|string)$")
+    return "#" if value is None else value
+
+
+def scissors_lines(root: Path, env=os.environ) -> tuple[str, ...]:
+    """The exact lines git can write as the scissors line of this message: none without an
+    editor, and one per character that 'auto' can pick."""
+    if env.get("GIT_EDITOR") == ":":
+        return ()
+    value = _comment_setting(root)
+    prefixes = AUTO_CHARS if value == "auto" else (value,)
+    return tuple(f"{p} {SCISSORS}" for p in prefixes if p)
+
+
+def message_text(raw: str, comment: str | None, scissors: tuple[str, ...] = ()) -> str:
+    """The part of the message git stores: nothing below a line that is exactly one of
+    `scissors`, and no line that starts with `comment`."""
     kept = []
-    for line in raw.splitlines():
-        if line.startswith(cc) and SCISSORS in line:
+    for line in raw.split("\n"):
+        if line in scissors:
             break
-        if not line.startswith(cc):
+        if comment is None or not line.startswith(comment):
             kept.append(line)
     return "\n".join(kept)
 
@@ -82,7 +117,7 @@ def main(argv=None) -> int:
         print(f"BLOCKED: commit-msg PII gate could not read the message: {exc}", file=sys.stderr)
         return 1
 
-    result = judge(root, message_text(raw, comment_char(root)))
+    result = judge(root, message_text(raw, comment_string(root), scissors_lines(root)))
     if result["warned"]:
         print("commit-msg PII gate: ordinary words that are also a pipeline company name, in "
               "the message. Check each is the ordinary word: "
