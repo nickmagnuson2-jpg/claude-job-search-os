@@ -42,8 +42,9 @@ def sr(tmp_path, monkeypatch):
 
 
 def _git(repo, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                          check=True).stdout
+                          check=True, env=env).stdout
 
 
 def _commit(repo, files, msg):
@@ -499,6 +500,8 @@ def test_a_term_while_the_processes_start_loses_none_of_them(sr, tmp_path, monke
     (signal.SIGINT, signal.SIGINT, "KeyboardInterrupt")])
 def test_a_signal_while_the_processes_are_stopped_leaves_none_of_them(sr, tmp_path, monkeypatch,
                                                                       first, second, want):
+    # An earlier test file can leave its own SIGINT handler, and a run started with & has none.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
     real, started, kill, sent = subprocess.Popen, [], os.killpg, []
 
     def start(*a, **k):
@@ -524,6 +527,7 @@ def test_a_signal_while_the_processes_are_stopped_leaves_none_of_them(sr, tmp_pa
         ended_by = type(e).__name__
     finally:
         codes = [p.returncode for p in started]
+        signal.signal(signal.SIGINT, before)
         for p in started:
             p.kill()
             p.wait()
