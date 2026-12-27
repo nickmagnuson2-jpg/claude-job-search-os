@@ -255,16 +255,20 @@ def test_lessons_swarm(stem, swarm):
 
 # ---- the CLI opens nothing while refused ------------------------------------------------------
 
+PROMPT = "You are proj-org-122026b, the organizer.\n"
+
+
 def _cli_tree(tmp_path):
     d = tmp_path / "output" / "swarm-122026" / "prompts"
     d.mkdir(parents=True)
-    (d / "ORG-successor-current.txt").write_text("You are the organizer.\n")
+    (d / "ORG-successor-current.txt").write_text(PROMPT)
     return tmp_path / "output" / "swarm-122026"
 
 
 def _main(tmp_path, capsys, monkeypatch, *extra, successor="proj-org-122026b"):
     opened = []
     monkeypatch.setattr(osu.launch_swarm, "open_window", lambda cmd: opened.append(cmd))
+    monkeypatch.setattr(osu, "running", lambda root, session, prompt: None)
     code = osu.main(["--root", str(tmp_path), "--swarm-dir", str(_cli_tree(tmp_path)),
                      "--outgoing", ORG, "--successor", successor, *extra])
     return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1]), opened
@@ -279,7 +283,7 @@ def test_cli_refuses_and_opens_nothing(tmp_path, capsys, monkeypatch):
 def test_cli_opens_the_successor_with_the_swarm_prompt(tmp_path, capsys, monkeypatch):
     takeover(tmp_path, ORG); lesson(tmp_path, f"{ORG}-4c791f", AFTER)
     code, out, opened = _main(tmp_path, capsys, monkeypatch)
-    assert code == 0 and out["status"] == "opened" and len(opened) == 1
+    assert code == 0 and out["status"] == "open" and len(opened) == 1
     assert "-n proj-org-122026b" in opened[0]
     assert "swarm-122026/prompts/ORG-successor-current.txt" in opened[0]
     assert opened[0].startswith(osu.launch_swarm.CLEAN_ENV)
@@ -315,7 +319,7 @@ def test_cli_takes_a_swarm_dir_relative_to_the_root(tmp_path, capsys, monkeypatc
     opened = []
     monkeypatch.setattr(osu.launch_swarm, "open_window", lambda cmd: opened.append(cmd))
     code = osu.main(["--root", str(tmp_path), "--swarm-dir", "output/swarm-122026",
-                     "--outgoing", ORG, "--successor", "x", "--dry-run"])
+                     "--outgoing", ORG, "--successor", "proj-org-122026b", "--dry-run"])
     assert code == 0, capsys.readouterr().out
 
 
@@ -341,6 +345,195 @@ def test_the_script_runs_as_a_program(tmp_path):
                        env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=""), timeout=60)
     assert p.returncode == 1, p.stderr
     assert json.loads(p.stdout)["status"] == "refused"
+
+
+# ---- the opening: open only once the successor answered its prompt (swarm 122626 S4) -----------
+
+def _rec(kind: str, content, **extra) -> dict:
+    return {"type": kind, "message": {"role": kind, "content": content}, **extra}
+
+
+ASKED, ANSWER = _rec("user", PROMPT.strip()), _rec("assistant", [{"type": "text", "text": "Reading."}])
+PEER = _rec("user", "Another Claude session sent a message: are you there?")
+API_ERROR = _rec("assistant", [{"type": "text", "text": "API Error"}], isApiErrorMessage=True)
+NO_PROMPT, NO_ANSWER = "its prompt is not in its transcript", "it has not answered its prompt"
+
+ANSWERED_TABLE = [
+    ("prompt_and_answer", [ASKED, ANSWER], None),
+    ("prompt_as_a_text_block", [_rec("user", [{"type": "text", "text": PROMPT}]), ANSWER], None),
+    ("peer_message_first_then_prompt", [PEER, ANSWER, ASKED, ANSWER], None),
+    ("api_error_then_answer", [ASKED, API_ERROR, ANSWER], None),
+    ("empty_transcript", [], NO_PROMPT),
+    ("only_a_peer_message_answered", [PEER, ANSWER], NO_PROMPT),
+    ("another_prompt_answered", [_rec("user", "You are proj-org-122026."), ANSWER], NO_PROMPT),
+    ("prompt_quoted_in_a_longer_message", [_rec("user", "Read this: " + PROMPT), ANSWER], NO_PROMPT),
+    ("no_answer_yet", [ASKED], NO_ANSWER),
+    ("answer_only_before_the_prompt", [PEER, ANSWER, ASKED], NO_ANSWER),
+    ("only_an_api_error", [ASKED, API_ERROR], NO_ANSWER),
+    ("records_without_a_message", [{"type": "mode"}, {"type": "user", "message": None}, ["x"], ASKED], NO_ANSWER),
+]
+
+
+def _transcript(path: Path, records) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("records,why", [r[1:] for r in ANSWERED_TABLE], ids=[r[0] for r in ANSWERED_TABLE])
+def test_answered(tmp_path, records, why):
+    assert osu.answered(_transcript(tmp_path / "s.jsonl", records), PROMPT) == why
+
+
+def test_answered_without_a_transcript_and_with_a_half_written_line(tmp_path):
+    assert osu.answered(tmp_path / "none.jsonl", PROMPT) == "it has no transcript"
+    path = _transcript(tmp_path / "s.jsonl", [ASKED])
+    path.write_text(path.read_text() + json.dumps(ANSWER)[:30], encoding="utf-8")
+    assert osu.answered(path, PROMPT) == NO_ANSWER
+
+
+def test_answered_skips_a_broken_first_line(tmp_path):
+    path = _transcript(tmp_path / "s.jsonl", [ASKED, ANSWER])
+    path.write_text("{broken\n" + path.read_text(), encoding="utf-8")
+    try:
+        why = osu.answered(path, PROMPT)
+    except UnboundLocalError as exc:
+        why = f"the broken line was not skipped: {exc}"
+    assert why is None
+
+
+SID = "00000000-0000-4000-8000-000000000001"
+
+
+@pytest.mark.parametrize("line,runs", [
+    (f"claude --debug api,hooks --session-id {SID} -n proj-org-2 You are", True),
+    (f"/opt/bin/claude --session-id {SID}", True),
+    (f"claude --session-id {SID}0 -n x", False),
+    (f"claude --session-id {SID.replace('0', '1')} -n x", False),
+    (f"grep -- --session-id {SID}", False),
+    (f"-zsh -c claude --session-id {SID}", False),
+    ("", False)])
+def test_process_runs(monkeypatch, line, runs):
+    monkeypatch.setattr(osu.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": f"launchd\n{line}\n"})())
+    assert osu.process_runs(SID) is runs
+
+
+def test_process_runs_reads_the_real_process_list():
+    assert osu.process_runs(SID.replace("0", "f")) is False
+
+
+@pytest.mark.parametrize("process,records,why", [
+    (True, [ASKED, ANSWER], None),
+    (False, [ASKED, ANSWER], "no process runs with its session id"),
+    (True, [ASKED], NO_ANSWER)])
+def test_running_needs_the_process_and_the_answer(tmp_path, monkeypatch, process, records, why):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(osu, "process_runs", lambda session: process)
+    _transcript(osu.claude_project_dir(tmp_path) / f"{SID}.jsonl", records)
+    assert osu.running(tmp_path, SID, PROMPT) == why
+
+
+def test_a_look_that_fails_is_a_reason_and_no_crash(tmp_path, monkeypatch):
+    def fail(session):
+        raise osu.subprocess.TimeoutExpired("ps", 20)
+    monkeypatch.setattr(osu, "process_runs", fail)
+    assert "could not be checked (TimeoutExpired" in osu.running(tmp_path, SID, PROMPT)
+
+
+class Clock:
+    """time.monotonic and pause without waiting; `answers_at`: when the session starts to run."""
+
+    def __init__(self, monkeypatch, answers_at):
+        self.now, self.answers_at, self.log, self.looks = 0.0, answers_at, [], 0
+        monkeypatch.setattr(osu.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(osu.launch_swarm, "pause", self.pause)
+        monkeypatch.setattr(osu.launch_swarm, "open_window", lambda cmd: self.log.append(cmd))
+        monkeypatch.setattr(osu, "running", self.running)
+
+    def pause(self, seconds):
+        self.now += seconds
+
+    def running(self, root, session, prompt):
+        assert self.log and f"--session-id {session}" in self.log[0], "asked before the window opened"
+        assert prompt == PROMPT
+        self.looks += 1
+        assert self.looks <= osu.WAIT_S, "it looks again without a pause"
+        return None if self.now >= self.answers_at else NO_ANSWER
+
+
+def _open(tmp_path, capsys, successor="proj-org-122026b", outgoing=ORG):
+    takeover(tmp_path, ORG); lesson(tmp_path, f"{ORG}-4c791f", AFTER)
+    code = osu.main(["--root", str(tmp_path), "--swarm-dir", str(_cli_tree(tmp_path)),
+                     "--outgoing", outgoing, "--successor", successor])
+    return code, json.loads(capsys.readouterr().out), osu.swarm_events.read(tmp_path, "opening")
+
+
+@pytest.mark.parametrize("answers_at,code,status,waited", [
+    (0, 0, "open", 0), (8, 0, "open", 8), (osu.WAIT_S, 0, "open", osu.WAIT_S),
+    (osu.WAIT_S + 1, 1, "not open", osu.WAIT_S)])
+def test_opening_is_reported_only_after_the_session_answers(tmp_path, capsys, monkeypatch, answers_at,
+                                                            code, status, waited):
+    clock = Clock(monkeypatch, answers_at)
+    got, out, rows = _open(tmp_path, capsys)
+    assert (got, out["status"], out["waited_s"], len(clock.log)) == (code, status, waited, 1)
+    [row] = rows
+    assert {k: row[k] for k in ("stem", "outgoing", "successor", "session", "result", "waited_s")} == {
+        "stem": STEM, "outgoing": ORG, "successor": "proj-org-122026b", "session": out["session"],
+        "result": status, "waited_s": waited}
+    assert row["prompt_sha"] == osu.swarm_events.prompt_sha(PROMPT)
+    assert row["prompt_path"].endswith("output/swarm-122026/prompts/ORG-successor-current.txt")
+    assert row.get("why") == out.get("why") == (None if status == "open" else NO_ANSWER)
+
+
+@pytest.mark.parametrize("error", [osu.subprocess.CalledProcessError(1, "osascript"), OSError("no osascript")])
+def test_a_window_that_cannot_be_asked_for_is_a_not_open_row(tmp_path, capsys, monkeypatch, error):
+    Clock(monkeypatch, 0)
+
+    def fail(cmd):
+        raise error
+    monkeypatch.setattr(osu.launch_swarm, "open_window", fail)
+    code, out, [row] = _open(tmp_path, capsys)
+    assert code == 1 and out["status"] == row["result"] == "not open"
+    assert type(error).__name__ in row["why"]
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), osu.swarm_events.EventError("x")])
+def test_an_open_successor_without_a_row_is_said_and_fails(tmp_path, capsys, monkeypatch, error):
+    Clock(monkeypatch, 0)
+
+    def fail(*a, **k):
+        raise error
+    monkeypatch.setattr(osu.swarm_events, "append", fail)
+    code, out, rows = _open(tmp_path, capsys)
+    assert code == 1 and out["status"] == "open" and str(error) in out["row_not_written"] and rows == []
+
+
+@pytest.mark.parametrize("prompt,successor,named", [
+    ("You are org-2.", "org-2", True), ("You are Org-2, next", "org-2", True), ("org-2", "ORG-2", True),
+    ("You are org-20.", "org-2", False), ("You are org-2-1", "org-2", False), ("my-org-2", "org-2", False),
+    ("Your name is the one in your window's -n argument.", "org-2", False), ("You are orgx2", "org.2", False)])
+def test_names(prompt, successor, named):
+    assert osu.names(prompt, successor) is named
+
+
+def test_a_prompt_for_another_successor_is_refused_before_a_window_opens(tmp_path, capsys, monkeypatch):
+    """A successor was once opened with the prompt of an earlier organizer."""
+    clock = Clock(monkeypatch, 0)
+    code, out, rows = _open(tmp_path, capsys, successor="proj-org-122026c")
+    assert code == 1 and out["status"] == "refused" and clock.log == [] and rows == []
+    assert "does not contain the name proj-org-122026c" in out["reasons"][0]
+    assert "add the line: You are proj-org-122026c" in out["reasons"][0]
+
+
+@pytest.mark.parametrize("org", ["Proj-Org-122026", "PROJ-ORG-122026"])
+@pytest.mark.parametrize("start", ["takeover", "launch"])
+def test_the_outgoing_name_compares_without_case(tmp_path, org, start):
+    """swarm_lessons_write stores only lowercase session names."""
+    takeover(tmp_path, org) if start == "takeover" else launch(tmp_path)
+    lesson(tmp_path, f"{ORG}-4c791f", AFTER)
+    assert osu.handover_problems(tmp_path, STEM, org) == []
+    takeover(tmp_path, org.lower(), at="2026-12-21T04:00:00+00:00")
+    assert osu.handover_problems(tmp_path, STEM, org), "a takeover under the other spelling was not read"
 
 
 # ---- one definition ------------------------------------------------------------------------

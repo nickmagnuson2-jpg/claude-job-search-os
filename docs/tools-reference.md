@@ -158,8 +158,8 @@ Added 2026-11-21. owner ruling, 2026-11-18: no PRs; one command and one Touch ID
 as merge commits on GitHub main. The check mode runs from any checkout of the repo (it finds each
 branch's worktree, and runs the audit, PII and suite checks from the main checkout's `tools/`
 wherever it is called); `--merge-push` is run from the main checkout. It never fetches, never
-pushes and never rebases; it prints the commands the user runs with `!`. `--suite` only checks that a
-suite record exists for the tip: run `tools/suite_record.py run --branch "$(cat -- <file:branch>)"` first.
+pushes and never rebases; it prints the commands the user runs with `!`. A push gets one full suite,
+on the joined tip of its branches; a branch needs none of its own.
 
 - **`land_branch.py <branch> ... [--suite] [--json]`** checks each branch and writes nothing
   (git objects aside): its worktree is clean, its upstream is not main, it merges cleanly against
@@ -167,11 +167,16 @@ suite record exists for the tip: run `tools/suite_record.py run --branch "$(cat 
   checkout's hook and gate judge every branch, never the branch's own copy; `own_gate` and a
   note report when the branch's own gate would block a per-branch push), it has a clean `/audit-pii`
   record, the main checkout's copy of `tests/scripts/test_tools_documented.py` passes on its merged
-  tree (a tool with no docs line is held here, before any suite), and (`--suite`) a suite record. Conflicts between two named branches are reported with a
+  tree (a tool with no docs line is held here, before any suite), and the joined tip of the named
+  branches has a suite PASS row. It never runs a suite: after the joined run it finds that run's row
+  for the same branches, and it refuses once GitHub main or a tip has moved. A branch that lacks only
+  that row says so in a note. A branch that is ready through the joined row gets no push command of
+  its own, because the hook would refuse it. `--suite` also asks for a row of each branch's own
+  merged tree. Conflicts between two named branches are reported with a
   merge order but do not make a branch not ready. Exit 0 when every branch is ready, 1 otherwise,
   2 for a usage error.
-- **`land_branch.py --merge-push <branch> ...`** builds every ready branch into one chain of merge
-  commits on GitHub main's exact sha (`tools/merge_chain.py`) and prints one push. Each merge
+- **`land_branch.py --merge-push <branch> ...`** builds every ready branch, and every branch that lacks
+  only a suite PASS row, into one chain of merge commits on GitHub main's exact sha (`tools/merge_chain.py`) and prints one push. Each merge
   message is the branch's reviewed description at `output/landing-descriptions/<branch>.md`: a
   title of at most 72 characters, a blank line, a body, and the Claude Code footer as the last
   line, with no em dash and no denylist hit. The only conflict it resolves is
@@ -195,10 +200,29 @@ suite record exists for the tip: run `tools/suite_record.py run --branch "$(cat 
   run: verdict `pass`, or `fail`, `timeout`, `interrupted` or `refused` with the failing test ids
   and the path of the kept log. Only a `pass` row counts at landing. A run that returns a push
   line, dry or real, also writes a `push_line_built` row to `output/swarm-events.jsonl`.
-- **Suites and the heavy-job gate:** while the gate is on, each suite `land_branch.py` starts
-  (per-branch and chain) holds a `heavy_grant.py` row for its worktree, renewed while the suite
-  runs and released when it ends. Pass `--jobs 2` then: `heavy_grant.py` refuses a third suite at
-  once, and that suite's branch is held for the run.
+- **The suite and the heavy-job gate:** while the gate is on, the suite `land_branch.py` starts
+  holds a `heavy_grant.py` row for the main checkout, renewed while the suite runs and released
+  when it ends. When `heavy_grant.py` refuses it, no suite starts and no push line is made.
+- **Red joined run: find the branch.** The report's JSON has `base` and `chain_tip`; the newest row
+  of `tools/.suite-ledger.jsonl` has the failing test ids and the log. No failure is waived. Below,
+  DIR is a new path you choose outside the repo, CHAIN_TIP and BASE are the two shas of the report,
+  and TEST_FILE is the file part of a failing test id.
+  1. Make a throwaway worktree of the joined tip:
+     `git worktree add --detach DIR CHAIN_TIP`
+  2. In it, run the failing test file alone. If it fails, run it on `base` too: a failure there is
+     main's, and main is repaired first.
+  3. If it fails on the joined tip and passes on `base`, let git halve the merges. Each step runs one
+     file, not the suite:
+     `git -C DIR bisect start --first-parent CHAIN_TIP BASE`, then
+     `git -C DIR bisect run sh -c 'test ! -e "$1" || PYTHONIOENCODING=utf-8 python3 -m pytest -q -p no:cacheprovider "$1"' sh TEST_FILE`.
+     The first bad commit is a merge, and its `Merge-push:` line names the branch.
+  4. Run the landing command again without that branch and without every branch that contains its tip
+     (`git merge-base --is-ancestor`). Leave it out until its tip changes.
+  5. If the file passes alone on the joined tip, the failure needs the full run. Run the landing
+     command once more. If it fails again, go back to the last set of branches that passed (the newest
+     `push_line_built` row in `output/swarm-events.jsonl`; main alone when there is none) and add the
+     other branches in halves, one joined run per half, until the half that fails is one branch.
+  6. Remove the worktree: `git worktree remove --force DIR`
 - **A running suite:** `suite_record.py status` (with `--branch`, for one branch) prints
   `progress`: percent done, tests passed and the ids of failed tests. To stop a suite, send TERM to
   the `pid` it names; pytest ends with it and the lock is free. Without `--timeout`, a run may take

@@ -27,6 +27,15 @@ next item in the main checkout's data/workstreams/, as workstream_write.py add-n
 `done FILE --list` print it). Both are kept on the row as root_cause and next_item; a later
 fixed or rejected removes them. Rows parked before this have neither and stay valid.
 
+A P0 IS REJECTED ONLY WHEN THE OTHER MODEL FAMILY AGREES (RULING Q111; built 2026-12-26).
+`set --disposition rejected` on a P0 also needs --agreed-by RUN.CLAIM: a claim, sent with
+`codex_verify.py --claim`, that a review of another family marked RIGHT. The wording is fixed
+(rejection_claim) and the refusal prints it. RUN is the number in the MAIN checkout's ledger
+from any checkout, because every review is mirrored there. The row keeps agreed_by and
+agreed_family. Before this, parking a P0 needed the user and rejecting it needed any reason: 4
+of 12 rejected P0s were true. Known, chosen or less serious is a reason to park. Limit: the
+reviewer judges the tree it reads, which may be newer than the one the finding was raised on.
+
 A disposition ALWAYS carries a reason. An allowlist without justification is how a
 gate decays back into "green means done", so --why is required and may not be blank.
 
@@ -103,7 +112,9 @@ LEGACY_ACCEPTOR = "legacy-2026-10-14"
 # What set/accept write on a finding: copied verbatim onto main's mirror, never recomputed,
 # so the two copies cannot differ by a timestamp. A field absent here is removed there.
 PARK_FIELDS = ("root_cause", "next_item")      # only on a park
-MIRRORED_FIELDS = ("disposition", "why", "dispositioned") + PARK_FIELDS + ACCEPT_FIELDS
+AGREE_FIELDS = ("agreed_by", "agreed_family")  # only on a rejected P0
+MIRRORED_FIELDS = (("disposition", "why", "dispositioned") + PARK_FIELDS + AGREE_FIELDS
+                   + ACCEPT_FIELDS)
 
 
 def ledger_path(repo_root: Path) -> Path:
@@ -187,6 +198,7 @@ def collect(repo_root: Path, only_open: bool = False,
             "root_cause": f.get("root_cause"),
             "next_item": f.get("next_item"),
             "accepted_by": f.get("accepted_by"),
+            "agreed_by": f.get("agreed_by"),
         })
     return out
 
@@ -313,7 +325,7 @@ def worktree_command(row: dict, fid: str, verb_args: list[str]) -> str:
 
 
 def _edit_finding(repo_root: Path, addr: str, apply, verb_args: list[str] | None = None) -> dict:
-    """Resolve `addr` to exactly one finding and let `apply(finding)` change it in place,
+    """Resolve `addr` to exactly one finding and let `apply(finding, row)` change it in place,
     under the ledger lock. `apply` raises to abort; nothing is written on any error.
     Returns {"row": a copy of the edited row, "lines": the ledger's run count}, from which
     the mirror reads the run's identity and checks main's recorded positions.
@@ -386,7 +398,7 @@ def _edit_finding(repo_root: Path, addr: str, apply, verb_args: list[str] | None
                 f"run {run_no} has {len(matches)} findings with id {fid!r}, so {addr!r} "
                 f"does not identify one record. Fix the duplicate ids in the ledger row "
                 f"before dispositioning it.")
-        apply(matches[0])
+        apply(matches[0], row)
         ident["row"] = json.loads(json.dumps(row))      # a copy: the identity is read later
         ident["lines"] = len(lines)
         lines[run_no - 1] = json.dumps(row, ensure_ascii=False)
@@ -402,7 +414,8 @@ def _edit_finding(repo_root: Path, addr: str, apply, verb_args: list[str] | None
 def set_args(disposition: str, why: str, fields: dict) -> list[str]:
     """The options of a `set`, for a command that is printed to be run again."""
     args = ["--disposition", disposition, "--why", why]
-    for flag, key in (("--root-cause", "root_cause"), ("--next-item", "next_item")):
+    for flag, key in (("--root-cause", "root_cause"), ("--next-item", "next_item"),
+                      ("--agreed-by", "agreed_by")):
         if fields.get(key):
             args += [flag, fields[key]]
     return args
@@ -444,9 +457,72 @@ def check_park(repo_root: Path, addr: str, root_cause: str | None, next_item: st
                      + (f" No readable next block in: {', '.join(unread)}" if unread else ""))
 
 
+def rejection_claim(row: dict, finding: dict) -> str:
+    """The one claim whose RIGHT verdict lets this P0 be rejected, on one line.
+
+    It names the review as well as the defect, so an answer about one finding is never read
+    as an answer about another. The second sentence is there because 4 rejected P0s were
+    true and had been called known, chosen or already on main."""
+    text = (f"The defect described here does not exist. It would still exist if it were known, "
+            f"chosen, already on main or less serious than P0. The defect: "
+            f"{finding.get('location') or 'no location'}: {finding.get('summary')} "
+            f"(finding {finding.get('id')} of {row.get('report')}, {row.get('recorded')})")
+    return " ".join(text.split())
+
+
+def check_agreement(repo_root: Path, addr: str, row: dict, finding: dict,
+                    agreed_by: str | None) -> dict:
+    """The AGREE_FIELDS of a rejected P0, or ValueError with both ways out.
+
+    Families are read through cross_model_gate, so this and the push gate count one provider
+    the same way, and the family that wrote the work agrees only in its stand-in window."""
+    import cross_model_gate as gate
+    from vault_paths import main_checkout
+    claim = rejection_claim(row, finding)
+
+    def refuse(problem: str) -> ValueError:
+        return ValueError(
+            f"{addr} is a P0: {problem}. Rejecting it needs --agreed-by <run>.<claim number>: "
+            f"the run in the main checkout's ledger of a review by another model family that "
+            f"marked the claim below RIGHT. Ask for it with:\n"
+            f"PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --model <codex|grok> "
+            f'--target "$(cat -- <file:target>)" --paths "$(cat -- <file:path>)" '
+            f'--claim "$(cat -- <file:claim>)"\n'
+            f"If the defect is real, park it with:\n{park_command(addr)}\nThe claim: {claim}")
+
+    if agreed_by is None:
+        raise refuse("no agreeing review was named")
+    try:
+        run_no, number = parse_addr(agreed_by)
+    except ValueError as exc:
+        raise refuse(f"--agreed-by: {exc}") from exc
+    lines = read_lines(ledger_path(Path(main_checkout(Path(repo_root)))))
+    try:
+        review = json.loads(lines[run_no - 1])
+    except (IndexError, json.JSONDecodeError):
+        review = None
+    if not isinstance(review, dict):
+        raise refuse(f"the main ledger has no readable review at run {run_no}")
+    asked = next((c for c in review.get("claims") or [] if str(c.get("claim")) == number), None)
+    if asked is None:
+        raise refuse(f"run {run_no} was asked no claim {number}")
+    if not gate.row_is_usable(review):
+        raise refuse(f"the review at run {run_no} did not finish")
+    family = gate.row_model(review)
+    if family == gate.row_model(row):
+        raise refuse(f"run {run_no} is by {family}, the same model family that raised it")
+    if family == gate.AUTHOR_FAMILY and not gate.fable_standin_active():
+        raise refuse(f"run {run_no} is by {family}, the family that wrote the work")
+    if " ".join(str(asked.get("text")).split()) != claim:
+        raise refuse(f"claim {agreed_by} is not the claim about this finding")
+    if asked.get("verdict") != "RIGHT":
+        raise refuse(f"claim {agreed_by} was answered {asked.get('verdict') or 'with no verdict'}")
+    return {"agreed_by": f"{run_no}.{number}", "agreed_family": family}
+
+
 def set_disposition(repo_root: Path, addr: str, disposition: str, why: str,
                     force: bool = False, root_cause: str | None = None,
-                    next_item: str | None = None) -> dict:
+                    next_item: str | None = None, agreed_by: str | None = None) -> dict:
     """Write one disposition. Returns the updated finding.
 
     Raises KeyError if the address does not resolve, ValueError on a bad input or on
@@ -465,7 +541,7 @@ def set_disposition(repo_root: Path, addr: str, disposition: str, why: str,
         park = {}
     captured: dict = {}
 
-    def _apply(target: dict) -> None:
+    def _apply(target: dict, row: dict) -> None:
         existing = (target.get("disposition") or "").strip()
         if existing and not force:
             accepted = (f" It is ACCEPTED by {target.get('accepted_by')}: --force also "
@@ -475,26 +551,33 @@ def set_disposition(repo_root: Path, addr: str, disposition: str, why: str,
                 f"{accepted} "
                 "Silently flipping a recorded decision is how the record stops meaning "
                 "anything.")
+        agree = {}
+        if disposition == "rejected" and str(target.get("severity") or "") == "P0":
+            agree = check_agreement(repo_root, addr, row, target, agreed_by)
+        elif agreed_by is not None:
+            raise ValueError("--agreed-by goes with --disposition rejected on a P0 only")
 
         target["disposition"] = disposition
         target["why"] = why.strip()
         target["dispositioned"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         # An acceptance was given for the decision it was given on. Any new decision,
         # including parking again, needs a new one.
-        for k in ACCEPT_FIELDS + PARK_FIELDS:
+        for k in ACCEPT_FIELDS + PARK_FIELDS + AGREE_FIELDS:
             target.pop(k, None)
-        target.update(park)
+        target.update({**park, **agree})
         captured["fields"] = {k: target[k] for k in MIRRORED_FIELDS if k in target}
         captured["result"] = {
             "addr": addr, "severity": target.get("severity"),
             "summary": target.get("summary"), "disposition": disposition,
-            "why": target["why"], **park, "dispositioned": target["dispositioned"]}
+            "why": target["why"], **park, **agree,
+            "dispositioned": target["dispositioned"]}
 
     # One hold of this ledger's lock across the write AND the main update (Codex
     # findings-durable r1 F1): otherwise a second session can write and mirror in between,
     # and this call's older fields then overwrite main. The lock is reentrant, and only
     # this path nests a main lock inside a worktree lock, so the order is always the same.
-    verb = ["set", *set_args(disposition, why.strip(), park)] + (["--force"] if force else [])
+    verb = ["set", *set_args(disposition, why.strip(), {**park, "agreed_by": agreed_by}),
+            *(["--force"] if force else [])]
     with inbox_lock.file_lock(ledger_path(repo_root)):
         return _with_mirror(repo_root, addr, _edit_finding(repo_root, addr, _apply, verb),
                             captured)
@@ -511,7 +594,7 @@ def accept(repo_root: Path, addr: str, why: str, by: str = "owner") -> dict:
         raise ValueError("--why is required and may not be blank")
     captured: dict = {}
 
-    def _apply(target: dict) -> None:
+    def _apply(target: dict, _row: dict) -> None:
         if str(target.get("severity") or "") != "P0":
             raise ValueError(f"{addr} is {target.get('severity')!r}; only a P0 blocks, "
                              "so only a P0 needs accepting")
@@ -668,6 +751,9 @@ def main(argv=None) -> int:
                        help="parked only, required: one sentence on what produced the fault")
     p_set.add_argument("--next-item", default=None,
                        help="parked only, required: the id of the open next item that fixes it")
+    p_set.add_argument("--agreed-by", default=None,
+                       help="rejected P0 only, required: <run>.<claim number> in the main ledger, "
+                            "the claim another model family marked RIGHT")
     p_set.add_argument("--force", action="store_true",
                        help="overwrite an existing disposition")
 
@@ -698,7 +784,8 @@ def main(argv=None) -> int:
         if args.cmd == "accept":
             return accept(at, addr, args.why)
         return set_disposition(at, addr, args.disposition, args.why, force=args.force,
-                               root_cause=args.root_cause, next_item=args.next_item)
+                               root_cause=args.root_cause, next_item=args.next_item,
+                               agreed_by=args.agreed_by)
 
     try:
         try:

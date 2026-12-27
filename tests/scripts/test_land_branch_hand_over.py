@@ -309,7 +309,6 @@ def gated(mp, monkeypatch, tmp_path):
     monkeypatch.setenv("LB_DONE", str(tmp_path / "done.txt"))
     for k in ("LB_FAIL", "LB_SLEEP"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr(lb, "SUITE_POLL_S", 0.05)
     monkeypatch.setattr(lb, "capacity_reading",
                         lambda: {"slots": 2, "mem_free_pct": 60, "load1": 1.0})
     hg.gate_on(root, until=hg._now() + timedelta(hours=2), by="org")
@@ -325,25 +324,15 @@ def _landing(gated, monkeypatch):
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_suite_holds_its_grant_until_it_ends_and_leaves_none(gated, monkeypatch, fails):
-    wt, root = _landing(gated, monkeypatch)
+    _, root = _landing(gated, monkeypatch)
     if fails:
         monkeypatch.setenv("LB_FAIL", "1")
     rep = run_mp(gated, ["one"])
     assert rep["ok"] is not fails
     held = [s["held"] for s in gated["seen"]()]
-    assert held == ([[wt]] if fails else [[wt], [root]])      # the branch suite, then the chain's
+    assert held == [[root]]                              # one suite, the joined tip's
     assert hg.in_force(root, "suite") == []
     assert all(r["minutes"] == hg.MAX_MINUTES for r in hg.read_grants(root) if "minutes" in r)
-
-
-def test_a_branch_grant_ends_before_the_next_suite_starts(gated, monkeypatch):
-    one, tip1 = ready_branch(gated, "one", {"one.py": "x = 1\n"})
-    two, tip2 = ready_branch(gated, "two", {"two.py": "y = 2\n"})
-    monkeypatch.setenv("LB_TIPS", json.dumps({"one": tip1, "two": tip2}))
-    rep = run_mp(gated, ["one", "two"], jobs=1)
-    assert rep["ok"], rep
-    assert [s["held"] for s in gated["seen"]()] == [
-        [str(Path(d).resolve())] for d in (one, two, gated["root"])]
 
 
 def test_no_grant_is_written_while_the_gate_is_off(gated, monkeypatch):
@@ -362,39 +351,12 @@ def _others(root, tmp_path, n):
 
 def test_a_full_cap_starts_no_chain_suite(gated, monkeypatch, tmp_path):
     _, root = _landing(gated, monkeypatch)
-    monkeypatch.setattr(lb, "start_branch_suites", lambda *a, **k: {})
     _others(gated["root"], tmp_path, hg.MAX_CONCURRENT)
     rep = run_mp(gated, ["one"])
     assert rep["push_line"] is None
     assert "the limit is 2 at once for suite" in rep["refusals"][0]
     assert not Path(os.environ["LB_SEEN"]).exists()
     assert len(hg.in_force(root, "suite")) == 2         # the other holders' grants are untouched
-
-
-def test_an_interrupt_ends_the_suite_before_its_grant(gated, monkeypatch):
-    wt, root = _landing(gated, monkeypatch)
-    monkeypatch.setenv("LB_SLEEP", "30")
-    polls, suites, ended = [], [], []
-
-    class Popen(subprocess.Popen):
-        def __init__(self, args, *a, **k):
-            super().__init__(args, *a, **k)
-            if "run" in args and "--branch" in args:
-                suites.append(self)
-    release = hg.release
-    monkeypatch.setattr(subprocess, "Popen", Popen)
-    monkeypatch.setattr(hg, "release", lambda *a, **k: ended.append(
-        [p.poll() is not None for p in suites]) or release(*a, **k))
-
-    def stop():
-        polls.append(hg.in_force(root, "suite"))
-        raise KeyboardInterrupt
-    monkeypatch.setattr(lb, "poll_sleep", stop)
-    with pytest.raises(KeyboardInterrupt):
-        run_mp(gated, ["one"])
-    assert [r["worktree"] for r in polls[0]] == [wt]
-    assert ended == [[True]]                             # the suite had exited at the release
-    assert hg.in_force(root, "suite") == []
 
 
 def _wait_for(cond, secs=10):

@@ -14,9 +14,12 @@ Two failure modes have already cost real work and are pinned here.
    back to being something a human has to remember, which is where it failed before.
 """
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -3208,6 +3211,53 @@ def test_a_sweep_that_checked_nothing_or_failed_does_not_pass(sweeping, sends, p
     assert _dispatch(root, "t") == cv.ROUND_CAP_RC
 
 
+WIDE = "# git ls-files\n"       # makes a test file repo-wide
+OK, BAD = "def test_a():\n    pass\n", "def test_a():\n    assert False\n"
+EMPTY = "X = 1\n"
+SKIPPED = "import pytest\npytest.skip('no', allow_module_level=True)\n"
+
+
+@pytest.mark.parametrize("files,timed,missing", [
+    ({"test_w1.py": EMPTY}, (), ["test_w1.py"]),                          # a process of its own
+    ({"test_w1.py": EMPTY, "test_w2.py": OK, "test_w3.py": OK}, (), ["test_w1.py"]),
+    ({"test_w1.py": EMPTY}, ("test_w1.py",), ["test_w1.py"]),             # alone in the quick group
+    ({"test_w1.py": SKIPPED}, (), []),
+    ({"test_w1.py": SKIPPED, "test_w2.py": OK, "test_w3.py": OK}, (), []),
+], ids=["empty alone", "empty beside others", "empty in the quick group", "skipped alone",
+        "skipped beside others"])
+def test_a_listed_file_without_a_result_fails_the_sweep(sweeping, files, timed, missing):
+    root, git = sweeping
+    _commit_tests(root, git, {k: WIDE + v for k, v in files.items()})
+    if timed:
+        _timed(root, {_t(k): 1 for k in timed})
+    assert _sweep(root) == (1 if missing else 0)
+    row = json.loads(cv.sweep_ledger(root).read_text().splitlines()[-1])
+    assert row["pytest"]["counts"]["passed"] >= 1 and row["pytest"]["rc"] == 0
+    assert row["pytest"]["not_run"] == [_t(k) for k in missing]
+    assert row["passed"] is (not missing)
+
+
+def test_a_run_that_ends_itself_with_exit_code_0_does_not_pass(sweeping):
+    root, git = sweeping
+    _commit_tests(root, git, {
+        "test_w0.py": WIDE + "import pytest\ndef test_a():\n    pytest.exit('x', returncode=0)\n",
+        **{f"test_w{i}.py": WIDE + OK for i in range(1, 9)}})
+    assert _sweep(root) == 1
+    row = json.loads(cv.sweep_ledger(root).read_text().splitlines()[-1])
+    assert row["pytest"]["rc"] == 0 and row["pytest"]["counts"]["passed"] >= 1
+    assert len(row["pytest"]["not_run"]) > 1                # the files after it in its process
+
+
+@pytest.mark.parametrize("text", [
+    "import nothing_of_this_name\n", BAD, "class TestIt:\n    def test_a(self):\n        assert False\n",
+], ids=["broken at import", "a function", "in a class"])
+def test_a_file_with_a_failure_has_a_result_and_no_time(sweeping, text):
+    root, git = sweeping
+    _commit_tests(root, git, {"test_w1.py": WIDE + text})
+    got = cv._sweep_pytest(root, [_t("test_w1.py")])
+    assert got["rc"] != 0 and got["seconds"] == {} and got["not_run"] == []
+
+
 def test_a_preview_that_did_not_run_records_why(sweeping):
     root, git = sweeping
     (root / "tools" / "land_branch.py").write_text("raise SystemExit('no json')\n")
@@ -3296,7 +3346,8 @@ def test_one_failing_shard_fails_the_sweep(sweeping, bad):
     d = root / "tests" / "scripts"
     names = [f"test_s{i}.py" for i in range(3)]
     for n in names:
-        (d / n).write_text(f"def test_a():\n    assert {n != bad}\n")
+        (d / n).write_text(f"{WIDE}def test_a():\n    assert {n != bad}\n")
+    _timed(root, {f"tests/scripts/{n}": 1 for n in names})      # the quick group runs to its end
     got = cv._sweep_pytest(root, [f"tests/scripts/{n}" for n in names])
     assert got["rc"] == 1 and got["counts"]["failed"] == 1 and got["counts"]["passed"] == 2
     assert len(got["failing"]) == 1 and bad[:-3] in got["failing"][0]
@@ -3324,18 +3375,23 @@ def test_a_sweep_past_its_time_limit_has_no_pass(sweeping, monkeypatch):
     assert cv.sweep_passed({"pytest": got, "preview": {"ran": True}}) is False
 
 
-@pytest.mark.parametrize("rc,counts,ran,passed", [
-    (0, {"passed": 2, "failed": 0, "errors": 0}, True, True),
-    (2, {"passed": 2, "failed": 0, "errors": 0}, True, False),
-    (None, {"passed": 2, "failed": 0, "errors": 0}, True, False),
-    (0, {"passed": 0, "failed": 0, "errors": 0}, True, False),
-    (0, {"passed": 2, "failed": 1, "errors": 0}, True, False),
-    (0, {"passed": 2, "failed": 0, "errors": 1}, True, False),
-    (0, None, True, False),
-    (0, {"passed": 2, "failed": 0, "errors": 0}, False, False),
+GOOD = {"passed": 2, "failed": 0, "errors": 0}
+
+
+@pytest.mark.parametrize("rc,counts,ran,not_run,passed", [
+    (0, GOOD, True, [], True),
+    (2, GOOD, True, [], False),
+    (None, GOOD, True, [], False),
+    (0, {**GOOD, "passed": 0}, True, [], False),
+    (0, {**GOOD, "failed": 1}, True, [], False),
+    (0, {**GOOD, "errors": 1}, True, [], False),
+    (0, None, True, [], False),
+    (0, GOOD, False, [], False),
+    (0, GOOD, True, ["tests/test_x.py"], False),
+    (0, GOOD, True, None, False),
 ])
-def test_each_part_of_a_sweep_can_fail_it_alone(rc, counts, ran, passed):
-    row = {"pytest": {"rc": rc, "counts": counts}, "preview": {"ran": ran}}
+def test_each_part_of_a_sweep_can_fail_it_alone(rc, counts, ran, not_run, passed):
+    row = {"pytest": {"rc": rc, "counts": counts, "not_run": not_run}, "preview": {"ran": ran}}
     assert cv.sweep_passed(row) is passed
 
 
@@ -3448,3 +3504,245 @@ def test_target_is_still_required_without_sweep(capsys):
     with pytest.raises(SystemExit) as e:
         cv.main(["--model", "codex"])
     assert e.value.code == 2 and "--target" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- the sweep stops early (S2, 1226)
+def _timed(root, seconds, **extra):
+    _write_rows(cv.sweep_ledger(root), [{"tree": "%040x" % 7, "passed": False,
+                                         "seconds": seconds, **extra}])
+
+
+def _commit_tests(root, git, files):
+    for name, text in files.items():
+        (root / "tests" / "scripts" / name).write_text(text)
+    git("add", ".")
+    git("commit", "-qm", "test files")
+
+
+def _t(name):
+    return f"tests/scripts/{name}"
+
+
+SLEEPS = "import time\ndef test_a():\n    time.sleep(20)\n"
+
+
+@pytest.mark.parametrize("name,seconds,quick", [
+    ("no times at all: nothing is quick", {}, ""),
+    ("a file without a time is slow", {"a": 1, "b": 2}, "ab"),
+    ("20 seconds is quick, more is not", {"a": 20, "b": 20.1, "c": 1, "d": 1}, "acd"),
+    ("a selected file is never quick", {"a": 1, "z": 1}, "a"),
+])
+def test_which_files_are_quick(tmp_path, name, seconds, quick):
+    d = tmp_path / "tests" / "scripts"
+    d.mkdir(parents=True)
+    for c in "abcd":
+        (d / f"test_{c}.py").write_text(WIDE)
+    (d / "test_z.py").write_text("")
+    tests = [_t(f"test_{c}.py") for c in "zdcba"]
+    got = cv.sweep_groups(tmp_path, tests, {_t(f"test_{c}.py"): s for c, s in seconds.items()})
+    assert got[0] == [_t(f"test_{c}.py") for c in "dcba" if c in quick]
+    assert got[1] == [_t(f"test_{c}.py") for c in "dcba" if c not in quick] + [_t("test_z.py")]
+
+
+def test_the_quick_group_is_capped_by_its_total(tmp_path):
+    """71 files of just under 20 seconds each over 2 processes would run for 12 minutes."""
+    d = tmp_path / "tests" / "scripts"
+    d.mkdir(parents=True)
+    tests = [_t(f"test_{i:02}.py") for i in range(71)]
+    for t in tests:
+        (tmp_path / t).write_text(WIDE)
+    quick, rest = cv.sweep_groups(tmp_path, tests, {t: 19 + i / 100 for i, t in enumerate(tests)})
+    assert quick == tests[:25] and rest == tests[25:]        # 25 * ~19.1 s <= 2 * 240 s
+
+
+def test_shards_are_balanced_by_time_as_soon_as_one_file_has_one(sweeping):
+    """A new file has no time yet."""
+    root, _git_ = sweeping
+    d = root / "tests" / "scripts"
+    names = [_t(f"test_s{i}.py") for i in range(3)]
+    for i, n in enumerate(names):
+        (root / n).write_text("#" * (300 if i == 0 else 1))
+    times = dict(zip(names, (1, 5, 9)))
+    assert cv.sweep_shards(root, names, 2, times) == [[names[2]], names[:2]]
+    del times[names[2]]                                      # counts as 3, the mean of the others
+    assert cv.sweep_shards(root, names, 2, times) == [[names[1]], [names[0], names[2]]]
+    assert cv.sweep_shards(root, names, 2, {"another.py": 1}) == [[names[0]], names[1:]]  # by size
+
+
+@pytest.mark.parametrize("row,known", [
+    ({"seconds": {"f": 3}}, {"f": 3}), ({}, {}), ({"seconds": None}, {}), ({"seconds": [1]}, {}),
+    ({"seconds": {"f": "3"}}, {}), ({"seconds": {"f": True}}, {}), ({"seconds": {"f": -1}}, {}),
+])
+def test_recorded_times_of_any_shape_are_read(tmp_path, row, known):
+    _branch_repo(tmp_path)
+    _write_rows(cv.sweep_ledger(tmp_path), [row])
+    assert cv.sweep_seconds(tmp_path) == known
+
+
+def test_the_newest_time_of_each_file_counts(tmp_path):
+    _branch_repo(tmp_path)
+    _write_rows(cv.sweep_ledger(tmp_path), [{"seconds": {"f": 3, "g": 4}}, {"seconds": {"f": 5}}])
+    assert cv.sweep_seconds(tmp_path) == {"f": 5, "g": 4}
+
+
+def test_a_passing_sweep_records_its_times(sweeping, capsys):
+    root, git = sweeping
+    _commit_tests(root, git, {
+        "test_wide.py": WIDE + "import time\nclass TestIt:\n    def test_a(self):\n"
+                               "        time.sleep(0.3)\n"})
+    _timed(root, {_t("test_wide.py"): 1})
+    assert _sweep(root) == 0
+    row = json.loads(cv.sweep_ledger(root).read_text().splitlines()[-1])
+    assert set(row["seconds"]) == set(row["tests"])
+    assert 0.3 <= row["seconds"][_t("test_wide.py")] < 20
+    assert row["seconds"][_t("test_wide.py")] <= row["duration_s"] < 60
+    assert row["pytest"]["counts"]["passed"] == 2
+    assert (row["pytest"]["stopped"], row["pytest"]["not_run"]) == (None, [])
+    err = capsys.readouterr().err
+    assert err.index("quick group, 1 of 2") < err.index("rest group, 1 of 2")
+
+
+def test_a_failure_in_the_quick_group_lets_it_end_and_skips_the_rest(sweeping, capsys):
+    root, git = sweeping
+    _commit_tests(root, git, {"test_w1.py": WIDE + BAD, "test_w2.py": WIDE + BAD,
+                              "test_w3.py": WIDE + OK, "test_changed.py": SLEEPS})
+    _timed(root, {_t(f"test_w{i}.py"): 1 for i in (1, 2, 3)})
+    assert _sweep(root) == 1
+    row = json.loads(cv.sweep_ledger(root).read_text().splitlines()[-1])
+    assert sorted(x.split("::")[0][-7:] for x in row["pytest"]["failing"]) == ["test_w1", "test_w2"]
+    assert row["pytest"]["counts"]["passed"] == 1
+    assert row["pytest"]["stopped"] == "quick"
+    assert row["pytest"]["not_run"] == [_t("test_changed.py")]
+    assert list(row["seconds"]) == [_t("test_w3.py")]      # a failing file's time may be partial
+    assert row["preview"]["ran"] is False and row["passed"] is False
+    assert "test_w1::test_a" in capsys.readouterr().err
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("times", [{}, {"test_other_wide.py": 1}], ids=["no times", "some times"])
+def test_the_first_failure_in_the_rest_ends_the_other_process_and_its_children(sweeping, times):
+    root, git = sweeping
+    pid = root / "child.pid"
+    _commit_tests(root, git, {
+        # waits for the child of the other process, so that there is one to end
+        "test_w1.py": WIDE + f"import pathlib, time\ndef test_a():\n    p = pathlib.Path({str(pid)!r})\n"
+                             "    while not p.exists() or not p.read_text():\n        time.sleep(0.05)\n"
+                             "    assert False\ndef test_b():\n    pass\n",
+        "test_w2.py": WIDE + "import pathlib, subprocess\ndef test_a():\n"
+                             "    p = subprocess.Popen(['sleep', '60'])\n"
+                             f"    pathlib.Path({str(pid)!r}).write_text(str(p.pid))\n    p.wait()\n"
+                             + "#" * 600,
+        "test_other_wide.py": WIDE + OK})
+    if times:
+        _timed(root, {_t(k): v for k, v in times.items()})
+    got = cv._sweep_pytest(root, [_t("test_w1.py"), _t("test_w2.py")]
+                           + [_t(k) for k in times] + [_t("test_changed.py")])
+    child = int(pid.read_text())
+    deadline = time.monotonic() + 5
+    while _alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(child)
+    assert got["rc"] != 0 and got["stopped"] == "rest"
+    assert [x[-15:] for x in got["failing"]] == ["test_w1::test_a"]
+    assert got["counts"]["passed"] == len(times)            # test_b and test_w2 are not passes
+    assert got["not_run"] == [_t("test_w2.py"), _t("test_changed.py")]
+    assert cv.sweep_passed({"pytest": got, "preview": {"ran": True}}) is False
+
+
+def test_an_ended_process_is_left_alone_and_a_refused_group_kill_ends_the_process(monkeypatch):
+    asked = []
+
+    def refused(pid, _sig):
+        asked.append(pid)
+        raise PermissionError
+    monkeypatch.setattr(os, "killpg", refused)
+    done = subprocess.Popen(["true"])
+    done.wait()
+    cv._end_group(done)
+    assert asked == []                  # its id can belong to a process of someone else by now
+    runs = subprocess.Popen(["sleep", "5"])
+    cv._end_group(runs)
+    assert asked == [runs.pid] and runs.returncode == -signal.SIGKILL
+
+
+def test_the_signal_handlers_are_put_back():
+    def now():
+        return [signal.getsignal(x) for x in (signal.SIGTERM, signal.SIGHUP)]
+    before = now()
+    with cv._ended_by_signal():
+        assert now() != before
+    assert now() == before
+
+
+def test_a_result_is_given_to_its_file(tmp_path):
+    """A file skipped or broken at import has one case: no class name, the module as its name."""
+    report = tmp_path / "0.xml"
+    report.write_text('<testsuites><testsuite>'
+                      '<testcase classname="" name="tests.scripts.test_b" time="9"/>'
+                      '<testcase classname="other.test_c" name="test_a" time="9"/>'
+                      '<testcase classname="tests.scripts.test_a.TestIt" name="test_a" time="1.5"/>'
+                      '<testcase classname="tests.scripts.test_a" name="test_b" time="2"/>'
+                      '</testsuite></testsuites>')
+    assert cv._file_seconds(report, [_t(f"test_{x}.py") for x in "abc"]) == {
+        _t("test_a.py"): 3.5, _t("test_b.py"): 9}
+
+
+def test_a_sweep_that_is_ended_ends_its_pytest(sweeping):
+    root, git = sweeping
+    pid = root / "pytest.pid"
+    _commit_tests(root, git, {"test_changed.py": f"import os, pathlib, time\ndef test_a():\n"
+                              f"    pathlib.Path({str(pid)!r}).write_text(str(os.getpid()))\n"
+                              "    time.sleep(60)\n"})
+    code = (f"import sys; sys.path.insert(0, {str(REPO_ROOT / 'tools')!r}); from pathlib import Path\n"
+            f"import codex_verify as cv\ncv._sweep_pytest(Path({str(root)!r}), "
+            f"[{_t('test_changed.py')!r}])\n")
+    p = subprocess.Popen([sys.executable, "-c", code], cwd=REPO_ROOT, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 40
+        while not (pid.exists() and pid.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        p.terminate()
+        assert p.wait(timeout=20) == 128 + 15
+        assert not _alive(int(pid.read_text()))
+    finally:
+        p.kill()
+        p.wait()
+
+
+@pytest.mark.parametrize("record,said", [
+    (lambda root, tree: False, "no clean audit record covers it"),
+    (lambda root, tree: True, None),
+    (lambda root, tree: (_ for _ in ()).throw(OSError("no such disk")), "no such disk"),
+], ids=["missing", "clean", "unreadable"])
+def test_a_missing_audit_is_printed_before_the_first_test_and_the_sweep_runs(
+        sweeping, capsys, monkeypatch, record, said):
+    import audit_pii_record as audit
+    root, _git_ = sweeping
+    monkeypatch.setattr(audit, "has_clean_record", record)
+    assert _sweep(root) == 0
+    err = capsys.readouterr().err
+    assert ("private-text audit" in err) is (said is not None)
+    assert "quick group" not in err                         # no file is quick: not announced
+    if said:
+        assert err.index(said) < err.index("/audit-pii") < err.index("rest group, 1 of 1")
+
+
+def test_the_prompt_shows_the_changed_tool_before_a_long_test_diff(tmp_path):
+    git = _branch_repo(tmp_path)
+    for name, lines in (("tests/test_a.py", 900), ("tools/z.py", 3), ("docs/d.md", 3)):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(f"{name}\n" * lines)
+    git("add", ".")
+    git("commit", "-qm", "a tool and its tests")
+    git("update-ref", "refs/remotes/origin/main", "main")
+    got = cv.gather_diff(tmp_path, ["tests/test_a.py", "tools/z.py", "docs/d.md"])
+    order = [x.split(" b/")[1] for x in got.splitlines() if x.startswith("diff --git")]
+    assert order == ["docs/d.md", "tools/z.py", "tests/test_a.py"]
+    assert got.count("+tools/z.py") == 3 and "DIFF TRUNCATED" in got

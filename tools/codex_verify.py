@@ -40,15 +40,18 @@ findings whose disposition /standup surfaces until someone resolves them.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -656,7 +659,13 @@ def gather_diff(repo_root: Path, paths: list[str], cap: int = MAX_DIFF_LINES) ->
                               cwd=str(repo_root), timeout=60)
     except (subprocess.SubprocessError, OSError):
         return ""
-    return truncate_diff(proc.stdout, cap) if proc.stdout.strip() else ""
+    if not proc.stdout.strip():
+        return ""
+    # Files under tests/ last: git sorts by path, so the cut took the changed tool and kept
+    # its tests (suite-stop-1223: 43 of the 800 lines shown were the tool under review).
+    files = re.split(r"(?m)^(?=diff --git )", proc.stdout)
+    return truncate_diff("".join(sorted(files, key=lambda f: f.startswith("diff --git a/tests/"))),
+                         cap)
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess | None:
@@ -1398,6 +1407,10 @@ SWEEP_LEDGER = ".cross-model-ledger-sweep.jsonl"     # gitignored by .cross-mode
 SWEEP_RC = 9
 SWEEP_TIMEOUT = 3600
 SWEEP_JOBS = 2
+# The quick group: repo-wide files a recorded sweep timed at no more than the first number of
+# seconds, shortest first, while the group's expected run time stays within the second.
+QUICK_FILE_SECONDS = 20
+QUICK_GROUP_SECONDS = 240
 SWEEP_COMMAND = "PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --sweep"
 # A test is repo-wide when it lists the repo's own files: through git, through _repo_tools, or
 # by globbing for code files anywhere but tmp_path. The names catch the parity and
@@ -1410,6 +1423,19 @@ REPO_WIDE_NAME_RE = re.compile(r"single_source|parity|coverage|documented|regist
 def sweep_ledger(repo_root: Path) -> Path:
     """One file for every worktree, in the main checkout."""
     return Path(vault_paths.main_checkout(repo_root)) / "tools" / SWEEP_LEDGER
+
+
+def _sweep_rows(repo_root: Path) -> list[dict]:
+    """The rows of the sweep ledger, oldest first. A line that is no JSON object is skipped."""
+    path, rows = sweep_ledger(repo_root), []
+    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(r, dict):
+            rows.append(r)
+    return rows
 
 
 def unlanded(repo_root: Path, head: str | None) -> bool:
@@ -1445,6 +1471,10 @@ def _reached_by_changed_tests(changed: list[str], texts: dict[str, str]) -> set[
     return reached
 
 
+def repo_wide(rel: str, text: str) -> bool:
+    return bool(REPO_WIDE_NAME_RE.search(Path(rel).name) or REPO_WIDE_RE.search(text))
+
+
 def sweep_tests(repo_root: Path) -> list[str]:
     """The test files `--sweep` runs: repo-wide ones, ones the branch changed, ones that name a
     changed tools module (an import, or its file name), and ones a changed file under tests/
@@ -1459,53 +1489,170 @@ def sweep_tests(repo_root: Path) -> list[str]:
              for f in sorted((repo_root / "tests").rglob("*.py"))}
     reached = _reached_by_changed_tests(changed, texts)
     return [rel for rel, text in texts.items() if Path(rel).match("test_*.py")
-            and (rel in reached or REPO_WIDE_NAME_RE.search(Path(rel).name)
-                 or REPO_WIDE_RE.search(text) or (names and names.search(text)))]
+            and (rel in reached or repo_wide(rel, text) or (names and names.search(text)))]
 
 
-def sweep_shards(repo_root: Path, tests: list[str], jobs: int = SWEEP_JOBS) -> list[list[str]]:
-    """`tests` split over at most `jobs` lists, largest file first onto the lightest list. Each
-    list keeps the order it was given (the suite's), because a test file can leave sys.path
-    changed for the ones after it."""
+def sweep_seconds(repo_root: Path) -> dict[str, float]:
+    """Seconds per test file, from the newest sweep row that timed it."""
+    out = {}
+    for row in _sweep_rows(repo_root):
+        seconds = row.get("seconds")
+        for f, t in seconds.items() if isinstance(seconds, dict) else ():
+            if isinstance(t, (int, float)) and not isinstance(t, bool) and t >= 0:
+                out[f] = t
+    return out
+
+
+def sweep_groups(repo_root: Path, tests: list[str], seconds: dict[str, float],
+                 jobs: int = SWEEP_JOBS) -> tuple[list[str], list[str]]:
+    """(quick, rest). quick: repo-wide files with a known short time (QUICK_*). A file with no
+    time is never quick. rest: the other repo-wide files, then the selected ones. Each part
+    keeps the order it was given."""
+    wide = [t for t in tests
+            if repo_wide(t, (repo_root / t).read_text(encoding="utf-8", errors="replace"))]
+    quick, total = set(), 0.0
+    for t in sorted((t for t in wide if t in seconds), key=lambda t: (seconds[t], t)):
+        total += seconds[t]
+        if seconds[t] > QUICK_FILE_SECONDS or total > QUICK_GROUP_SECONDS * jobs:
+            break
+        quick.add(t)
+    return ([t for t in wide if t in quick],
+            [t for t in wide if t not in quick] + [t for t in tests if t not in set(wide)])
+
+
+def sweep_shards(repo_root: Path, tests: list[str], jobs: int = SWEEP_JOBS,
+                 seconds: dict[str, float] | None = None) -> list[list[str]]:
+    """`tests` split over at most `jobs` lists, heaviest file first onto the lightest list. The
+    weight is the file's recorded time, or the mean of the recorded ones for a file without a
+    time; with no time at all it is the file's size. Each list keeps the order it was given,
+    because a test file can leave sys.path changed for the ones after it."""
+    known = [seconds[t] for t in tests if t in seconds] if seconds else []
+    weight = ({t: seconds.get(t, sum(known) / len(known)) for t in tests} if known
+              else {t: (repo_root / t).stat().st_size for t in tests})
     shards = [[0, []] for _ in range(min(jobs, len(tests)))]
-    for t in sorted(tests, key=lambda t: (-(repo_root / t).stat().st_size, t)):
+    for t in sorted(tests, key=lambda t: (-weight[t], t)):
         lightest = min(shards, key=lambda s: s[0])
-        lightest[0] += (repo_root / t).stat().st_size
+        lightest[0] += weight[t]
         lightest[1].append(t)
     return [[t for t in tests if t in s[1]] for s in shards]
 
 
-def _sweep_pytest(repo_root: Path, tests: list[str]) -> dict:
-    """pytest on `tests`, SWEEP_JOBS processes at once, each from an argv list; counts are the
-    sum of their JUnit reports (suite_record's reader). `rc` is 0 only when every process
-    exited 0, and `counts` is None when any report is missing."""
-    import suite_record as sr
-    with tempfile.TemporaryDirectory(prefix="sweep-") as d:
-        shards = sweep_shards(repo_root, tests)
-        logs = [open(Path(d) / f"{i}.log", "wb") for i in range(len(shards))]
-        procs = [subprocess.Popen([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                                   f"--junitxml={Path(d) / f'{i}.xml'}", *shard],
-                                  cwd=str(repo_root), env=sr.child_env(), stdout=logs[i],
-                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-                 for i, shard in enumerate(shards)]
-        deadline = time.monotonic() + SWEEP_TIMEOUT
+def _end_group(proc: subprocess.Popen) -> None:
+    """End a pytest that still runs, and the processes it started (it leads its own group).
+    Not reached: a process that a test moved into a session of its own."""
+    if proc.poll() is None:
         try:
-            rcs = [p.wait(timeout=max(0, deadline - time.monotonic())) for p in procs]
-        except subprocess.TimeoutExpired:
-            rcs = [None]
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        proc.wait()
+
+
+@contextlib.contextmanager
+def _ended_by_signal():
+    """TERM and HUP become SystemExit, so a sweep that is ended ends its pytest groups too:
+    they no longer share its process group."""
+    def leave(signum, _frame):
+        raise SystemExit(128 + signum)
+    before = {s: signal.signal(s, leave) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+
+
+def _run_group(repo_root: Path, shards: list[list[str]], folder: Path, stop: bool,
+               deadline: float) -> list[int | None]:
+    """One pytest per shard, all at once, each from an argv list; its report is
+    folder/<i>.xml. Returns the exit codes: None for a process ended here, at the deadline or
+    (`stop`) because another one failed. 5, no test collected, counts as 0: a file skipped at
+    import gives it when it is alone, and sweep_passed asks for a result of every file."""
+    import suite_record as sr
+    folder.mkdir()
+    procs: list[subprocess.Popen] = []
+    ended: set[int] = set()
+    with _ended_by_signal():
+        try:
+            for i, shard in enumerate(shards):
+                with open(folder / f"{i}.log", "wb") as log:
+                    procs.append(subprocess.Popen(
+                        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                         f"--junitxml={folder / f'{i}.xml'}", *(["-x"] if stop else []), *shard],
+                        cwd=str(repo_root), env=sr.child_env(), stdout=log,
+                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                        start_new_session=True))
+            while any(p.poll() is None for p in procs):
+                if (time.monotonic() > deadline
+                        or (stop and any(p.poll() not in (None, 0, 5) for p in procs))):
+                    ended = {i for i, p in enumerate(procs) if p.poll() is None}
+                    break
+                time.sleep(0.1)
         finally:
             for p in procs:
-                if p.poll() is None:
-                    p.kill()
-                    p.wait()
-            for f in logs:
-                f.close()
-        reports = [Path(d) / f"{i}.xml" for i in range(len(shards))]
-        counts = [sr.parse_junit(x) for x in reports]
-        return {"rc": next((r for r in rcs if r != 0), 0) if rcs else None,
-                "counts": {k: sum(c[k] for c in counts) for k in counts[0]}
-                if counts and all(counts) else None,
-                "failing": [f for x in reports for f in sr.junit_cases(x)["failing"]]}
+                _end_group(p)
+    return [None if i in ended else 0 if p.returncode == 5 else p.returncode
+            for i, p in enumerate(procs)]
+
+
+def _file_seconds(report: Path, tests: list[str]) -> dict[str, float]:
+    """Seconds per file of `tests` that has a result in this JUnit report."""
+    try:
+        cases = list(ET.parse(report).getroot().iter("testcase"))
+    except (OSError, ET.ParseError):
+        return {}
+    out: dict[str, float] = {}
+    by_module = {t[:-3].replace("/", "."): t for t in tests}
+    for case in cases:
+        name = case.get("classname") or case.get("name") or ""    # no class: skipped at import
+        while name and name not in by_module:       # drop test classes: pkg.test_x.TestY
+            name = name.rpartition(".")[0]
+        if name:
+            f = by_module[name]
+            out[f] = out.get(f, 0.0) + float(case.get("time") or 0)
+    return out
+
+
+def _sweep_pytest(repo_root: Path, tests: list[str]) -> dict:
+    """pytest on `tests`, SWEEP_JOBS processes at once: the quick group to its end, then the
+    rest up to its first failure (sweep_groups). A failure in the quick group skips the rest.
+
+    rc: 0 only when every process of both groups exited 0. counts: the sum of the JUnit reports
+    (suite_record's reader); None when a report is missing although nothing was stopped.
+    stopped: the group a failure or the time limit ended, else None. not_run: the files without
+    a result (a skip is one); the later tests of a failing file in the rest did not run either.
+    seconds: per file, without the files that have a failing test (their time may be partial)."""
+    import suite_record as sr
+    known = sweep_seconds(repo_root)
+    deadline = time.monotonic() + SWEEP_TIMEOUT
+    rcs, reports, failing, seconds, stopped = [], [], [], {}, None
+    with tempfile.TemporaryDirectory(prefix="sweep-") as d:
+        for name, group in zip(("quick", "rest"), sweep_groups(repo_root, tests, known)):
+            if not group:
+                continue
+            print(f"codex_verify --sweep: {name} group, {len(group)} of {len(tests)} test files",
+                  file=sys.stderr, flush=True)
+            shards = sweep_shards(repo_root, group, seconds=known)
+            rcs += _run_group(repo_root, shards, Path(d) / name, name == "rest", deadline)
+            done = [Path(d) / name / f"{i}.xml" for i in range(len(shards))]
+            reports += done
+            for x in done:
+                failing += sr.junit_cases(x)["failing"]
+                seconds.update(_file_seconds(x, group))
+            if any(rc != 0 for rc in rcs):
+                stopped = name
+                print(f"codex_verify --sweep: stopped in the {name} group; failing: "
+                      f"{', '.join(failing) or 'no test named, see rc'}", file=sys.stderr, flush=True)
+                break
+        counts = [c for c in map(sr.parse_junit, reports) if c]
+    bad = {f for f in seconds for x in failing for m in [f[:-3].replace("/", ".")]
+           if x.startswith((m + "::", m + ".")) or x == "::" + m}       # the last: at import
+    return {"rc": next((r for r in rcs if r != 0), 0) if rcs else None,
+            "counts": {k: sum(c[k] for c in counts) for k in counts[0]}
+            if counts and (stopped or len(counts) == len(reports)) else None,
+            "failing": failing, "stopped": stopped,
+            "not_run": [t for t in tests if t not in seconds],
+            "seconds": {f: round(t, 1) for f, t in seconds.items() if f not in bad}}
 
 
 def _sweep_preview(repo_root: Path, branch: str) -> dict:
@@ -1523,8 +1670,9 @@ def _sweep_preview(repo_root: Path, branch: str) -> dict:
 
 def sweep_passed(row: dict) -> bool:
     t, c = row.get("pytest") or {}, (row.get("pytest") or {}).get("counts") or {}
-    return bool(t.get("rc") == 0 and c.get("passed", 0) > 0 and not c.get("failed")
-                and not c.get("errors") and (row.get("preview") or {}).get("ran"))
+    return bool(t.get("rc") == 0 and t.get("not_run") == [] and c.get("passed", 0) > 0
+                and not c.get("failed") and not c.get("errors")
+                and (row.get("preview") or {}).get("ran"))
 
 
 def run_sweep(repo_root: Path) -> int:
@@ -1540,17 +1688,29 @@ def run_sweep(repo_root: Path) -> int:
             and ledger.parent.parent.resolve() in _real_ledger_roots()):
         raise SystemExit("codex_verify: refusing to write the real sweep ledger inside a test "
                          "run; pass a tmp repo_root.")
+    gap = audit_gap(repo_root, tree)
+    if gap:
+        print(f"codex_verify --sweep: tree {tree[:8]} has not passed the private-text audit: {gap}. "
+              "The sweep goes on. A finding of the audit changes the tree, and then this sweep "
+              "counts for nothing: /audit-pii on the branch first saves that.",
+              file=sys.stderr, flush=True)
     tests = sweep_tests(repo_root)
-    row = {"recorded": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-           "branch": branch, "head": reviewed_head(repo_root), "tests": tests,
-           "pytest": _sweep_pytest(repo_root, tests), "preview": _sweep_preview(repo_root, branch)}
+    start = time.monotonic()
+    row = {"recorded": datetime.now(timezone.utc).isoformat(timespec="seconds"),   # the start
+           "branch": branch, "head": reviewed_head(repo_root), "tests": tests}
+    ran = _sweep_pytest(repo_root, tests)
+    row["seconds"] = ran.pop("seconds", {})
+    row["pytest"] = ran
+    row["preview"] = (_sweep_preview(repo_root, branch) if ran["rc"] == 0
+                      else {"ran": False, "rc": None, "error": "not run: the tests did not pass"})
+    row["duration_s"] = round(time.monotonic() - start, 1)
     # Read again: a tree that moved while the tests ran was not the tree swept.
     row["tree"] = tree if reviewed_tree(repo_root) == tree else None
     row["passed"] = sweep_passed(row) and row["tree"] is not None
     ledger.parent.mkdir(parents=True, exist_ok=True)
     with gate.inbox_lock.file_lock(ledger), ledger.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row) + "\n")
-    print(json.dumps({**row, "tests": len(tests)}, indent=2))
+    print(json.dumps({**row, "tests": len(tests), "seconds": len(row["seconds"])}, indent=2))
     return 0 if row["passed"] else 1
 
 
@@ -1558,14 +1718,9 @@ def refuse_without_sweep(repo_root: Path, head: str | None, tree: str | None) ->
     """A refusal when this would be round 1 of a branch and no passing sweep covers `tree`."""
     if not unlanded(repo_root, head):
         return ""
-    path = sweep_ledger(repo_root)
-    for line in path.read_text(encoding="utf-8").splitlines() if path.is_file() else []:
-        try:
-            r = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(r, dict) and tree and r.get("tree") == tree and r.get("passed") is True:
-            return ""
+    if tree and any(r.get("tree") == tree and r.get("passed") is True
+                    for r in _sweep_rows(repo_root)):
+        return ""
     return ("codex_verify: BLOCKED, nothing sent: round 1 of this branch needs a passing sweep "
             f"of tree {(tree or 'unknown')[:8]} (repo-wide tests, the changed modules' tests, a "
             f"land_branch preview). Commit, then run in this checkout:\n  {SWEEP_COMMAND}")
@@ -1598,17 +1753,24 @@ def sends_unpublished_code(repo_root: Path, paths: list[str]) -> bool:
                 and (not paths or rc("diff", "--quiet", "HEAD") == 0))
 
 
-def refuse_without_audit(repo_root: Path, paths: list[str], tree: str | None) -> str:
-    """A refusal when this review would send tracked code whose tree has no clean audit."""
-    if not sends_unpublished_code(repo_root, paths):
-        return ""
+def audit_gap(repo_root: Path, tree: str | None) -> str:
+    """Why no clean private-text audit covers `tree`; "" when one does."""
     import audit_pii_record as audit      # it imports this module, so not at module top
-    why = "no clean audit record covers it"
     try:
         if tree and audit.has_clean_record(repo_root, tree):
             return ""
     except (audit.LedgerError, OSError, ValueError) as e:
-        why = f"the audit ledger could not be read ({e})"
+        return f"the audit ledger could not be read ({e})"
+    return "no clean audit record covers it"
+
+
+def refuse_without_audit(repo_root: Path, paths: list[str], tree: str | None) -> str:
+    """A refusal when this review would send tracked code whose tree has no clean audit."""
+    if not sends_unpublished_code(repo_root, paths):
+        return ""
+    why = audit_gap(repo_root, tree)
+    if not why:
+        return ""
     return (f"codex_verify: BLOCKED, nothing sent: tree {(tree or 'unknown')[:8]} has not passed "
             f"the private-text audit: {why}. Commit every change, run /audit-pii on the branch "
             "(its clean verdict writes the record with tools/audit_pii_record.py), then run this "
@@ -2080,7 +2242,9 @@ def main(argv=None) -> int:
     ap.add_argument("--sweep", action="store_true",
                     help="run the repo-wide tests, the changed modules' tests and a land_branch "
                          "preview on the committed tip, and record them; round 1 of a branch is "
-                         "refused without a passing record. Sends nothing to a model")
+                         "refused without a passing record. Stops early when a test fails, and "
+                         "says first when the tip has no clean private-text audit. Sends nothing "
+                         "to a model")
     ap.add_argument("--paths", nargs="*", default=[],
                     help="repo paths this verification covers; the gate matches on these")
     ap.add_argument("--question", default="", help="specific questions to press on")
