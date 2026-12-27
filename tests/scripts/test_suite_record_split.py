@@ -321,6 +321,8 @@ def test_a_test_that_only_the_split_run_loses_is_no_pass(sr, repo, tmp_parent, c
     code, out = _run(sr, repo, capsys)
     assert code == 1 and out["code"] == "split_mismatch"
     assert out["files"] == ["tests/test_d.py: 1 of 2"]
+    assert out["message"] == ("tests in the reports against tests listed by pytest, 1 files "
+                              "differ, 4 listed: tests/test_d.py: 1 of 2")
 
 
 def test_a_process_that_loses_its_whole_list_is_no_pass(sr, repo, tmp_parent, capsys):

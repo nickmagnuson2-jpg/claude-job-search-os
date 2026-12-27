@@ -1215,7 +1215,8 @@ def _run_locked(root: Path, common_git: Path, attempt: _Attempt, branch: str, ba
         wrong = split_mismatch(listed, junits)
         if wrong:
             return attempt.fail("split_mismatch", "tests in the reports against tests listed by "
-                                f"pytest, {len(wrong)} files differ: {'; '.join(wrong[:5])}",
+                                f"pytest, {len(wrong)} files differ, {len(listed)} listed: "
+                                f"{'; '.join(wrong[:5])}",
                                 files=wrong, **common)
         if counts["collected"] <= 0:
             return attempt.fail("zero_collected", "collected 0 tests", **common)
