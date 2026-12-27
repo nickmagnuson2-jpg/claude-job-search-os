@@ -169,8 +169,7 @@ def test_push_kinds_are_defined_once_and_registered():
 
 # ---------------------------------------------------------------- dirty main checkout
 def _suites_must_not_start(monkeypatch):
-    monkeypatch.setattr(lb, "start_branch_suites",
-                        lambda *a, **k: pytest.fail("a suite started"))
+    monkeypatch.setattr(lb.SuiteGrant, "start", lambda *a, **k: pytest.fail("a suite started"))
 
 
 def _dirty_modified(root):
@@ -309,9 +308,6 @@ def _docs_plus(docs, line):
 
 
 def test_an_undocumented_tool_holds_the_branch_before_any_suite(docs, monkeypatch):
-    started = []
-    monkeypatch.setattr(lb, "start_branch_suites",
-                        lambda main, tool, base, todo, *a, **k: started.extend(todo) or {})
     # A tools/ change also needs a mutation record; that step has its own tests.
     monkeypatch.setattr(lb, "mutation_record_check", lambda *a, **k: {"problems": [], "notes": []})
     ready_branch(docs, "bad", {"tools/brand_new.py": "x = 1\n"})
@@ -321,7 +317,6 @@ def test_an_undocumented_tool_holds_the_branch_before_any_suite(docs, monkeypatc
     (reason,) = held(rep)["bad"]
     assert reason.startswith(f"{DOCS_TEST} fails on the merged tree: ")
     assert "brand_new.py: named in neither" in reason
-    assert started == ["good"]
     assert rep["ok"] and [b["branch"] for b in rep["built"]] == ["good"]
 
 

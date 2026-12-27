@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""swarm_events.py - the one writer of a swarm's launch, gate and landing records.
+"""swarm_events.py - the one writer of a swarm's launch, gate, landing and opening records.
 
 WHY. The swarm-120626b design took 4 review rounds and found 14 P0s, and 12 of them came from
 one shape: five tools each wrote their own records, to three files, chose their own keys, and
@@ -70,6 +70,13 @@ KINDS = {
         }},
     },
     "landed": {"required": ("base", "tip", "branches"), "optional": ()},
+    # One per window open_successor.py asked for, written after its wait (swarm 122626 S4).
+    "opening": {
+        "required": ("stem", "outgoing", "successor", "session", "prompt_sha", "prompt_path",
+                     "result", "waited_s"),
+        "optional": (),
+        "by": {"result": {"open": ((), ("why",)), "not open": (("why",), ())}},
+    },
 }
 STAMPED = ("at", "head", "tree")
 
