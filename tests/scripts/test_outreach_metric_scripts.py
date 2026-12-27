@@ -1,6 +1,6 @@
-"""tools/outreach_reply_split.py and tools/outreach_monthly_series.py on a fixture repo root.
+"""tools/outreach_reply_split.py, its reply rates and its --monthly tables, on a fixture repo root.
 
-Both are read-only scripts that print a report, so the tests compare the whole report with a
+Both reports are read-only, so the tests compare the whole report with a
 hand-checked expected text. The fixture holds a Drafted row with a later networking reply (Dee Wu) and an email sent
 before --end whose reply is dated after it (Pat Yu): the two cases Codex review r3
 (output/analysis/121126-codex-metric-scripts-r3.md, F1-F5) found counted wrongly.
@@ -156,7 +156,7 @@ overall median 1 n 3 of 8 people
 
 
 def test_monthly_series_full_report(tmp_path):
-    r = run("outreach_monthly_series.py", make_root(tmp_path), "--end", "2026-03-31")
+    r = run("outreach_reply_split.py", make_root(tmp_path), "--monthly", "--end", "2026-03-31")
     assert r.returncode == 0, r.stderr
     assert r.stdout == MONTHLY_EXPECTED
 
@@ -164,8 +164,8 @@ def test_monthly_series_full_report(tmp_path):
 def test_monthly_series_no_replies_prints_dash_median(tmp_path):
     rows = ["| 2026-01-05 | cold-outreach | email | Jane Roe | Acme | Intro | Sent |"]
     net = "# Networking\n\n### Jane Roe — Acme\n\n#### 2026-01-06 | email (outbound) | nudge\n"
-    r = run("outreach_monthly_series.py", make_root(tmp_path, rows=rows, net=net),
-            "--end", "2026-03-31")
+    r = run("outreach_reply_split.py", make_root(tmp_path, rows=rows, net=net),
+            "--monthly", "--end", "2026-03-31")
     assert r.returncode == 0, r.stderr
     assert r.stdout.endswith("\n2026-01 | 0 | - | 1\noverall median - n 0 of 1 people\n")
 
@@ -173,15 +173,30 @@ def test_monthly_series_no_replies_prints_dash_median(tmp_path):
 def test_monthly_series_refuses_empty_source(tmp_path):
     root = make_root(tmp_path)
     (root / "data/networking.md").write_text("  \n", encoding="utf-8")
-    r = run("outreach_monthly_series.py", root)
+    r = run("outreach_reply_split.py", root, "--monthly")
     assert r.returncode == 1
     assert r.stdout == ""
     assert "source unavailable" in r.stderr
 
 
-def test_importing_either_script_runs_nothing():
+def test_monthly_series_ends_today_without_end(tmp_path):
+    """The fixture's last send is 2026-04-01 and its last debrief 2026-05-01, both past."""
+    r = run("outreach_reply_split.py", make_root(tmp_path), "--monthly")
+    assert r.returncode == 0, r.stderr
+    assert "\n2026-04 | 1 | cold sent 1, replied 1, 1/1 (100%)" in r.stdout
+    assert "\n2026-05 | 0 | 1 | 1\n" in r.stdout
+
+
+def test_end_without_monthly_is_refused(tmp_path):
+    """--end bounds only the monthly tables; without them it would be ignored without a word."""
+    r = run("outreach_reply_split.py", make_root(tmp_path), "--end", "2026-03-31")
+    assert (r.returncode, r.stdout) == (2, "")
+    assert "--end needs --monthly" in r.stderr
+
+
+def test_importing_the_script_runs_nothing():
     """The body runs only as a script: a package import prints nothing and does not exit."""
-    for name in ("outreach_reply_split", "outreach_monthly_series"):
-        r = subprocess.run([sys.executable, "-c", f"import tools.{name}"], cwd=TOOLS_DIR.parent,
-                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-        assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), name
+    r = subprocess.run([sys.executable, "-c", "import tools.outreach_reply_split"],
+                       cwd=TOOLS_DIR.parent, capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
