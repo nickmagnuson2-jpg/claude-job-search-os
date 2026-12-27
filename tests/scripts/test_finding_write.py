@@ -1405,12 +1405,12 @@ def test_a_closed_item_is_refused_and_an_unreadable_workstream_is_named(repo, ca
 
 @pytest.mark.parametrize("disposition", ["fixed", "rejected"])
 def test_fixed_and_rejected_take_neither_field_and_clear_an_earlier_parks(repo, disposition):
-    fw.set_disposition(repo, "1.F1", "parked", "deferred", **PARK)
+    fw.set_disposition(repo, "1.F2", "parked", "deferred", **PARK)
     for extra in ({"root_cause": CAUSE}, {"next_item": ITEM}):
         with pytest.raises(ValueError, match="parked only"):
-            fw.set_disposition(repo, "1.F1", disposition, "done", force=True, **extra)
-    fw.set_disposition(repo, "1.F1", disposition, "done", force=True)
-    assert not set(PARK) & set(_finding(repo, 1, "F1"))
+            fw.set_disposition(repo, "1.F2", disposition, "done", force=True, **extra)
+    fw.set_disposition(repo, "1.F2", disposition, "done", force=True)
+    assert not set(PARK) & set(_finding(repo, 1, "F2"))
 
 
 def test_the_fields_reach_mains_mirror_and_the_rerun_command_keeps_them(mirrored, capsys):
@@ -1433,3 +1433,177 @@ def test_a_row_parked_before_the_rule_stays_valid_everywhere(mirrored, capsys):
     assert cmg.open_p0_against(wt, {"tools/x.py"})
     rc, _, _ = _cli(capsys, wt, "accept", "1.F1", "--why", "ship")
     assert rc == 0 and not cmg.open_p0_against(wt, {"tools/x.py"})
+
+
+# --- a P0 is rejected only when the other model family agrees (RULING Q111, S5 122626) --------
+
+RAISED = {**ROW_1, "model": "codex", "family": "openai",
+          "findings": [{"id": "F1", "severity": "P0", "location": "tools/x.py:3",
+                        "summary": "a miss is\n not seen", "disposition": None},
+                       {"id": "F2", "severity": "P1", "location": "tools/x.py:9",
+                        "summary": "a P1", "disposition": None}]}
+
+
+def _review(**over) -> dict:
+    """A Grok review that was asked the fixed claim about RAISED's F1 and marked it RIGHT."""
+    claim = {"claim": 1, "text": fw.rejection_claim(RAISED, RAISED["findings"][0]),
+             "verdict": "RIGHT", "why": "read the code"}
+    claim.update(over.pop("claim", {}))
+    return {"recorded": "2026-09-05T10:00:00+00:00", "target": "t", "model": "grok",
+            "family": "xai", "report": "output/analysis/r3.md", "paths": ["tools/x.py"],
+            "findings": [], "waived": False, "rc": 0, "verified": True,
+            "claims": [claim], **over}
+
+
+@pytest.fixture()
+def agreed(repo):
+    """Run 1 raised the P0; run 2 is the agreeing review."""
+    _write_ledger(repo, [RAISED, _review()])
+    return repo
+
+
+def _reject(capsys, root, addr="1.F1", *args):
+    return _cli(capsys, root, "set", addr, "--disposition", "rejected", "--why", "false", *args)
+
+
+def test_a_P0_is_rejected_with_the_agreeing_review_and_the_row_names_it(agreed, capsys):
+    rc, out, _ = _reject(capsys, agreed, "1.F1", "--agreed-by", "2.1")
+    assert rc == 0 and (out["agreed_by"], out["agreed_family"]) == ("2.1", "xai")
+    f = _finding(agreed, 1, "F1")
+    assert (f["disposition"], f["agreed_by"], f["agreed_family"]) == ("rejected", "2.1", "xai")
+    assert [x["agreed_by"] for x in fw.collect(agreed)] == ["2.1", None]
+    assert not cmg.open_p0_against(agreed, {"tools/x.py", "tools/cross_model_gate.py"})
+
+
+def test_a_P0_without_an_agreeing_review_is_refused_and_told_both_ways_out(agreed, capsys):
+    before = _bytes(agreed)
+    rc, out, _ = _reject(capsys, agreed)
+    assert rc == 2 and "--agreed-by" in out["error"]
+    assert fw.rejection_claim(RAISED, RAISED["findings"][0]) in out["error"]
+    assert "codex_verify.py" in out["error"] and fw.park_command("1.F1") in out["error"]
+    assert _bytes(agreed) == before
+
+
+@pytest.mark.parametrize("review, address, says", [
+    # the same provider, under any spelling of its label or family
+    ({"model": "codex", "family": "openai"}, "2.1", "same model family"),
+    ({"model": "gpt5", "family": None}, "2.1", "same model family"),
+    ({"model": "codex", "family": "OpenAI"}, "2.1", "same model family"),
+    # the family that wrote the work
+    ({"model": "fable", "family": "anthropic"}, "2.1", "wrote the work"),
+    # every verdict that is no agreement
+    ({"claim": {"verdict": "WRONG"}}, "2.1", "WRONG"),
+    ({"claim": {"verdict": "UNPROVEN"}}, "2.1", "UNPROVEN"),
+    ({"claim": {"verdict": "WRONG_REASON"}}, "2.1", "WRONG_REASON"),
+    ({"claim": {"verdict": None}}, "2.1", "no verdict"),
+    # a claim about something else
+    ({"claim": {"text": "The defect is only a P2."}}, "2.1", "not the claim"),
+    ({"claim": {"text": ""}}, "2.1", "not the claim"),
+    # a review that failed
+    ({"verified": False}, "2.1", "did not finish"),
+    # no such claim, run or address
+    ({"claims": []}, "2.1", "no claim"),
+    ({"claims": None}, "2.1", "no claim"),
+    ({"waived": True, "claims": None}, "2.1", "no claim"),
+    ({}, "2.2", "no claim"),
+    ({}, "9.1", "no readable review"),
+    ({}, "2", "address"),
+    ({}, " ", "address"),
+])
+def test_a_review_that_does_not_agree_is_refused(repo, capsys, monkeypatch, review, address, says):
+    monkeypatch.setattr(cmg, "fable_standin_active", lambda *a: False)
+    _write_ledger(repo, [RAISED, _review(**review)])
+    before = _bytes(repo)
+    rc, out, _ = _reject(capsys, repo, "1.F1", "--agreed-by", address)
+    assert rc == 2 and says in out["error"].split("The claim:")[0]
+    assert _bytes(repo) == before
+
+
+def test_an_unreadable_review_line_is_refused(repo, capsys):
+    fw.ledger_path(repo).write_text(json.dumps(RAISED) + "\n" + MALFORMED + "\n[1]\n",
+                                    encoding="utf-8")
+    for address in ("2.1", "3.1"):
+        rc, out, _ = _reject(capsys, repo, "1.F1", "--agreed-by", address)
+        assert rc == 2 and "no readable review" in out["error"]
+
+
+def test_the_authors_family_agrees_only_while_its_stand_in_window_is_open(repo, capsys, monkeypatch):
+    _write_ledger(repo, [RAISED, _review(model="fable", family="anthropic")])
+    monkeypatch.setattr(cmg, "fable_standin_active", lambda *a: True)
+    rc, out, _ = _reject(capsys, repo, "1.F1", "--agreed-by", "2.1")
+    assert rc == 0 and out["agreed_family"] == "anthropic"
+
+
+def test_the_claim_is_matched_across_line_breaks_and_names_its_finding(repo, capsys):
+    text = fw.rejection_claim(RAISED, RAISED["findings"][0])
+    assert "\n" not in text and "a miss is not seen" in text and "tools/x.py:3" in text
+    # the same words raised by another review are another finding
+    other = {**RAISED, "report": "output/analysis/r9.md"}
+    assert fw.rejection_claim(other, other["findings"][0]) != text
+    _write_ledger(repo, [RAISED, _review(claim={"text": text.replace(" ", "\n  ")})])
+    assert _reject(capsys, repo, "1.F1", "--agreed-by", "2.1")[0] == 0
+
+
+@pytest.mark.parametrize("addr, disposition", [("1.F1", "fixed"), ("1.F2", "rejected")])
+def test_agreed_by_goes_with_a_rejected_P0_only(agreed, capsys, addr, disposition):
+    before = _bytes(agreed)
+    rc, out, _ = _cli(capsys, agreed, "set", addr, "--disposition", disposition, "--why", "w",
+                      "--agreed-by", "2.1")
+    assert rc == 2 and "--agreed-by goes with" in out["error"]
+    assert _bytes(agreed) == before
+
+
+def test_a_P1_is_rejected_as_before(agreed, capsys):
+    rc, out, _ = _reject(capsys, agreed, "1.F2")
+    assert rc == 0 and "agreed_by" not in out and "agreed_by" not in _finding(agreed, 1, "F2")
+
+
+def test_force_does_not_skip_the_agreement_and_a_later_decision_clears_it(agreed, capsys):
+    fw.set_disposition(agreed, "1.F1", "fixed", "done")
+    assert _reject(capsys, agreed, "1.F1", "--force")[0] == 2
+    assert _reject(capsys, agreed, "1.F1", "--force", "--agreed-by", "2.1")[0] == 0
+    fw.set_disposition(agreed, "1.F1", "fixed", "done", force=True)
+    assert not {"agreed_by", "agreed_family"} & set(_finding(agreed, 1, "F1"))
+
+
+def _two_checkouts(main, wt):
+    """The P0 is run 1 of the worktree and run 2 of main; the agreeing review is main's run 3."""
+    _write_ledger(wt, [RAISED])
+    _write_ledger(main, [MAIN_OWN, {**RAISED, "worktree": str(wt), "worktree_run": 1}, _review()])
+
+
+@pytest.mark.parametrize("from_main, addr", [(False, "1.F1"), (True, "2.F1")])
+def test_the_address_is_mains_run_number_from_either_checkout(mirrored, capsys, from_main, addr):
+    main, wt = mirrored
+    _two_checkouts(main, wt)
+    rc, out, err = _reject(capsys, main if from_main else wt, addr, "--agreed-by", "3.1")
+    assert rc == 0 and out["mirrored"] is True, err
+    for f in (_rows(wt)[0]["findings"][0], _rows(main)[1]["findings"][0]):
+        assert (f["disposition"], f["agreed_by"], f["agreed_family"]) == ("rejected", "3.1", "xai")
+
+
+def test_the_printed_reruns_keep_the_address(mirrored, capsys, monkeypatch):
+    main, wt = mirrored
+    _two_checkouts(main, wt)
+    with pytest.raises(fw.WorktreeRun, match=r"--agreed-by 3\.1"):
+        fw.set_disposition(main, "2.F1", "rejected", "false", agreed_by="3.1")
+    _boom(monkeypatch)
+    rc, out, _ = _reject(capsys, wt, "1.F1", "--agreed-by", "3.1")
+    assert rc == 3 and out["warning"].endswith(
+        "set 1.F1 --disposition rejected --why false --agreed-by 3.1 --force")
+
+
+@pytest.mark.parametrize("label", [{"model": "codex", "family": "openai"},
+                                   {"model": "gpt5", "family": None}])
+def test_the_raising_family_is_refused_also_through_a_mirrored_row(mirrored, capsys, label):
+    """The agreeing row is a worktree's run, mirrored into main, and by the family that raised it."""
+    main, wt = mirrored
+    own = _review(**label)
+    _write_ledger(wt, [RAISED, own])
+    _write_ledger(main, [MAIN_OWN, {**RAISED, "worktree": str(wt), "worktree_run": 1},
+                         {**own, "worktree": str(wt), "worktree_run": 2}])
+    before = _bytes(main), _bytes(wt)
+    for root, addr in ((wt, "1.F1"), (main, "2.F1")):
+        rc, out, _ = _reject(capsys, root, addr, "--agreed-by", "3.1")
+        assert rc == 2 and "same model family" in out["error"]
+    assert (_bytes(main), _bytes(wt)) == before
