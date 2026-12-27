@@ -297,7 +297,10 @@ def main(argv: list[str] | None = None) -> int:
 
 # ── 2b. The run-time file-form check (S16 wave 1) ─────────────────────────────
 # Judged on the reader in tools/shell_tokens.py (read, running_substitutions), never on
-# command text. RULING Q287 d: every command the reader returns Unreadable is refused.
+# command text, with one exception: a command the reader returns Unreadable is refused only
+# when it stops at a backtick (a pasted value runs there) or its text may hold a form
+# (_may_hold_form). RULING Q287 d refused every such command;
+# of the 292 it refused from 2026-12-24 to 12-26, two blind readers found 292 without a form.
 # G21 (RULING Q271 c), with RULING Q289 b's narrowing, puts each running substitution at any
 # depth (a $( ) body in a word, a ${NAME op word} word, an unquoted heredoc body, or a nested
 # program the reader reads) in one class:
@@ -354,12 +357,45 @@ def _accepted_shape(sub) -> tuple[bool, bool]:
     return True, is_write_value_path(path.value)
 
 
+# A cat word, and a later separate -- between the same two separators (_may_hold_form).
+_CAT_WORD = re.compile(r"(?<![\w.-])cat(?![\w.-])")
+_DASHDASH = re.compile(r"\s--(?![\w-])")
+# A script written to a file by the command's first statement: a quoted heredoc is data there.
+_FILE_WRITE = re.compile(r"\s*cat\s+>>?\s*[\w./~$-]+\s+<<\s*(['\"])(\w+)\1\n(?:.*?\n)??\2(?:\n|$)", re.DOTALL)
+_ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+_SINGLE = re.compile(r"'[^']*'")
+
+
+def _may_hold_form(command: str) -> bool:
+    """For a command the reader cannot read: could its text hold a $( ) body with cat and a
+    later --? A filled form always shows `cat --` as text, whatever its PATH holds, so the test
+    reads text: exact write_value forms are taken out, then quotes, backslashes, braces and
+    commas, so c''at, \\cat and {cat,--} still count. $'...' is read decoded too, and once more
+    with separators inside '...' blanked. It answers yes too often, never no for a form."""
+    import shell_tokens
+    text = _FILE_WRITE.sub("\n", command, count=1) if _FILE_WRITE.match(command) else command
+    made = re.escape(f"$(cat -- {VALUE_DIR}/") + _MADE_NAME + r"\)"
+    text = re.sub(made, " ", text).replace("\\\n", "")
+    readings = (text, _ANSI_C.sub(lambda m: shell_tokens._ansi_c(m[1] + "'", 0)[0], text),
+                _SINGLE.sub(lambda m: re.sub(r"[;|&\n]", " ", m[0]), text))
+    for t in readings:
+        t = re.sub(r"[{},]", " ", re.sub(r"\$(?=['\"])|['\"\\]", "", t))
+        for part in re.split(r"[\n;|&]", t):       # by part, so the time stays linear
+            cat = _CAT_WORD.search(part)
+            if cat and _DASHDASH.search(part, cat.end()):
+                return True
+    return False
+
+
 def file_form_refusals(command: str) -> list[FormRefusal]:
     """Every refusal of `command` by the run-time file-form check, in source order; [] passes.
-    An Unreadable command gives one refusal naming the construct and its offset."""
+    An Unreadable command that stops at a backtick or whose text may hold a form gives one
+    refusal naming the construct and its offset; any other Unreadable command passes."""
     import shell_tokens  # here, so the template check imports no shell parser
     reading = shell_tokens.read(command)
     if isinstance(reading, shell_tokens.Unreadable):
+        if reading.construct != "backtick" and not _may_hold_form(command):
+            return []
         return [FormRefusal(REASON_UNREADABLE, reading.offset, reading.construct)]
     out: list[FormRefusal] = []
     for sub in shell_tokens.running_substitutions(reading):

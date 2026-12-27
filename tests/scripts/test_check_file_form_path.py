@@ -3,7 +3,8 @@
 The hook is a PreToolUse Bash hook. It reads the command with the recognize-or-refuse
 reader in tools/shell_tokens.py and refuses (exit 2):
 
-* every command the reader returns Unreadable (RULING Q287 d);
+* a command the reader returns Unreadable, when it stops at a backtick or its text may hold
+  a form (cat with a later separate --, in any quoting); another Unreadable command passes;
 * every running substitution, at any depth, that holds a simple command with a literal word
   whose basename is cat and a later literal word -- (G21 class 2, narrowed by RULING Q289 b:
   a non-literal program word followed by -- that is not cat is class 3 and passes);
@@ -111,15 +112,24 @@ BLOCK = [
     ("heredoc_dq_form", 'cat <<EOF\n"$(cat -- a; touch MARK)"\nEOF', [CAT]),
     ("heredoc_odd_dq", "cat <<EOF\nit\"s '$(cat -- a; touch MARK)'\nEOF", [CAT]),
     ("heredoc_not_made", "cat <<EOF\n$(cat -- out.txt)\nEOF", [NOT_MADE]),
-    # Q287 d: every Unreadable command is refused, form or not.
+    # Unreadable, and it stops at a backtick or its text may hold a form.
     ("backtick_form", "echo `cat -- a;id`", [UNREADABLE]),
     ("backtick_no_form", "echo `date`", [UNREADABLE]),
     ("ansi_c_cat", "echo \"$(c$''at -- 'a b')\"", [UNREADABLE]),               # 3113.F3
     ("eval_ansi_c", "eval $'\\x24(cat -- a; touch MARK)'", [UNREADABLE]),     # 3182.F11
-    ("brace_expansion", "echo {a,b}", [UNREADABLE]),                         # 3186.F2
-    ("process_substitution", "diff <(ls) <(ls)", [UNREADABLE]),
-    ("printf_ansi_c", "git commit -m \"$(printf %s $'hello')\"", [UNREADABLE]),  # 3181.F2
-    ("array_word", "echo ${arr[@]} $(date)", [UNREADABLE]),                  # 3182.F3
+    ("brace_cat_dashdash", "echo $({cat,--,/tmp/x})", [UNREADABLE]),         # 3186.F2
+    ("ansi_c_hex_cat", "echo \"$($'\\x63at' -- a)\"", [UNREADABLE]),
+    ("function_body_form", 'f(){ t --title "$(cat -- $1)"; }; f /tmp/a', [UNREADABLE]),
+    ("function_then_form", 'f(){ :; }; t "$(cat -- /tmp/a)"', [UNREADABLE]),
+    ("brace_then_injected_path", 'ls {a,b}; t "$(cat -- ' + MADE + '; touch MARK)"', [UNREADABLE]),
+    ("brace_made_then_bad", 'ls {a,b}; t "$(cat -- ' + MADE + ')" "$(cat -- b)"', [UNREADABLE]),
+    ("procsub_quoted_words", "diff <(ls) x; t \"$('cat' \"--\" a)\"", [UNREADABLE]),
+    ("procsub_quoted_separator", "diff <(ls) x; t \"$(cat 'a;b' -- c)\"", [UNREADABLE]),
+    ("procsub_continuation", 'diff <(ls) x; t "$(cat \\\n-- c)"', [UNREADABLE]),
+    ("procsub_option", 'diff <(ls) x; t "$(/bin/cat -u -- c)"', [UNREADABLE]),
+    ("file_write_then_form", "cat > x.py <<'E'\nx=1\nE\nls {a,b}; t \"$(cat -- a)\"", [UNREADABLE]),
+    ("second_heredoc_form", "ls {a,b}\ncat > x.py <<'E'\n$(cat -- a)\nE", [UNREADABLE]),
+    ("unquoted_file_write", "cat > x.txt <<E\n$(cat -- a)\nE\nls {a,b}", [UNREADABLE]),
     ("backtick_in_param", "echo ${X:-`echo $(cat -- a; touch MARK)`}", [UNREADABLE]),  # 3113.F2
     ("unterminated", 'echo "$(cat -- /tmp/x;id', [UNREADABLE]),
     # \$( leaves an unquoted ( : bash and zsh both refuse to parse it.
@@ -147,6 +157,20 @@ PASS = [
     ("grep_dashdash", 'echo "$(grep -n -- x f.txt)"'),
     ("variable_program", 'P=printf; echo "$($P -- a)"'),                     # Q289 b
     ("variable_program_c", 'echo "$($C -- a)"'),                             # Q289 b
+    # Unreadable, and the text holds no form.
+    ("brace_expansion", "echo {a,b}"),
+    ("process_substitution", "diff <(ls) <(ls)"),
+    ("printf_ansi_c", "git commit -m \"$(printf %s $'hello')\""),            # 3181.F2
+    ("array_word", "echo ${arr[@]} $(date)"),                                # 3182.F3
+    ("function_definition", 'g(){ grep -n "$1" "$2" | head; }; g a b'),
+    ("function_cat", 'q(){ cat "$1" | cut -c1-9; }; q a; git diff -- docs/'),
+    ("dashdash_before_cat", "ls {a,b}; git log -- cat"),
+    ("pipestatus",'ls | tail -1; echo "rc ${pipestatus[1]}"'),
+    ("case", "case $f in *.txt) cat $f;; esac"),
+    ("script_in_variable", "bash $D/t.sh"),
+    ("arith_substitution", "echo $(( $(date +%s) / 60 ))"),
+    ("function_with_made_form", 'f(){ :; }; t "$(cat -- ' + MADE + ')"'),
+    ("file_write_holding_form", "cat > x.py <<'E'\n$(cat -- a)\nE\nls {a,b}"),
     ("status", "echo $?"),
     ("arith", "echo $((n+1))"),
     ("param_strip", "echo ${x%.md}"),
