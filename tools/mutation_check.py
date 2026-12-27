@@ -2749,6 +2749,64 @@ def review_order_refusal(args, root: Path) -> dict | None:
     return None
 
 
+# A process that ends between ps and lsof, or a git call that times out under load, reads as
+# unreadable once; a state that is still unreadable after this many reads refuses.
+REVIEW_READS = 3
+REVIEW_READ_PAUSE = 1.0
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:         # another user's process
+        pass
+    return True
+
+
+def live_review_refusal(args, root: Path) -> dict | None:
+    """Refuse beside a live review or sweep of this worktree (next item e5da65dd19f9).
+
+    A run rewrites its target in place, so the reviewer reads mutants and its row covers no
+    tree (2026-12-24: both reviews of a round were sent again). codex_verify refuses the
+    other order, a review started during a run (refuse_under_active_mutation).
+    --list writes no file and passes beside a review. Beside a sweep it is refused: it takes
+    the tree lock, which the sweep's tests ask for (2026-12-24: 37 failures, one sweep lost).
+    What cannot be read is not "no review"."""
+    try:
+        import check_review_in_progress as live
+    except ModuleNotFoundError as e:
+        if e.name != "check_review_in_progress":
+            raise
+        return None         # a copy of this tool in a checkout without that guard
+    unknown = ""
+    for read in range(REVIEW_READS):
+        if read:
+            time.sleep(REVIEW_READ_PAUSE)
+        procs = live.review_processes()
+        unknown = "the process table could not be read" if procs is None else ""
+        for pid, argv in procs or []:
+            sweep = "--sweep" in argv
+            if args.list and not sweep:
+                continue
+            kind = "sweep" if sweep else "review"
+            checkout = live.review_checkout(pid, argv)
+            if checkout == root.resolve():
+                return {"code": "review_in_progress",
+                        "message": f"a {kind} (codex_verify.py, pid {pid}) is reading "
+                                   f"{checkout}, and a mutation run there would change its "
+                                   "files or hold the lock its tests need. Run this again "
+                                   "when it has ended, or run it with --in-worktree."}
+            if checkout is None and _pid_alive(pid):
+                unknown = f"the checkout of a live {kind} (pid {pid}) could not be read"
+        if not unknown:
+            return None
+    return {"code": "review_state_unknown",
+            "message": f"{unknown}, so a review or sweep of {root} cannot be ruled out. "
+                       "Run this again, or run it with --in-worktree."}
+
+
 def _outside_repo(target: Path) -> bool:
     return not (target.is_relative_to(REPO_ROOT) and target.resolve().is_relative_to(REPO_ROOT))
 
@@ -2912,7 +2970,8 @@ def main() -> int:
         return 1
 
     refusal = (None if args.list else output_dir_refusal(target)) \
-        or live_wired_refusal(target, args) or review_order_refusal(args, REPO_ROOT)
+        or live_wired_refusal(target, args) or review_order_refusal(args, REPO_ROOT) \
+        or live_review_refusal(args, REPO_ROOT)
     if refusal:
         print(json.dumps({"status": "error", **refusal}))
         return 1
@@ -2931,6 +2990,12 @@ def main() -> int:
                        f"Two runs rewrite the same tools/*.py and restore from each other's "
                        f"backups. To wait for it, rerun with `--wait <seconds>`, which blocks on "
                        f"the tree lock itself rather than on a process-name grep."}))
+        return 1
+
+    # Asked again: a review may have started while this run waited for the lock.
+    refusal = live_review_refusal(args, REPO_ROOT)
+    if refusal:
+        print(json.dumps({"status": "error", **refusal}))
         return 1
 
     # --list READS THE TREE. It holds the lock above, because the target is unstable while
