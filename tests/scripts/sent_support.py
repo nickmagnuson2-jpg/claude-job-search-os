@@ -4,6 +4,7 @@ A temporary repo, a fake Gmail service passed as the `service` argument of an in
 a fake terminal passed as `tty`, and helpers that open and log a draft the way open_draft.py
 does. Nothing here reads live data, tools/gmail_token.json or /dev/tty.
 """
+import base64
 import json
 import os
 import subprocess
@@ -75,15 +76,20 @@ class FakeTty:
         return "".join(self.out)
 
 
-def gmail_message(mid, to, cc="", bcc="", subject="Intro", labels=("SENT",), at=None):
+def gmail_message(mid, to, cc="", bcc="", subject="Intro", labels=("SENT",), at=None,
+                  body=None):
     at = time.time() + 120 if at is None else at
     headers = [{"name": "To", "value": to}, {"name": "Subject", "value": subject}]
     if cc:
         headers.append({"name": "Cc", "value": cc})
     if bcc:
         headers.append({"name": "Bcc", "value": bcc})
+    payload = {"headers": headers}
+    if body is not None:
+        payload.update(mimeType="text/plain", body={
+            "data": base64.urlsafe_b64encode(body.encode("utf-8")).decode("ascii")})
     return {"id": mid, "labelIds": list(labels), "internalDate": str(int(at * 1000)),
-            "payload": {"headers": headers}}
+            "payload": payload}
 
 
 class _Exec:
@@ -95,7 +101,8 @@ class _Exec:
 
 
 class FakeGmail:
-    """users().messages().list/get, metadata only. Raises when asked for a body."""
+    """users().messages().list/get, metadata only, except a message made with a
+    `body`. Raises when asked for the body of any other."""
 
     def __init__(self, messages=(), raises=None):
         self.store = {m["id"]: m for m in messages}
@@ -118,7 +125,8 @@ class FakeGmail:
         self.calls.append(("get", {"id": id, "format": format, **kw}))
         if self.raises:
             raise self.raises
-        assert format == "metadata", "match_sent must never read a body"
+        assert format == "metadata" or "body" in self.store.get(id, {}).get("payload", {}), \
+            "match_sent must never read a body"
         if id not in self.store:
             raise KeyError(id)
         return _Exec(lambda: self.store[id])

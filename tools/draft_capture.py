@@ -25,6 +25,8 @@ in the nightly backup):
                         much of the draft changed, and for `edited` the word-level edits
                         ([{op, draft, sent}]) that are the diff to show the user
     <id>/sent.txt       the text the user sent, only when it differs from the draft
+    <id>/gmail-sent.txt the text found in Gmail Sent when `unchanged` was refused because it
+                        differs from the draft; ready for `edited --body-file`
 
 STATUS. `opened` means compose was opened and nothing else is known. It is NOT evidence of a
 send. Only `confirm` moves it: `unchanged`, `edited` or `not-sent`.
@@ -38,6 +40,14 @@ only writer of that file; `not-sent` leaves it plain (and a forced `not-sent` af
 puts it back to plain). Logging it `(outbound)` at draft time closed the contact's open reply
 before anything was sent, so the same reply could be logged twice. If the one linked entry
 cannot be found, or is now a reply, confirm fails and records nothing.
+
+THE ENTRY HOLDS WHAT WAS SENT (2026-12-27). The entry is written when the draft opens, so it
+quotes the draft. `edited` replaces that quote with the sent text, and a send taken back gets
+the draft again; a quote that is no longer the draft (a note made by hand) is left alone and the
+result says `entry_text: left`. `unchanged` compares the draft with the message found in Gmail
+Sent and refuses when the words differ; with no match there it says `body: not_compared`. A
+confirmed send also prints the pipeline rows of that company with their Next Action, which may
+still name the message that has just gone out.
 
 USAGE
     PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py pending
@@ -107,6 +117,7 @@ from vault_paths import main_checkout  # noqa: E402
 
 DRAFT_NAME = "draft-v0.txt"
 SENT_NAME = "sent.txt"
+GMAIL_SENT_NAME = "gmail-sent.txt"
 META_NAME = "meta.json"
 OUTCOMES = ("unchanged", "edited", "not-sent")
 # Kinds whose revisions must reach the lessons log. A CV is corrected in place by review
@@ -430,24 +441,52 @@ def unlink_networking(capture_id: str) -> None:
 
 
 def _record_networking(capture_id: str, link: dict, outcome: str, undo: bool,
-                       sent_message_id=None, screenshots=None, service=None, tty=None) -> dict:
+                       sent_message_id=None, screenshots=None, service=None, tty=None,
+                       draft_body=None, text=None) -> dict:
     """Mark the linked entry outbound on proof (or, with undo, plain), IN PROCESS through
     networking_write.record_sent: no child process, no captured stdout (G75, 3255.F2). Returns
     record_sent's result; raises CaptureError with its code when it cannot, never a quiet skip."""
     import networking_write
     kw = dict(repo_root=link["repo_root"], service=service, tty=tty,
               sent_message_id=sent_message_id, outcome=outcome if outcome in SENT_OUTCOMES
-              else "unchanged", screenshot=(screenshots or [None])[0], undo=undo)
+              else "unchanged", screenshot=(screenshots or [None])[0], undo=undo,
+              draft_body=draft_body, text=text)
     res = networking_write.record_sent(link["name"], {"capture": capture_id}, **kw)
     if res.get("code") == "capture_has_no_entry":     # a link made before the capture marker
         res = networking_write.record_sent(
             link["name"], {"date": link["date"], "type": link["type"],
                            "summary": link["summary"]}, **kw)
+    if res.get("code") == "sent_text_differs":
+        path = store_dir() / capture_id / GMAIL_SENT_NAME
+        path.write_text(res["sent_text"] + "\n", encoding="utf-8")
+        raise CaptureError(f"{res['message']}. Nothing was recorded. The sent text is in {path}; "
+                           f"read it, then run `draft_capture.py confirm {capture_id} edited "
+                           f"--body-file` with that path", code=res["code"])
     if res.get("status") != "ok":
         raise CaptureError(f"the networking entry for this draft was not marked "
                            f"({res.get('code')}): {res.get('message')}. Nothing was recorded.",
                            code=res.get("code"), reason=res.get("reason"))
     return res
+
+
+def pipeline_actions(link: dict) -> list[dict]:
+    """The open pipeline rows of the company this message went to, with their Next Action.
+    Read only: whether the action is done is the reader's call. [] when there is no company or
+    no readable pipeline, because the send is already recorded when this runs."""
+    company = (link.get("company") or "").strip()
+    if company in ("", "—", "-"):
+        return []
+    from datetime import date
+    from company_key import same_company
+    from pipe_read import parse_all_rows
+    try:
+        text = (Path(link["repo_root"]) / "data" / "job-pipeline.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [{k: r[k] for k in ("company", "role", "stage", "date_updated", "next_action")}
+            for r in parse_all_rows(text, date.today())
+            if not r["archived"] and not r["missing_action"]
+            and same_company(company, r["company"])]
 
 
 OUTREACH_LOG = "data/outreach-log.md"
@@ -634,17 +673,21 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
     # If a write below then fails, the mark is undone and sent.txt put back, so networking
     # and the capture still agree (round 5, 9.F3).
     # rollback: the undo flag that reverses what was marked, or None when nothing changed.
+    # The entry's quoted text follows the same path: the sent text for `edited`, else the draft.
     link, rollback, proof = meta.get("networking"), None, None
+    prev_sent = sent_file.read_text(encoding="utf-8") if sent_file.exists() else None
+    new_text = body_of(sent_text) if outcome == "edited" else draft_body
+    text = {"new": new_text, "known": [draft_body] + ([body_of(prev_sent)] if prev_sent else [])}
+    res = {}
     if link:
         if outcome in SENT_OUTCOMES:
             res = _record_networking(capture_id, link, outcome, False, sent_message_id,
-                                     screenshots, service, tty)
+                                     screenshots, service, tty, draft_body, text)
             proof = res.get("proof")
             rollback = True if res.get("changed") else None
         elif meta.get("status") in SENT_OUTCOMES:
-            res = _record_networking(capture_id, link, outcome, True)
+            res = _record_networking(capture_id, link, outcome, True, text=text)
             rollback = False if res.get("changed") else None
-    prev_sent = sent_file.read_text(encoding="utf-8") if sent_file.exists() else None
     try:
         _write_confirmation(directory, meta, outcome, sent_text, draft_body, edits, revised,
                             screenshots, now)
@@ -662,14 +705,23 @@ def confirm(capture_id: str, outcome: str, sent_text: str | None = None,
                                f"capture still says sent. Run `draft_capture.py confirm "
                                f"{capture_id} not-sent --force` again to finish; to keep it as "
                                f"sent, confirm it again with proof")
-        if rollback is not None:
-            _record_networking(capture_id, link, outcome, undo=rollback,
-                               service=service, tty=tty)
+        # A send whose text alone changed keeps its older proof, so it is put back with undo
+        # False: undo True would retract that proof. An entry that was plain stays plain.
+        if rollback is not None or res.get("entry_text") == "replaced":
+            before = ({"new": res["text_before"], "known": [new_text]}
+                      if res.get("entry_text") == "replaced" else None)
+            _record_networking(capture_id, link, "edited",
+                               undo=bool(rollback) or outcome == "not-sent",
+                               service=service, tty=tty, text=before)
         raise CaptureError(f"the capture could not be written ({exc}); the networking entry "
                            f"and sent.txt were rolled back, so nothing changed")
     # The row is written after the send is recorded, so it is never written for a send that
     # was not. A failure here is reported (the CLI exits 1), and outreach-row writes it.
-    extra = {}
+    extra = {k: res[k] for k in ("entry_text", "body", "body_note") if k in res}
+    if link and outcome in SENT_OUTCOMES:
+        actions = pipeline_actions(link)
+        if actions:
+            extra["pipeline_next_actions"] = actions
     if outcome in SENT_OUTCOMES:
         try:
             row = write_outreach_row(capture_id)

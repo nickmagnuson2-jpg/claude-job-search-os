@@ -3,7 +3,7 @@ name: follow-up
 description: Draft follow-up messages to existing contacts — sequence-aware, tone-matched, with value-add logic
 argument-hint: [name] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Follow-Up — Sequence-Aware Follow-Up Messages
@@ -100,7 +100,17 @@ Before drafting, surface any accumulated voice patterns ready to be canonized:
 
 #### Step 1b: Reply Status Check
 
-Before determining follow-up type, check whether the contact has replied to prior outreach:
+Before determining follow-up type, check whether the contact has replied to prior outreach.
+
+**Read the mailbox first, then ask.** When the contact's roster row in `data/networking.md` has an Email, search for mail since their newest entry:
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search "$(cat -- <file:query>)" --body
+```
+Files for the command above: `query` holds {from:\<Email\> to:\<Email\>} after:\<date of the newest entry, YYYY/MM/DD\>, with the braces, which mean "either".
+- Check the `Mailbox:` line of each hit: a draft is not a message.
+- **Messages from the contact that are not in the log:** show them to the user (date, subject, what they said) and treat the reply as a Yes: skip the question in step 3 and go to step 4 with the summary taken from the message, one log entry per reply.
+- **Messages the user sent that are not in the log:** name them. The follow-up is written after them, not after the last logged one.
+- **Nothing found, no Email on the roster, the outreach went by LinkedIn or text, or the search fails:** say which it was, then ask as below.
 
 1. Read `data/outreach-log.md` — scan for rows where:
    - Recipient column matches this contact's name (case-insensitive full-name substring match)

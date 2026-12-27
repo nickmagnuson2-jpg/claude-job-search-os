@@ -12,8 +12,9 @@ never as local text. A stored time with no zone is unreadable and matches nothin
 A message matches only when ALL hold: it is labelled SENT and not DRAFT; every stored address
 is among its To, Cc or Bcc; its internalDate is at or after ISO-TIME; no sent-proof or
 retracted line already holds its id; and, for outcome unchanged with a stored hash, its subject
-hashes the same. Gmail is read in metadata format, never a body, through
-sent_artifact_check.connect with persist off.
+hashes the same. The match reads Gmail in metadata format only, through
+sent_artifact_check.connect with persist off. body_difference is the one function that reads a
+body: that of the ONE message already matched, for a draft confirmed as sent unchanged.
 
 THE SEAM: the Gmail answer reaches this module only through the live connection or through the
 `service` argument of match_sent, which only an in-process caller can set. No environment
@@ -105,6 +106,42 @@ def message_matches(msg: dict, addresses, instant: datetime, subject_sha: str | 
     if outcome == "unchanged" and subject_sha and subject_hash(message_subject(msg)) != subject_sha:
         return False
     return True
+
+
+# A link in Gmail's plain text: the shown text, then its target in angle brackets.
+_LINK_TARGET = re.compile(r"\s*<(?:https?://|mailto:)[^>\s]*>", re.I)
+# Where the owner's own text ends: the signature line, or the head of a forwarded message.
+_OWN_TEXT_END = re.compile(r"\n(?:-- ?|-{5,} ?Forwarded message.*)\n")
+
+
+def own_text(text: str) -> str:
+    """The text the owner wrote in one sent message: no quoted thread, no signature, and
+    nothing of a message it forwards."""
+    text = "\n" + text.replace("\r\n", "\n") + "\n"
+    return sent_artifact_check.strip_plain_quote(_OWN_TEXT_END.split(text, maxsplit=1)[0]).strip()
+
+
+def comparable_words(text: str) -> list[str]:
+    """The words two texts are compared by: line breaks and link targets do not count."""
+    return _LINK_TARGET.sub("", text).split()
+
+
+def body_difference(message_id: str, draft_body: str, service=None) -> tuple[str, str]:
+    """("same", ""), ("differs", the sent text) or ("not_compared", why), for one message in
+    Gmail Sent against the draft. Writes nothing."""
+    import gmail_fetch
+    try:
+        svc = service if service is not None else default_service()
+        msg = svc.users().messages().get(userId="me", id=message_id, format="full").execute()
+        sent = own_text(gmail_fetch.extract_plain_text(
+            gmail_fetch._get_all_mime_parts(msg.get("payload", {}))))
+    except Exception as exc:
+        return "not_compared", f"the message could not be read ({type(exc).__name__})"
+    if not sent:
+        return "not_compared", "the message has no readable text"
+    if comparable_words(sent) == comparable_words(own_text(draft_body)):
+        return "same", ""
+    return "differs", sent
 
 
 def match_sent(addresses, at: str, *, subject_sha: str | None = None, outcome: str = "unchanged",

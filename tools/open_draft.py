@@ -27,6 +27,10 @@ An ARTIFACT: line (`ARTIFACT: output/<slug>/BUILD-LOG.md` or `ARTIFACT: none (<r
 is read by tools/check_draft_artifact.py before this script runs and is never sent: like
 any header line this parser does not name, it is dropped.
 
+A `Re:` draft opens only when this session has read its thread in the last hours with
+`gmail_fetch.py --search ... --body` (gmail_fetch.thread_was_read); otherwise it is refused
+(exit 2) with the command to run. A message that arrives after that read is not seen.
+
 CONTACT:, SUMMARY:, CHANNEL:, FOLLOWUP: and LOG-ARTIFACT: lines (page DP-121326-S7-1 v582,
 G79, G80) make this the one writer of a draft-time entry in data/networking.md. Form A: one
 CONTACT: naming a roster row, a SUMMARY:, a CHANNEL: (email, linkedin or text), optional
@@ -56,6 +60,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import draft_capture  # noqa: E402
+import gmail_fetch  # noqa: E402
 import networking_write  # noqa: E402  the one roster rule (find_contact_row)
 import outside_text  # noqa: E402
 import role_brief  # noqa: E402
@@ -310,6 +315,20 @@ def refuse_pending(contact):
             print(f"  draft_capture.py confirm {cid} edited ...  (it was sent, revised)")
             print(f"  draft_capture.py confirm {cid} not-sent    (it was replaced or dropped)")
         sys.exit(2)
+
+
+def refuse_unread_thread(subject):
+    """A reply is refused until this session has read the thread it answers. Exit 2."""
+    if gmail_fetch.thread_was_read(subject):
+        return
+    print("ERROR: thread_not_read: this session has not read the thread of this reply in the last "
+          f"{gmail_fetch.MAIL_READ_HOURS} hours, so newer messages in it may be unanswered.")
+    print("Nothing was opened, captured or written, and the draft file was not consumed.")
+    print("Search for the thread by its subject without Re:, with the query put in by file:")
+    print('  PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail '
+          '--search "$(cat -- <file:query>)" --body')
+    print("Read what it prints, correct the draft if the thread has moved on, then run this again.")
+    sys.exit(2)
 
 
 def networking_log_argv(name, date_, typ, summary, content, followup=None, artifact=None,
@@ -623,6 +642,8 @@ def main():
         print(f"ERROR: {exc.code}: {exc.message}")
         print("Nothing was opened, captured or written, and the draft file was not consumed.")
         sys.exit(2)
+    if form["mode"] == "reply":
+        refuse_unread_thread(subject)
     if form["form"] == "A":
         refuse_pending(form["contact"])          # G77 c, before the --check call
 
