@@ -363,6 +363,12 @@ def test_the_approval_may_break_over_lines(tmp_path):
      [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]),
     ((f"- Ran it {NOTE_OLD}", "", NOTE_NEW), [("acme.md:3", [OLD]), ("acme.md:5", [NEW])]),
     ((f"Ran it {NOTE_OLD}", NOTE_NEW), [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", f"## Next {NOTE_NEW}"),       # a heading ends the bullet
+     [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", "## Next <!-- Say planted. -->"), [("acme.md:3", [OLD])]),
+    ((f"- Ran it {NOTE_OLD}", f"#1 of ten {NOTE_NEW}"), [("acme.md:3", [NEW])]),
+    ((f"- Ran it {NOTE_OLD[:-3]}", "- a remark", "", "# another", "-->", NOTE_NEW),
+     [("acme.md:3", [NEW])]),                               # lines inside a note are no bullets
 ])
 def test_a_note_belongs_to_the_bullet_it_stands_under(tmp_path, lines, active):
     assert wordings(tmp_path, *lines) == active
@@ -386,13 +392,49 @@ def test_a_bullet_on_an_approved_topic_needs_the_approved_wording(tmp_path, bull
         assert "acme.md:3" in found[0] and NEW in found[0] and bullet in found[0]
 
 
-@pytest.mark.parametrize("approved", ["can't deliver", "can\u2019t deliver"])
+@pytest.mark.parametrize("approved", ["The mill can't grind fresh corn",
+                                      "The mill can\u2019t grind fresh corn"])
 def test_an_apostrophe_does_not_split_a_word(approved):
-    """Two content words, one of them shared: 0.5. Split into can, t and deliver it was 0.33."""
+    """Five content words, two of them shared: 0.4. Split into can and t it was 0.33."""
     where = [("acme.md:3", [approved])]
-    assert cfs.wording_problems(bullets("Reframed the work as cannot deliver"), where)
-    for same in ("They can't deliver", "They can\u2019t deliver"):
+    assert cfs.wording_problems(bullets("Mended the mill for corn"), where)
+    for same in ("Said the mill can't grind fresh corn", "Said the mill can\u2019t grind fresh corn"):
         assert not cfs.wording_problems(bullets(same), where)
+
+
+OF_TWO_LINES = [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]     # 8 of the 9 words of OLD are in NEW
+
+
+@pytest.mark.parametrize("bullet, refused_for", [
+    (NEW, []),
+    (OLD, []),
+    (f"{NEW} {OLD}", []),
+    (f"{OLD} {NEW}", []),
+    (f"In spring, {NEW} Also kept bees.", []),
+    (f"{NEW} Owned the community orchard and watered every young tree.", ["acme.md:3"]),
+    (f"{OLD} Owned the community orchard beside two neighbours and watered every young tree.",
+     ["acme.md:4"]),
+    ("Owned the community orchard and watered every young tree through the summer.",
+     ["acme.md:3", "acme.md:4"]),
+])
+def test_an_approved_wording_is_set_aside_before_the_other_lines_are_judged(bullet, refused_for):
+    found = cfs.wording_problems(bullets(bullet), OF_TWO_LINES)
+    assert [where for where, _ in OF_TWO_LINES if any(f"{where}." in p for p in found)] == refused_for
+    assert len(found) == len(refused_for)
+
+
+def test_a_wording_inside_a_longer_one_does_not_break_it():
+    lines = [("a.md:1", ["alpha beta gamma"]), ("a.md:2", ["zero alpha beta gamma delta"]),
+             ("a.md:3", ["zero delta omega"])]
+    assert not cfs.wording_problems(bullets("Zero alpha beta gamma delta."), lines)
+
+
+def test_a_wording_of_two_words_names_no_topic():
+    """One shared word would make any bullet its topic. It is named as NOT CHECKED instead."""
+    assert not cfs.wording_problems(bullets("Owned the garden"), [("a.md:1", ["Owned the orchard"])])
+    both = [("a.md:1", ["Owned the orchard", "Owned the orchard for ten years"])]
+    assert cfs.wording_problems(bullets("Owned an orchard for years"), both)
+    assert not cfs.wording_problems(bullets("Owned the orchard, years and years"), both)
 
 
 def test_the_limit_of_the_same_topic():
@@ -454,6 +496,13 @@ def test_cli_names_a_line_whose_approval_was_replaced(tmp_path):
     r = _render_check(tmp_path, bullets(OLD), f"- Ran the orchard {NOTE_OLD} <!-- SUPERSEDED. -->")
     assert r.returncode == 0 and "Approved wordings: 0 checked" in r.stdout
     assert "NOT CHECKED: acme.md:3" in r.stdout
+
+
+def test_cli_names_a_wording_that_is_too_short(tmp_path):
+    r = _render_check(tmp_path, bullets("Owned the garden"),
+                      '- Ran it <!-- Approved CV wording: "Owned the orchard" -->')
+    assert r.returncode == 0, r.stderr
+    assert "Approved wordings: 0 checked" in r.stdout and "NOT CHECKED: acme.md:3" in r.stdout
 
 
 def test_cli_stops_at_a_project_file_it_cannot_read(tmp_path):

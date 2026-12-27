@@ -29,7 +29,8 @@ again after source_corrections.py began to list the corrections, because a list 
   * A bullet on the topic of a line in data/projects/*.md that carries an
     `Approved CV wording: "..."` note must contain one of its approved wordings. The newest note
     counts. A later note on the line without an approval cancels it: the line is then named as
-    NOT CHECKED and refuses nothing.
+    NOT CHECKED and refuses nothing. So is a line whose wordings all have fewer than three
+    content words.
   * No em dash anywhere in the CV.
 
 /generate-cv runs this in Step 6a-corrections, and `skill_cmd.py render-cv` runs it before every
@@ -53,7 +54,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 from facts import _handle, profile_field  # noqa: E402  (one profile-line parser)
-from source_corrections import BULLET_RE, scan_file  # noqa: E402  (one reader of the notes on a line)
+from source_corrections import BULLET_RE, COMMENT_RE, scan_file  # noqa: E402  (one reader of notes)
 
 SKILL = REPO_ROOT / ".claude" / "skills" / "generate-cv" / "SKILL.md"
 PROFILE = REPO_ROOT / "data" / "profile.md"
@@ -75,6 +76,8 @@ _APPROVED = re.compile(r'approved cv wording(?:[^":(\[]|\([^)]*\)|\[[^\]]*\])*:\
 # Measured 2026-12-27 on real CVs against the wordings approved then: every bullet on the topic
 # held 0.44 or more, every other one 0.30 or less.
 SAME_TOPIC = 0.4
+# With fewer content words one shared word would be enough, and any bullet could be the topic.
+TOPIC_WORDS = 3
 _SMALL_WORDS = frozenset("a an and at by for from in into of on or that the to which with".split())
 
 
@@ -158,11 +161,11 @@ def check(cv: dict, req: dict) -> list[str]:
 
 def _bullet_line(lines: list[str], n: int) -> int:
     """The line of the bullet that line `n` belongs to, or `n` when it belongs to none. A bullet
-    ends at a blank line."""
+    ends at a blank line and at a heading."""
     for k in range(n, 0, -1):
         if BULLET_RE.match(lines[k - 1]):
             return k
-        if not lines[k - 1].strip():
+        if not lines[k - 1].strip() or re.match(r" {0,3}#{1,6}(\s|$)", lines[k - 1]):
             break
     return n
 
@@ -174,7 +177,9 @@ def approved_wordings(folder: Path) -> list[tuple[str, list[str]]]:
     for path in sorted(Path(folder).glob("*.md")):
         try:
             notes = scan_file(path)
-            text_lines = path.read_text(encoding="utf-8").splitlines()
+            # A line inside a note is no bullet, heading or blank line of the page.
+            text_lines = COMMENT_RE.sub(lambda m: re.sub("(?m)^.*$", "x", m[0]),
+                                        path.read_text(encoding="utf-8")).splitlines()
         except (OSError, UnicodeError) as e:
             raise SpecError(f"cannot read {path}: {e}") from e
         for note in notes:
@@ -207,16 +212,25 @@ def _cv_texts(cv):
     return _values(cv.get("cv")) if isinstance(cv, dict) else ()
 
 
+def _topics(wordings: list[str]) -> list[set[str]]:
+    """The content words of each wording that is long enough to name a topic."""
+    return [t for t in (set(_words(w)) - _SMALL_WORDS for w in wordings) if len(t) >= TOPIC_WORDS]
+
+
 def wording_problems(cv, approved: list) -> list[str]:
-    """Bullets on the topic of an approved line that hold none of its approved wordings."""
+    """Bullets on the topic of an approved line that hold none of its approved wordings. A wording
+    the bullet holds word for word is set aside before the other lines are judged."""
     problems = []
     for bullet in (text for key, text in _cv_texts(cv) if key == "highlights"):
-        got = _words(bullet)
+        got = rest = f" {' '.join(_words(bullet))} "
+        held = {w for _, wordings in approved for w in (f" {' '.join(_words(w))} " for w in wordings)
+                if w in got}
+        for w in sorted(held, key=len, reverse=True):
+            rest = re.sub(re.escape(w.rstrip()) + "(?= )", "", rest)
         for where, wordings in approved:
-            if any(f" {' '.join(_words(w))} " in f" {' '.join(got)} " for w in wordings):
+            if any(f" {' '.join(_words(w))} " in held for w in wordings):
                 continue
-            topics = [t for t in (set(_words(w)) - _SMALL_WORDS for w in wordings) if t]
-            if any(len(t & set(got)) / len(t) >= SAME_TOPIC for t in topics):
+            if any(len(t & set(rest.split())) / len(t) >= SAME_TOPIC for t in _topics(wordings)):
                 problems.append(f"a bullet departs from the wording approved at {where}.\n"
                                 f"    approved: {' | '.join(wordings)}\n    found:    {bullet}")
     return problems
@@ -264,10 +278,11 @@ def main(argv=None) -> int:
         return 2
     print(f"fixed sections OK. Skills: {_ran(req['skills'] is not None)}. "
           f"Building: {_ran(req['building'])}. "
-          f"Approved wordings: {sum(1 for _, w in approved if w)} checked.")
-    for where in (where for where, w in approved if not w):
+          f"Approved wordings: {sum(1 for _, w in approved if _topics(w))} checked.")
+    for where in (where for where, w in approved if not _topics(w)):
         print(f"NOT CHECKED: {where} has no approved CV wording that counts now (a later note "
-              "replaced it, or its words are not in quotation marks). Ask the user for the wording.")
+              "replaced it, its words are not in quotation marks, or they are fewer than three "
+              "content words). Ask the user for the wording.")
     return 0
 
 
