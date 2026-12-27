@@ -16,7 +16,8 @@ The ledger is append-only, so a run number is stable.
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py list [--open] [--severity P0]
-  PYTHONIOENCODING=utf-8 python3 tools/finding_write.py parked-debt [--list]
+  PYTHONIOENCODING=utf-8 python3 tools/finding_write.py parked-debt
+  PYTHONIOENCODING=utf-8 python3 tools/finding_write.py example-only
   PYTHONIOENCODING=utf-8 python3 tools/finding_write.py set 1.F3 \
       --disposition fixed --why "cross_model_gate.py:236 now requires full coverage"
 
@@ -149,7 +150,7 @@ def parse_addr(addr: str) -> tuple[int, str]:
 def _findings(repo_root: Path):
     """(run number, row, finding) for every finding dict in this checkout's ledger.
 
-    The one reader behind `list` and `parked-debt`. Run numbers count every non-blank
+    The one reader behind `list`, `parked-debt` and `example-only`. Run numbers count every non-blank
     line, parsed or not, so an address stays the same when a row is unreadable.
     """
     for i, line in enumerate(read_lines(ledger_path(repo_root)), start=1):
@@ -207,7 +208,7 @@ def collect(repo_root: Path, only_open: bool = False,
 DEBT_BUCKETS = ("not_accepted", "legacy_only", "specific")
 
 
-def parked_debt(repo_root: Path, with_list: bool = False) -> dict:
+def parked_debt(repo_root: Path) -> dict:
     """Count the parked P0s in this checkout's ledger by what they rest on. Read-only.
 
     Buckets: "specific" (accepted with a reason for that finding), "legacy_only" (accepted
@@ -223,9 +224,9 @@ def parked_debt(repo_root: Path, with_list: bool = False) -> dict:
     ledger every worktree mirrors into.
     """
     import codex_verify as cv     # its row identity; no second copy of it
-    chosen: dict = {}             # (row identity, finding id) -> (bucket rank, addr)
+    chosen: dict = {}             # (row identity, finding id) -> bucket rank
     seen = 0
-    for i, row, f in _findings(repo_root):
+    for _, row, f in _findings(repo_root):
         if (f.get("disposition") or "").strip() != "parked":
             continue
         if str(f.get("severity") or "") != "P0":
@@ -236,18 +237,21 @@ def parked_debt(repo_root: Path, with_list: bool = False) -> dict:
                   else "specific" if by else "not_accepted")
         rank = DEBT_BUCKETS.index(bucket)
         key = (cv.row_identity(row), str(f.get("id")))
-        if key not in chosen or rank < chosen[key][0]:
-            chosen[key] = (rank, f"{i}.{f.get('id')}")
-    lists: dict = {b: [] for b in DEBT_BUCKETS}
-    for rank, addr in chosen.values():
-        lists[DEBT_BUCKETS[rank]].append(addr)
-    out = {"ledger": str(ledger_path(repo_root)), "total": len(chosen),
-           **{b: len(lists[b]) for b in DEBT_BUCKETS},
-           "duplicates_skipped": seen - len(chosen)}
-    if with_list:
-        out["addresses"] = {b: sorted(lists[b], key=lambda a: (int(a.split(".")[0]), a))
-                            for b in DEBT_BUCKETS}
-    return out
+        chosen[key] = min(rank, chosen.get(key, rank))
+    ranks = list(chosen.values())
+    return {"ledger": str(ledger_path(repo_root)), "total": len(chosen),
+            **{b: ranks.count(n) for n, b in enumerate(DEBT_BUCKETS)},
+            "duplicates_skipped": seen - len(chosen)}
+
+
+def example_only(repo_root: Path) -> dict:
+    """Open findings that name one input a check lets through, not the class of input
+    (codex_verify marks them example_only, RULING Q278 a). /standup prints one line from this
+    through standup_collect (RULING Q298 b). Read-only."""
+    rows = [{"addr": f"{i}.{f.get('id')}", "severity": f.get("severity"),
+             "location": f.get("location")} for i, _, f in _findings(repo_root)
+            if f.get("example_only") is True and not (f.get("disposition") or "").strip()]
+    return {"open_count": len(rows), "open": rows}
 
 
 def live_worktree(row: dict) -> Path | None:
@@ -762,10 +766,9 @@ def main(argv=None) -> int:
     p_acc.add_argument("--why", required=True,
                        help="why this debt may ship unpaid, recorded on the finding")
 
-    p_debt = sub.add_parser("parked-debt",
-                            help="read-only: count parked P0s by what accepted them")
-    p_debt.add_argument("--list", action="store_true", dest="with_list",
-                        help="also print the addresses in each bucket")
+    sub.add_parser("parked-debt", help="read-only: count parked P0s by what accepted them")
+    sub.add_parser("example-only",
+                   help="read-only: open findings that name one input, not the class")
 
     args = ap.parse_args(argv)
     root = Path(args.repo_root).resolve()
@@ -777,7 +780,10 @@ def main(argv=None) -> int:
         print(json.dumps({"count": len(found), "findings": found}, indent=2))
         return 0
     if args.cmd == "parked-debt":
-        print(json.dumps(parked_debt(root, with_list=args.with_list), indent=2))
+        print(json.dumps(parked_debt(root), indent=2))
+        return 0
+    if args.cmd == "example-only":
+        print(json.dumps(example_only(root)))
         return 0
 
     def _write(at: Path, addr: str) -> dict:

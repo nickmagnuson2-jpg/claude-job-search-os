@@ -121,7 +121,7 @@ def commands(target_date: str, read_only: bool = False,
         "doc_probe": ["tools/doc_probe.py", "all", *r, "--memory-dir", memory, "--json"],
         # RULING Q298 b (2026-12-18): design-page review findings that named one input, not
         # the class (example_only), still undispositioned. Read-only, exit 0.
-        "example_only": ["tools/example_only_probe.py", *r, "--json"],
+        "example_only": ["tools/finding_write.py", *r, "example-only"],
     }
 
 

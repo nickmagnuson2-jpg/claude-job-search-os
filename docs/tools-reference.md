@@ -351,7 +351,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `fetch_source_email.py` | pull ONE labeled email full-body for the source-email curation workflow. |
 | `fetch_x_source.py` | pull an X (Twitter) post or X Article into the job-search OS. |
 | `filler_baseline.py` | Compute the FULL ranked filler-density baseline over the Granola voice corpus. |
-| `finding_write.py` | disposition a cross-model finding, atomically. |
+| `finding_write.py` | disposition a cross-model finding, atomically. `example-only` (read-only) lists the open findings that named one input, not the class; `/standup` prints its one line through `standup_collect.py` (RULING Q298 b). |
 | `fit_chart_viewbox.py` | Tighten a chart's viewBox to its own ink, vertically, by MEASURING it. |
 | `frame_sections.py` | the swarm sections a frame.yaml opens, for launch_swarm.py --frame. |
 | `frame_write.py` | the ONLY sanctioned mutation path for output/<slug>/frame.yaml. |
@@ -379,7 +379,6 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `swarm_retro.py` | the evidence half of an overnight-swarm retro, its check, and the launch gate: `evidence` (timeline, counts, hook blocks, killed runs, ledgers from the org transcript, its agents and its headless review sessions), `claims` (shas and paths in the morning package), `check` (RETRO.md per framework/templates/swarm-retro.md; the evidence is recounted, and every claim of the brief needs a verdict from another session), `plan-claims` (writes one row per claim of the swarm's brief to `analysis/plan-review.jsonl`, for the two reviewers of framework/templates/swarm-plan-review.md), `gate` (the launch decision; check_swarm_retro.py and launch_swarm call it), `due`. Stated scope in its docstring. |
 | `swarm_events.py` | the one writer of output/swarm-events.jsonl in the main checkout: `append` under the file lock, with each kind's required fields in one table (KINDS: gate, launch, landed); `read`; `backfill-launches` (launch events from transcripts; exits 1 when it saw a launch it could not write); `rulings` (the `Rulings:` lines on main's commits). |
 | `ruling_action_probe.py` | read-only: owner rulings older than 24 hours that no to-do or pipeline row cites by key (`Q<n>` or `<workstream>@<stamp>`). `/standup` prints its one line through `standup_collect`. |
-| `example_only_probe.py` | read-only: open review-ledger findings marked example_only (a design-page finding that named one input, not the class); `/standup` prints its one line through `standup_collect.py` (RULING Q298 b). |
 | `memory_frontmatter.py` | the one reader and the one validating writer of memory-rule frontmatter. |
 | `memory_prepass.py` | the deterministic stage of the memory-mining pipeline. |
 | `memory_usage.py` | When did each memory rule file's text last enter a session? (nightly, from transcripts) |

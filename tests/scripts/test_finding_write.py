@@ -1156,27 +1156,29 @@ def test_parked_debt_splits_parked_P0s_into_three_buckets(debt_repo):
 
 
 def test_parked_debt_counts_a_mirrored_duplicate_once(debt_repo):
-    out = fw.parked_debt(debt_repo, with_list=True)
+    out = fw.parked_debt(debt_repo)
     assert out["duplicates_skipped"] == 4            # 2 parked P0s x 2 extra copies
-    assert out["addresses"]["not_accepted"] == ["1.F3", "3.F1"]
-    assert out["addresses"]["legacy_only"] == ["1.F2", "3.F2"]
-    assert out["addresses"]["specific"] == ["1.F1"]
+    assert (out["specific"], out["legacy_only"], out["not_accepted"]) == (1, 2, 2)
 
 
-def test_parked_debt_duplicate_copies_that_disagree_count_in_the_less_accepted_bucket(tmp_path):
+@pytest.mark.parametrize("accepted_first", [True, False])
+def test_parked_debt_duplicate_copies_that_disagree_count_in_the_less_accepted_bucket(
+        tmp_path, accepted_first):
     """A copy accepted in one row and not in its duplicate is still debt: never understate."""
     root = tmp_path / "r"
     accepted = {**OTHER_DEBT_ROW, "findings": [_p0("F1", accepted_by="owner"),
                                                 OTHER_DEBT_ROW["findings"][1]]}
     # row_identity ignores acceptance fields, so these two rows are one run.
-    _write_ledger(root, [accepted, {**OTHER_DEBT_ROW, "worktree": "/gone/wt"}])
-    out = fw.parked_debt(root, with_list=True)
+    rows = [accepted, {**OTHER_DEBT_ROW, "worktree": "/gone/wt"}]
+    _write_ledger(root, rows if accepted_first else rows[::-1])
+    out = fw.parked_debt(root)
     assert (out["specific"], out["legacy_only"], out["not_accepted"]) == (0, 1, 1)
-    assert out["addresses"]["not_accepted"] == ["2.F1"]
 
 
-def test_parked_debt_without_list_prints_no_addresses(debt_repo):
-    assert "addresses" not in fw.parked_debt(debt_repo)
+def test_parked_debt_has_no_list_option(debt_repo, capsys):
+    with pytest.raises(SystemExit) as exc:
+        fw.main(["--repo-root", str(debt_repo), "parked-debt", "--list"])
+    assert exc.value.code == 2 and "--list" in capsys.readouterr().err
 
 
 def test_parked_debt_on_a_missing_ledger_is_zero(tmp_path):
@@ -1186,9 +1188,9 @@ def test_parked_debt_on_a_missing_ledger_is_zero(tmp_path):
 
 def test_cli_parked_debt_is_read_only_and_exits_0(debt_repo, capsys):
     before = fw.ledger_path(debt_repo).read_bytes()
-    rc, out, _ = _cli(capsys, debt_repo, "parked-debt", "--list")
+    rc, out, _ = _cli(capsys, debt_repo, "parked-debt")
     assert rc == 0
-    assert out["total"] == 5 and out["addresses"]["specific"] == ["1.F1"]
+    assert out["total"] == 5 and "addresses" not in out
     assert fw.ledger_path(debt_repo).read_bytes() == before
 
 
@@ -1607,3 +1609,37 @@ def test_the_raising_family_is_refused_also_through_a_mirrored_row(mirrored, cap
         rc, out, _ = _reject(capsys, root, addr, "--agreed-by", "3.1")
         assert rc == 2 and "same model family" in out["error"]
     assert (_bytes(main), _bytes(wt)) == before
+
+
+# --- example-only: open findings that named one input, not the class (RULING Q298 b) --------
+
+def _eo(fid, example_only, disposition=None):
+    return {"id": fid, "severity": "P2", "location": "tools/x.py:1", "summary": "s",
+            "example_only": example_only, "disposition": disposition}
+
+
+def test_only_open_example_only_findings_count(tmp_path):
+    _write_ledger(tmp_path, [
+        {"findings": [_eo("F1", True), _eo("F2", False), _eo("F3", True, "fixed")]},
+        {"findings": [{"id": "F1", "severity": "P1", "summary": "no flag"}, _eo("F2", True, " ")]},
+    ])
+    assert fw.example_only(tmp_path) == {"open_count": 2, "open": [
+        {"addr": "1.F1", "severity": "P2", "location": "tools/x.py:1"},
+        {"addr": "2.F2", "severity": "P2", "location": "tools/x.py:1"}]}
+
+
+def test_example_only_must_be_literally_true(tmp_path):
+    _write_ledger(tmp_path, [{"findings": [_eo("F1", "yes"), _eo("F2", 1)]}])
+    assert fw.example_only(tmp_path)["open_count"] == 0
+
+
+def test_example_only_on_a_missing_ledger_is_zero(tmp_path):
+    assert fw.example_only(tmp_path) == {"open_count": 0, "open": []}
+
+
+def test_cli_example_only_prints_the_json_and_writes_nothing(tmp_path, capsys):
+    _write_ledger(tmp_path, [{"findings": [_eo("F1", True)]}])
+    before = fw.ledger_path(tmp_path).read_bytes()
+    rc, out, _ = _cli(capsys, tmp_path, "example-only")
+    assert rc == 0 and out["open_count"] == 1 and out["open"][0]["addr"] == "1.F1"
+    assert fw.ledger_path(tmp_path).read_bytes() == before

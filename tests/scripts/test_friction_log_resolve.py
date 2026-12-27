@@ -15,6 +15,9 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "friction_log.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import friction_log as fl  # noqa: E402
+import learning_state as ls  # noqa: E402
 
 LEDGER_SEED = """# Friction Log
 
@@ -165,7 +168,7 @@ def test_append_with_a_closing_fix_runs_the_contract(tmp_path, surface, fix, ok)
         assert ledger.read_text(encoding="utf-8") == before
 
 
-# ---- Codex 2580.F1, Grok 2581.F1/F2: only close-stale writes the stale form ------------------
+# ---- Codex 2580.F1, Grok 2581.F1/F2: no command writes the stale form ------------------
 # append --fix used to classify any "RESOLVED <x> (stale:" cell as a stale close, and the stale
 # contract is that form's regex alone, so append could close a due row with no half-life check.
 
@@ -185,7 +188,7 @@ def test_append_refuses_a_stale_form_fix_on_a_new_row(tmp_path, fix):
     before = ledger.read_text(encoding="utf-8")
     code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
                      "--fix", fix)
-    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert code != 0 and "stale close" in json.dumps(out), out
     assert ledger.read_text(encoding="utf-8") == before
 
 
@@ -197,7 +200,7 @@ def test_append_refuses_a_stale_form_fix_on_a_matched_row(tmp_path, fix):
     before = ledger.read_text(encoding="utf-8")
     code, out = _run(ledger, "append", "pipeline_staleness.py",
                      "command not found: python interpreter missing", "--fix", fix)
-    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert code != 0 and "stale close" in json.dumps(out), out
     assert ledger.read_text(encoding="utf-8") == before
 
 
@@ -206,13 +209,13 @@ def test_append_refuses_a_stale_form_fix_on_a_missing_ledger(tmp_path):
     ledger = tmp_path / "friction-log.md"
     code, out = _run(ledger, "append", "friction_log.py", "an invented failure for this test",
                      "--fix", STALE_FORMS[0])
-    assert code != 0 and "close-stale" in json.dumps(out), out
+    assert code != 0 and "stale close" in json.dumps(out), out
     assert not ledger.exists()
 
 
 @pytest.mark.parametrize("fix", [
     "RESOLVED 2026-12-07: fixed in 6774595b (stale: no)",   # resolve form, sha changed the file
-    "used close-stale (stale: later)",                      # not a close at all
+    "used the old command (stale: later)",                      # not a close at all
 ])
 def test_append_accepts_a_fix_that_is_not_the_stale_form(tmp_path, fix):
     ledger = tmp_path / "friction-log.md"
@@ -303,3 +306,81 @@ def test_plain_resolve_takes_the_plain_path_not_the_reclose_path(ledger):
     text = ledger.read_text(encoding="utf-8")
     assert "(re-closed; was:" not in text
     assert ": fixed in d2c659e0 |" in text
+
+
+# ---- a re-fire reopens a closed row, and the stale marker (moved from the close-stale tests) ---
+
+STALE_FIX = "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-07-01)"
+REOPEN_LEDGER = f"""# Friction Log
+
+## Entries
+
+| Date | Surface | Nature | Fix | Occurrences | Promotion | Kind |
+|---|---|---|---|---|---|---|
+| 2026-05-21..2026-07-01 | widget_write.py | widget parse failed on empty input | {STALE_FIX} | 9 | script-patch | friction |
+| 2026-06-01..2026-11-20 | sprocket_write.py | sprocket row not found | [auto-logged] | 4 | script-patch | friction |
+| 2026-06-04 | gear_write.py | gear write refused | RESOLVED 2026-07-01: fixed | 6 | script-patch | friction |
+"""
+
+
+@pytest.fixture
+def reopen_ledger(tmp_path):
+    p = tmp_path / "friction-log.md"
+    p.write_text(REOPEN_LEDGER, encoding="utf-8")
+    return p
+
+
+def _row(ledger, nature):
+    rows = [fl.parse_row(r) for r in ledger.read_text(encoding="utf-8").splitlines()
+            if r.startswith("| 20")]
+    return next(r for r in rows if r["nature"] == nature)
+
+
+def test_auto_logged_refire_reopens_a_stale_closed_row(reopen_ledger):
+    code, out = _run(reopen_ledger, "append", "widget_write.py",
+                     "widget parse failed on empty input", "--fix", "[auto-logged at error time]")
+    assert code == 0 and out["action"] == "updated", out
+    row = _row(reopen_ledger, "widget parse failed on empty input")
+    assert row["occurrences"] == "10"
+    assert not ls.is_resolved(row["fix"])
+
+
+def test_manual_refire_without_fix_reopens_a_stale_closed_row(reopen_ledger):
+    code, out = _run(reopen_ledger, "append", "widget_write.py",
+                     "widget parse failed on empty input")
+    assert code == 0 and out["action"] == "updated", out
+    row = _row(reopen_ledger, "widget parse failed on empty input")
+    assert row["occurrences"] == "10"
+    assert ls.friction_state(row["kind"], row["fix"], row["occurrences"]) == "due"
+    # The prior Fix text is kept, not erased.
+    assert row["fix"].startswith("REOPENED ") and row["fix"].endswith(f"; was: {STALE_FIX}")
+
+
+def test_manual_refire_reopens_any_resolved_row_keeping_its_fix(reopen_ledger):
+    """A manual append matching a RESOLVED row once kept the marker, so the count rose while
+    the row read closed."""
+    code, out = _run(reopen_ledger, "append", "gear_write.py", "gear write refused")
+    assert code == 0 and out["action"] == "updated", out
+    row = _row(reopen_ledger, "gear write refused")
+    assert row["occurrences"] == "7"
+    assert not ls.is_resolved(row["fix"])
+    assert row["fix"].endswith("; was: RESOLVED 2026-07-01: fixed")
+
+
+def test_manual_append_on_an_open_row_keeps_its_fix(reopen_ledger):
+    _run(reopen_ledger, "append", "sprocket_write.py", "sprocket row not found")
+    assert _row(reopen_ledger, "sprocket row not found")["fix"] == "[auto-logged]"
+
+
+def test_stale_marker_is_distinct_from_a_fix():
+    assert fl.is_stale_close(STALE_FIX)
+    assert not fl.is_stale_close("RESOLVED 2026-07-01: fixed in abc123")
+    assert not fl.is_stale_close("[auto-logged] stale cache")
+
+
+def test_close_stale_is_an_unknown_command(reopen_ledger):
+    r = subprocess.run([sys.executable, str(SCRIPT), "close-stale", "--dry-run"],
+                       capture_output=True, text=True,
+                       env={"FRICTION_LEDGER": str(reopen_ledger), "PYTHONIOENCODING": "utf-8",
+                            "PATH": "/usr/bin:/bin"})
+    assert r.returncode == 2 and "invalid choice: 'close-stale'" in r.stderr, r.stderr
