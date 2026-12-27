@@ -181,9 +181,9 @@ def test_the_holder_record_names_this_run_while_it_runs(sr, repo, lockdir, tmp_p
     seen = {}
     real = sr._run_pytest
 
-    def spy(wt, junit, log, timeout, keep_fds=(), **kw):
+    def spy(wt, procs, timeout, keep_fds=(), **kw):
         seen["holder"] = sr.read_holder(repo / LEDGER, "feat")
-        return real(wt, junit, log, timeout, keep_fds, **kw)
+        return real(wt, procs, timeout, keep_fds=keep_fds, **kw)
 
     monkeypatch.setattr(sr, "_run_pytest", spy)
     code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
@@ -310,11 +310,11 @@ def test_pytest_receives_the_held_lock_fd(sr, repo, lockdir, tmp_parent, capsys,
     seen = {}
     real = sr._run_pytest
 
-    def spy(wt, junit, log, timeout, keep_fds=(), **kw):
+    def spy(wt, procs, timeout, keep_fds=(), **kw):
         seen["fds"] = keep_fds
         seen["held"] = sr.held_fd(sr.branch_target(repo / LEDGER, "feat"))
         seen["shared"] = sr.shared_fd(repo / LEDGER)
-        return real(wt, junit, log, timeout, keep_fds, **kw)
+        return real(wt, procs, timeout, keep_fds=keep_fds, **kw)
 
     monkeypatch.setattr(sr, "_run_pytest", spy)
     code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
@@ -385,19 +385,19 @@ def test_the_holder_record_carries_pytest_pid_while_pytest_runs(sr, repo, lockdi
                                                                 capsys, monkeypatch):
     _branch(repo, "feat", {"tests/test_feat.py": PASSING})
     seen = {}
-    real_wait = subprocess.Popen.wait
+    real = sr._still_running
 
-    def spy(self, timeout=None):
-        # pytest's wait, picked by its argv: the gate's git calls also wait with a timeout
-        if timeout is not None and "pytest" in " ".join(map(str, self.args)):
-            seen.setdefault("holder", sr.read_holder(repo / LEDGER, "feat"))
-            seen.setdefault("child", self.pid)
-        return real_wait(self, timeout=timeout)
+    def spy(procs, started):
+        seen["holder"] = sr.read_holder(repo / LEDGER, "feat")
+        seen["children"] = [p.popen.pid for p in procs]
+        return real(procs, started)
 
-    monkeypatch.setattr(subprocess.Popen, "wait", spy)
+    monkeypatch.setattr(sr, "_still_running", spy)
     code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")
     assert code == 0, out
-    assert seen["holder"]["pytest_pid"] == seen["child"]
+    assert len(seen["children"]) == 2       # test_base and test_feat
+    assert seen["holder"]["pytest_pids"] == seen["children"]
+    assert seen["holder"]["pytest_pid"] == seen["children"][0]
     assert seen["holder"]["pid"] == os.getpid()
 
 
@@ -428,7 +428,7 @@ def test_an_interrupt_during_the_suite_kills_pytest(sr, tmp_path):
     threading.Thread(target=interrupt_when_started, daemon=True).start()
     try:
         with pytest.raises(KeyboardInterrupt):
-            sr._run_pytest(wt, tmp_path / "j.xml", tmp_path / "log", timeout=120)
+            sr._run_pytest(wt, [sr._Proc([], tmp_path / "t", tmp_path / "log")], 120)
         pid = int(pidfile.read_text())
         deadline = time.monotonic() + 10
         while sr._alive(pid) and time.monotonic() < deadline:
@@ -451,25 +451,25 @@ def test_an_interrupt_kills_pytests_process_group_before_it_propagates(sr, tmp_p
                                                                         monkeypatch):
     """suite_record.py:271. The existing interrupt test cannot see this line: with the
     killpg dropped, proc.wait() still returns once its 60 s sleep ends, and the pid is dead
-    by then. Here the interrupt arrives on the first wait and killpg is recorded."""
+    by then. Here the interrupt arrives on the first look and killpg is recorded."""
     killed = []
 
     class FakeProc:
         pid = 424242
 
         def __init__(self, *a, **k):
-            self.waits = 0
+            pass
 
-        def wait(self, timeout=None):
-            self.waits += 1
-            if self.waits == 1:
-                raise KeyboardInterrupt
+        def poll(self):
+            raise KeyboardInterrupt
+
+        def wait(self):
             return 0
 
     monkeypatch.setattr(sr.subprocess, "Popen", FakeProc)
     monkeypatch.setattr(sr.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
     with pytest.raises(KeyboardInterrupt):
-        sr._run_pytest(tmp_path, tmp_path / "j.xml", tmp_path / "log", timeout=5)
+        sr._run_pytest(tmp_path, [sr._Proc([], tmp_path / "t", tmp_path / "log")], 5)
     assert killed == [(424242, signal.SIGKILL)]
 
 
@@ -482,13 +482,13 @@ def test_note_pytest_pid_leaves_another_runs_holder_record_alone(sr, tmp_path):
     hp.parent.mkdir(parents=True, exist_ok=True)
     other = {"pid": os.getpid() + 1, "branch": "someone-else", "pytest_pid": None}
     hp.write_text(json.dumps(other), encoding="utf-8")
-    sr._note_pytest_pid(ledger, 777, "mine")
+    sr._note_pytest_pids(ledger, [777, 778], "mine")
     assert sr.read_holder(ledger, "mine") == other
 
     own = {"pid": os.getpid(), "branch": "mine", "pytest_pid": None}
     hp.write_text(json.dumps(own), encoding="utf-8")
-    sr._note_pytest_pid(ledger, 777, "mine")
-    assert sr.read_holder(ledger, "mine") == {**own, "pytest_pid": 777}
+    sr._note_pytest_pids(ledger, [777, 778], "mine")
+    assert sr.read_holder(ledger, "mine") == {**own, "pytest_pid": 777, "pytest_pids": [777, 778]}
 
 
 def test_no_git_env_puts_the_git_variables_back(sr, monkeypatch):
