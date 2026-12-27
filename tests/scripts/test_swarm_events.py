@@ -27,6 +27,10 @@ def _git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True)
 
 
+OPENING = dict(stem="122026", outgoing="proj-org", successor="proj-org-2", session="s", prompt_sha="0" * 64,
+               prompt_path="p", result="open", waited_s=0)
+
+
 # ------------------------------------------------------------------ the writer
 @pytest.mark.parametrize("kind,fields", [
     ("gate", dict(stem="120626", via="workflow")),
@@ -35,6 +39,8 @@ def _git(cwd, *args):
     ("launch", BACKFILL),
     ("landed", dict(base="a", tip="b", branches=[{"branch": "x", "tip": "b"}])),
     ("landed", dict(base="a", tip="b", branches=[])),
+    ("opening", OPENING),
+    ("opening", {**OPENING, "result": "not open", "why": "no process"}),
 ])
 def test_a_complete_row_is_appended_with_its_stamps(tmp_path, kind, fields):
     row = se.append(tmp_path, kind, **fields)
@@ -85,6 +91,11 @@ def test_head_and_tree_are_the_calling_checkouts(tmp_path):
     ("landed", dict(base="a", tip="b", branches=[{"branch": "x"}]), "branches must be"),
     ("landed", dict(base="a", tip="b", branches=[{"branch": "", "tip": "t"}]), "branches must be"),
     ("landed", dict(base="a", tip="b", branches="x"), "branches must be"),
+    ("opening", {**OPENING, "result": "opened"}, "result 'opened' is not one of"),
+    ("opening", {**OPENING, "why": "x"}, "refuses why"),
+    ("opening", {**OPENING, "result": "not open"}, "missing why"),
+    *(("opening", {k: v for k, v in OPENING.items() if k != f}, f"missing {f}")
+      for f in ("stem", "outgoing", "successor", "session", "prompt_sha", "prompt_path", "waited_s")),
 ])
 def test_an_incomplete_or_unknown_row_raises_and_writes_nothing(tmp_path, kind, fields, needle):
     with pytest.raises(se.EventError) as e:

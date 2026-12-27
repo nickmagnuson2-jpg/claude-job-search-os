@@ -108,6 +108,7 @@ TOOLS = (
     "new_guard",
     "nightly_brief",
     "note_divergence",
+    "open_successor",
     "outreach_pending",
     "person_write",
     "personal_todo_write",
