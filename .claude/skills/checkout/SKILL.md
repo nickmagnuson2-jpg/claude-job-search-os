@@ -47,10 +47,6 @@ Also read separately (not covered by the metrics script):
 - `data/weekly-review-log.md`: for tomorrow's top 3 cross-reference (Step 5). Monday's `/standup` (Step 2w) writes its newest entry.
 - `data/reflections/_longitudinal.md` (if present) — read the TOP entry only (newest). Surface 1-2 headline lines from its three axes (thinking patterns / decision biases / communication tendencies) as the longitudinal read in the checkout summary. This is the `/my-world` deep-pass output; skip silently if the file does not exist.
 
-### Step 1b: Heavy work-up signal
-
-The artifact counts come from `substantive_work` in the Step 1 output; do not run `find` for them. If any entity has 3+ files modified today (`substantive_work.outputs_by_entity[entity] >= 3`), list the files individually from `substantive_work.outputs_paths_by_entity[entity]`. Otherwise just show the count.
-
 ### Step 2: Check for Existing Entry
 
 Check `data/job-todos-daily-log.md` for an entry with today's date header (`### YYYY-MM-DD`):
@@ -58,6 +54,8 @@ Check `data/job-todos-daily-log.md` for an entry with today's date header (`### 
 - If not found: prepend a new entry after the log header.
 
 ### Step 3: Write Daily Log Entry
+
+**Files of an entity:** when `substantive_work.outputs_by_entity[entity]` is 3 or more, list its files from `substantive_work.outputs_paths_by_entity[entity]`; otherwise show the count. Use these values; do not run `find` for them.
 
 Write today's entry to `data/job-todos-daily-log.md` in this exact format:
 
@@ -103,7 +101,7 @@ Write today's entry to `data/job-todos-daily-log.md` in this exact format:
 
 #### Artifacts Produced Today
 **Outputs (N files across M entities):**
-- `output/<entity>/` — N files (list paths if heavy work-up, otherwise count only)
+- `output/<entity>/` — N files (list the paths from 3 files on, otherwise count only)
 **Reflections:** N files (list paths)
 **Memories:** N captured (list names)
 **Inbox:** N new entries today

@@ -73,3 +73,13 @@ def test_the_pdf_is_offered_not_mandatory():
 def test_the_final_report_says_what_was_skipped():
     summary = BODY.split("### Step 9:", 1)[1].split("\n### Step 10", 1)[0]
     assert "### Skipped" in summary
+
+
+def test_the_pdf_is_an_offer_and_a_print_needs_a_yes():
+    step = BODY.split("### Step 8b:", 1)[1].split("\n### ", 1)[0]
+    assert re.search(r"(?i)offer a printable pdf", step)
+    assert 'python3 tools/md_to_pdf_doc.py "$(cat -- <file:dossier_path>)"' in step
+    assert 'python3 tools/skill_cmd.py print "$(cat -- <file:pdf_path>)"' in step
+    assert step.index("Print only after a yes") < step.index("skill_cmd.py print")
+    assert '"Skipped" in the Step 9 summary' in step
+    assert len(step.strip().splitlines()) <= 10

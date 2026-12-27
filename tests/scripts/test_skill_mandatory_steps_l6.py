@@ -254,3 +254,15 @@ def test_checkout_gmail_failure_is_not_no_reply():
     text = _skill("checkout")
     assert "never read a failure as \"no reply\"" in text
     assert "Write(data/job-todos.md)" not in text
+
+
+def test_checkout_step_3_lists_the_files_of_an_entity_from_three_on():
+    """The threshold and both fields stand in the step that writes the entry, and the entry's
+    own line repeats the number (Nick, 2026-12-27: step 1b merged into step 3)."""
+    step3 = _between(_skill("checkout"), "### Step 3: Write Daily Log Entry", "### Step 4")
+    rule = _between(step3, "**Files of an entity:**", "```markdown")
+    assert "`substantive_work.outputs_by_entity[entity]` is 3 or more" in rule
+    assert "`substantive_work.outputs_paths_by_entity[entity]`" in rule
+    assert "do not run `find`" in rule
+    assert "(list the paths from 3 files on, otherwise count only)" in step3
+    assert "Step 1b" not in _skill("checkout")
