@@ -47,7 +47,6 @@ memory/friction-log.md, table after the "## Entries" marker.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -428,13 +427,12 @@ def cmd_append(args: argparse.Namespace) -> None:
     if "|" in surface or "|" in nature or "|" in fix:
         fail("'|' not allowed in fields (breaks table); use '/' or ';'")
     kind = resolve_kind(surface, nature, args.kind)
-    # No command writes the stale form: close-stale is read-only since RULING Q132, and a
-    # stale close stands only with a fix commit (Codex 2580.F1, Grok 2581.F1). Checked before
-    # anything is written, so a refusal leaves no ledger behind.
+    # No command writes the stale form, and a stale close stands only with a fix commit
+    # (RULING Q132; Codex 2580.F1, Grok 2581.F1). Checked before anything is written, so a
+    # refusal leaves no ledger behind.
     if args.fix and is_stale_close(fix):
-        fail("closure contract: no command writes a stale close; close-stale is read-only "
-             "(RULING Q132). Name the commit that changed the surface file instead of a "
-             "RESOLVED (stale: cell")
+        fail("closure contract: no command writes a stale close (RULING Q132). Name the "
+             "commit that changed the surface file instead of a RESOLVED (stale: cell")
 
     # Non-friction guard (D2-H1, 2026-06-01): test-runner output and success
     # stdout get swept in by the auto-log hooks (log_tool_failure.py on a failing
@@ -992,57 +990,9 @@ def cmd_migrate_kinds(args: argparse.Namespace) -> None:
     ok({"action": "applied", "changed": changed, **report})
 
 
-# ------------------------------------------------------------------ close-stale
-# A counting, unresolved row whose last fire is past the half-life is closed as stale.
-# The half-life is never read here: learning_state.freshness_state decides, with tool
-# friction as kind MACHINERY (owner ruling, 2026-11-25: "the same method so the half live";
-# ruled 2026-11-22 07:03 in data/workstreams/memory-hygiene.md). The close is the RESOLVED
-# marker with a "(stale:" tag, so it counts as closed everywhere and reads apart from a fix;
-# a re-fire reopens it (reopened_fix, or the auto-loggers' --fix).
-STALE_KIND = "MACHINERY"
-STALE_SCOPES = {"due": ("due",), "open": ("open",), "both": ("due", "open")}
-
-
 def is_stale_close(fix: str) -> bool:
-    """True for a Fix cell written by close-stale."""
+    """True for the stale-close form: old rows still hold it, no command writes it now."""
     return bool(re.match(rf"\s*{RESOLVED_PREFIX} \S+ \(stale:", fix or ""))
-
-
-def stale_plan(parsed: list[dict], as_of: date) -> dict:
-    """{"due": [...], "open": [...], "window": (start, end)}.
-
-    Every due/open row (learning_state.friction_state) is judged; there is no unjudged
-    bucket. A row goes in its list when learning_state.freshness_state calls it
-    "unverified", with "_last" set to its last fire. A row with no date has no observed
-    fire, so freshness_state gets last_entry=None and the shared rule decides it. The
-    window runs from the earliest date in the ledger to as_of. A due/open row whose last
-    fire is after as_of raises ValueError: the run refuses rather than skip the row.
-    """
-    dated = [d for r in parsed for d in _dates_in(r["date"])]
-    start = min((date.fromisoformat(d) for d in dated), default=as_of)
-    start = min(start, as_of)
-    out = {"due": [], "open": [], "window": (start, as_of)}
-    late = []
-    for r in parsed:
-        state = ls.friction_state(r.get("kind", ""), r["fix"], r["occurrences"])
-        if state not in ("due", "open"):
-            continue
-        ds = _dates_in(r["date"])
-        last = max(date.fromisoformat(d) for d in ds) if ds else None
-        if last and last > as_of:
-            late.append(last)
-            continue
-        if ls.freshness_state(STALE_KIND, last, start, as_of) == "unverified":
-            out[state].append({**r, "_last": last})
-    if late:
-        raise ValueError(f"{len(late)} due/open row(s) fired after --as-of {as_of}, the "
-                         f"latest on {max(late)}; use an --as-of on or after {max(late)}")
-    return out
-
-
-def _public(r: dict) -> dict:
-    return {k: (str(v) if k == "_last" and v is not None else v)
-            for k, v in r.items() if k != "_raw"}
 
 
 def with_fix(raw: str, fix: str) -> str:
@@ -1051,52 +1001,6 @@ def with_fix(raw: str, fix: str) -> str:
     parts = raw.split("|")
     parts[4] = f" {fix} "
     return "|".join(parts)
-
-
-def plan_digest(ledger_sha: str, as_of: date, scope: str, rows: list[dict]) -> str:
-    """SHA-256 binding everything an apply acts on: the ledger bytes, the as-of date, the
-    kind and its half-life, the scope and the exact rows. A dry run reports one per scope;
-    --apply recomputes it and refuses on any difference (Codex r1 F1, P0: a ledger hash
-    alone let an apply with a later --as-of close rows the approved dry run never listed)."""
-    blob = json.dumps({"ledger": ledger_sha, "as_of": str(as_of), "kind": STALE_KIND,
-                       "half_life_days": ls.HALF_LIFE_DAYS[STALE_KIND], "scope": scope,
-                       "rows": [r["_raw"] for r in rows]}, sort_keys=True)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
-
-
-def cmd_close_stale(args: argparse.Namespace) -> None:
-    try:
-        as_of = date.fromisoformat(args.as_of) if args.as_of else date.today()
-    except ValueError:
-        fail(f"--as-of must be YYYY-MM-DD, got {args.as_of!r}")
-    pre, header_block, data_rows, trailing = read_ledger()
-    parsed = [p for p in (parse_row(r) for r in data_rows) if p]
-    try:
-        plan = stale_plan(parsed, as_of)
-    except ValueError as e:
-        fail(f"refusing: {e}")
-    sha = ledger_sha256()
-    start, end = plan["window"]
-    chosen_by = {scope: [r for st in states for r in plan[st]]
-                 for scope, states in STALE_SCOPES.items()}
-    report = {
-        "ledger": str(LEDGER),
-        "sha256": sha,
-        "as_of": str(as_of),
-        "plan_sha256": {scope: plan_digest(sha, as_of, scope, rows)
-                        for scope, rows in chosen_by.items()},
-        "rows": len(parsed),
-        "already_stale_closed": sum(is_stale_close(r["fix"]) for r in parsed),
-        "kind": STALE_KIND,
-        "half_life_days": ls.HALF_LIFE_DAYS[STALE_KIND],
-        "window": {"start": str(start), "end": str(end)},
-        "due": {"count": len(plan["due"]), "rows": [_public(r) for r in plan["due"]]},
-        "open": {"count": len(plan["open"]), "rows": [_public(r) for r in plan["open"]]},
-        # Rows with no date that the shared rule judged stale: shown so the user's close list
-        # names any row that was swept in without a dated fire.
-        "undated": [_public(r) for r in chosen_by["both"] if r["_last"] is None],
-    }
-    ok({"action": "dry-run", **report})   # read-only since RULING Q132 (swarm-120726a S1)
 
 
 def main(argv: list[str]) -> None:
@@ -1146,14 +1050,6 @@ def main(argv: list[str]) -> None:
                     help="JSONL of {date, surface, nature, from, to}: retag each listed row whose "
                          "current kind is its from-kind (an owner-approved kind change)")
     pm.set_defaults(func=cmd_migrate_kinds)
-
-    ps = sub.add_parser("close-stale",
-                        help="list rows past the friction half-life (read-only, RULING Q132)")
-    smode = ps.add_mutually_exclusive_group(required=True)
-    smode.add_argument("--dry-run", action="store_true",
-                       help="list stale due and open rows and the ledger hash")
-    ps.add_argument("--as-of", default=None, help="window end, YYYY-MM-DD (default: today)")
-    ps.set_defaults(func=cmd_close_stale)
 
     args = p.parse_args(argv)
     if args.cmd not in WRITING_COMMANDS:

@@ -436,8 +436,8 @@ def test_an_empty_memory_dir_reports_ok_with_zero_counts(tmp_path):
 
 # --- cron mode: the unattended half ------------------------------------------
 #
-# The weekly memory-promotion-scan job runs this path with nobody watching, and it both
-# WRITES a living doc and CREATES a todo. Everything above drives interactive mode, which
+# The weekly memory-promotion-scan job ran this path until 2026-12-27; it now runs only by
+# hand. It both WRITES a living doc and CREATES a todo. Everything above drives interactive mode, which
 # left 23 of 30 surviving mutants in main(). A silent break here means the backlog quietly
 # stops regenerating while the JSON report still looks correct.
 

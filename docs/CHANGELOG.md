@@ -5,6 +5,20 @@ Format: newest entries at the top.
 
 Forked from raphaotten/claude-interview-coach (MIT / CC BY 4.0).
 
+## 2026-12-27: small commands removed or merged, the weekly rules job retired
+
+- **The weekly job `memory-promotion-scan` is retired**; its plist is in `tools/launchd/disarmed/`.
+  `/standup` runs the same scan each time through `attention.py`. Three things no longer happen by
+  themselves: `memory/promotion-backlog.md` is not renewed, no "Memory refresh" to-do is made, and
+  no work item is opened when a repaired problem returns. `scan_promotion_candidates.py --mode cron`
+  still does all three by hand.
+- **`promotion_schema.py reach`** runs in the Monday step of `/standup`; `--memory-dir` is optional.
+- **Merged:** `outreach_monthly_series.py` is `outreach_reply_split.py --monthly`;
+  `example_only_probe.py` is `finding_write.py example-only`; `learning_ledger.py dispose` has one
+  refusal for all lanes it does not write; `/checkout` step 1b is part of step 3.
+- **Removed:** `friction_log.py close-stale`, `outreach_status.py --networking`,
+  `finding_write.py parked-debt --list`.
+
 ## 2026-12-24: heavy-job grants enforced, push hand-over, evidence sweep, question limit
 
 - **`check_heavy_grant.py` is wired.** While the organizer's gate is on, a mutation run or a full

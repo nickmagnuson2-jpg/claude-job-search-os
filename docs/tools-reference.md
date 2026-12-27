@@ -144,7 +144,6 @@ Args are passed as a **JSON object**, not a bare string — e.g. `{"planPath": "
 | `career-scan` | Daily | scans target company career pages for new matches |
 | job-newsletter triage | Daily 9:15 | A job-newsletter triage job: a cheap check that does nothing unless a new newsletter edition landed in `inbox/`; then writes a review-gated triage file to `inbox/` that points to `/scan-jobs <url>`. |
 | `granola-auto-debrief` | Every 3 hrs at :20 (00:20, 03:20, …) | `granola_auto_debrief.py` → persists transcript+summary pair via `granola_save.py` (sealed-aware), AND posts a `<!-- voice: cloud-generated -->` snippet to an inbox. **Four-way routing:** private meetings → sealed vault, no inbox; `personal` → personal vault corpus + `personal/data/inbox.md`, tagged with a project slug, CTA points at `/meeting`; `networking` → this repo's corpus + `data/inbox.md`, CTA points at `/debrief`; `unknown` → fail-closed, persisted nowhere. Personal-OS routing is driven by the gitignored `tools/.personal-projects.txt` allowlist (project → attendee/name/title rules); with no allowlist the behavior is identical to the pre-2026-08-06 two-way split. Private meetings always outrank personal. |
-| `memory-promotion-scan` | Weekly (Mon 07:00) | `scan_promotion_candidates.py` → surfaces memory rules due for promotion/demotion into `memory/promotion-backlog.md` (`/memory-refresh` was archived 2026-10-29) |
 | `agent-discover-collect` | Weekly (Mon 09:45) | `agent_collect.py` → runs each monitored Exa Agent preset, drips new companies/people to `data/inbox.md` (review-gated). **Measured cost: $0.15 per run** ($0.025 lane-a + $0.10 lane-b + $0.025 deployment-leads; ~$7.80/yr weekly) — real but negligible. Corrected 2026-08-11 from a stale "$0.05 / 2 presets / ~$2.60/yr" claim: a 3rd preset was added and lane-b costs 4x the others. Verified against a live run producing 34 new companies (lane-a 2, lane-b 31, deployment-leads 1). Re-measure whenever a preset is added — the cost scales per preset, not per job. ⚠️ **`install.sh` installs this job unconditionally** along with the other 8 active jobs — there is no opt-out flag, so any `bash tools/launchd/install.sh install` restarts it. The doc previously said "NOT installed by default," which was false. It is on: the measured cost above is small against a live lead source. Disable: `launchctl bootout gui/$(id -u)/com.nickmagnuson.jobsearch.agent-discover-collect && rm ~/Library/LaunchAgents/com.nickmagnuson.jobsearch.agent-discover-collect.plist`. Check state: `launchctl list \| grep agent-discover-collect`. |
 | `automation-health` | Daily 08:00 | `check_automation_health.py` → watchdog that lives outside the jobs it watches, so a scheduler failure is caught within a day; surfaced by `/standup` |
 | `detector-scan` | Daily 03:20 | `detector_run.py` → replays each memory rule's `detector_signature` against recent sessions and increments the rule's own `occurrences` count, so a repeat fire reaches the promotion backlog without a session having to notice it |
@@ -351,7 +350,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `fetch_source_email.py` | pull ONE labeled email full-body for the source-email curation workflow. |
 | `fetch_x_source.py` | pull an X (Twitter) post or X Article into the job-search OS. |
 | `filler_baseline.py` | Compute the FULL ranked filler-density baseline over the Granola voice corpus. |
-| `finding_write.py` | disposition a cross-model finding, atomically. |
+| `finding_write.py` | disposition a cross-model finding, atomically. `example-only` (read-only) lists the open findings that named one input, not the class; `/standup` prints its one line through `standup_collect.py` (RULING Q298 b). |
 | `fit_chart_viewbox.py` | Tighten a chart's viewBox to its own ink, vertically, by MEASURING it. |
 | `frame_sections.py` | the swarm sections a frame.yaml opens, for launch_swarm.py --frame. |
 | `frame_write.py` | the ONLY sanctioned mutation path for output/<slug>/frame.yaml. |
@@ -379,7 +378,6 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `swarm_retro.py` | the evidence half of an overnight-swarm retro, its check, and the launch gate: `evidence` (timeline, counts, hook blocks, killed runs, ledgers from the org transcript, its agents and its headless review sessions), `claims` (shas and paths in the morning package), `check` (RETRO.md per framework/templates/swarm-retro.md; the evidence is recounted, and every claim of the brief needs a verdict from another session), `plan-claims` (writes one row per claim of the swarm's brief to `analysis/plan-review.jsonl`, for the two reviewers of framework/templates/swarm-plan-review.md), `gate` (the launch decision; check_swarm_retro.py and launch_swarm call it), `due`. Stated scope in its docstring. |
 | `swarm_events.py` | the one writer of output/swarm-events.jsonl in the main checkout: `append` under the file lock, with each kind's required fields in one table (KINDS: gate, launch, landed); `read`; `backfill-launches` (launch events from transcripts; exits 1 when it saw a launch it could not write); `rulings` (the `Rulings:` lines on main's commits). |
 | `ruling_action_probe.py` | read-only: owner rulings older than 24 hours that no to-do or pipeline row cites by key (`Q<n>` or `<workstream>@<stamp>`). `/standup` prints its one line through `standup_collect`. |
-| `example_only_probe.py` | read-only: open review-ledger findings marked example_only (a design-page finding that named one input, not the class); `/standup` prints its one line through `standup_collect.py` (RULING Q298 b). |
 | `memory_frontmatter.py` | the one reader and the one validating writer of memory-rule frontmatter. |
 | `memory_prepass.py` | the deterministic stage of the memory-mining pipeline. |
 | `memory_usage.py` | When did each memory rule file's text last enter a session? (nightly, from transcripts) |
@@ -393,8 +391,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `name_dedup.py` | Fuzzy name-duplicate detection for contact/entity adds. |
 | `note_divergence.py` | find pipeline rows whose artifacts are NEWER than the row. |
 | `outreach_metrics.py` | Analytics projection of the outreach log, for the console dashboard. |
-| `outreach_monthly_series.py` | Read-only monthly series: email sends and replies by cold vs follow-up, live conversations, days to first reply. `--end` bounds it. |
-| `outreach_reply_split.py` | Read-only email reply rates by skill, per email and per person (the `strict:` line). |
+| `outreach_reply_split.py` | Read-only email reply rates by skill, per email and per person (the `strict:` line). `--monthly` prints the monthly series instead: email sends and replies by cold vs follow-up, live conversations, days to first reply; `--end` bounds it. |
 | `outreach_pending.py` | Pre-process outreach follow-up status for /standup. |
 | `outreach_read.py` | the one reader for data/outreach-log.md table rows. |
 | `outreach_sends.py` | the one rule for "outreach sent": outreach-log rows plus networking send entries no row stands for. Read-only; every outreach metric reads `sends()`. |
@@ -404,7 +401,7 @@ Every tracked `tools/*.py` not described above or in `docs/hooks.md`, one line e
 | `population_probe.py` | The FOUNDATION PROBE: is a comparison's denominator commensurable on both sides? |
 | `prepush_pii_guard.py` | public-repo pre-push PII gate. |
 | `profile_ready.py` | the profile guard, executable: exit 0 when `data/profile.md` and `data/goals.md` each hold a real line, 2 when either is missing, a placeholder (TODO-only or an unedited template copy) or its template is missing. Skills call it at entry instead of restating the check. |
-| `promotion_schema.py` | make a promotion an OBSERVABLE EVENT, and make exit 2 cost something. |
+| `promotion_schema.py` | make a promotion an OBSERVABLE EVENT, and make exit 2 cost something. `reach` breaks each rule's check in a scratch worktree and runs the test the rule names; `/standup` runs it once a week (Step 2w). |
 | `provenance_probe.py` | THE PROVENANCE PROBE: which printed numbers have no formula behind them? |
 | `reader_review.py` | three-question cross-model review of a finished document for a named reader. |
 | `recruiter_views.py` | ledger of LinkedIn "Recruiter Views" and what was done about each. |

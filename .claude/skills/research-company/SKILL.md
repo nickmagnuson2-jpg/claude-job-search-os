@@ -762,21 +762,13 @@ After writing the file, and before any PDF in Step 8b, rerun the Step 6.1 role-t
 
 ### Step 8b: Offer a PDF (optional)
 
-After saving the markdown dossier in Step 8, offer a printable PDF; render it when the user wants one (some read high-stakes dossiers on paper before a live call). A declined or failed PDF goes under "Skipped" in the Step 9 summary.
+Offer a printable PDF of the dossier. On a yes, run this; it writes `output/<slug>/<slug>.pdf` (the `dossier_path` file holds `output/<slug>/<slug>.md`):
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/md_to_pdf_doc.py "$(cat -- <file:dossier_path>)"
 ```
 
-The `dossier_path` file holds `output/` plus the slug, `/`, the slug and `.md`.
-
-Produces `output/<slug>/<slug>.pdf` (weasyprint, Georgia, multi-page).
-
-Then offer print:
-
-> Generated `output/<slug>/<slug>.pdf`. Say yes and I will send it to the default printer (recommended for upcoming calls with this company).
-
-Do NOT auto-print without the user's confirmation. On a yes: `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py print "$(cat -- <file:pdf_path>)"` (the `pdf_path` file holds `output/<slug>/<slug>.pdf`; it runs `lpr`).
+Then offer to print it. Print only after a yes: `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py print "$(cat -- <file:pdf_path>)"` (the `pdf_path` file holds the path of the PDF). A declined or failed PDF goes under "Skipped" in the Step 9 summary.
 
 ### Step 9: Display Summary
 

@@ -3,14 +3,14 @@ name: standup
 description: Morning briefing — pipeline health, today's top 3 actions, pending outreach, corpus state, and a momentum read of the search state
 argument-hint: [none]
 user-invocable: true
-allowed-tools: Read(*), Glob(inbox/*), Glob(data/reflections/*), Glob(data/workbooks/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/standup_collect.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py:*), Bash(ls:*), Bash(stat:*), Write(data/weekly-review-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(inbox/*), Glob(data/reflections/*), Glob(data/workbooks/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/standup_collect.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/promotion_schema.py reach:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py:*), Bash(ls:*), Bash(stat:*), Write(data/weekly-review-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Standup — Morning Briefing
 
 Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
-Reads five data files and generates a focused daily brief. Output is in-chat only. The one write is Step 2w's: on the first working day of the week it prepends the week's Top 5 to `data/weekly-review-log.md` (S6, 2026-10-29); nothing else is written to disk.
+Reads five data files and generates a focused daily brief. Output is in-chat only. The one write is Step 2w's: on the first working day of the week it prepends the week's Top 5 to `data/weekly-review-log.md` (S6, 2026-10-29). The same step runs the rule reach measure, which writes its own record under `output/rule-reach/`. Nothing else is written to disk.
 
 ## Instructions
 
@@ -305,7 +305,7 @@ he did not run that skill (deleted 2026-10-29).
 
 **Typed claims (from `results.doc_probe.data`, S12 2026-11-29):** inside the queue-depth block, after the memory-freshness line. `doc_probe` re-measures every typed claim pinned to a probe and every staged hash in a recent INSTALL.md. Read the data whatever its exit status: exit 1 means drift and still carries the lists, which is why the collector reports it as partial. (1) For each row in `drift` (at most 5, then `+N more`), print `⚠️ Typed claim drifted: <file>:<line> typed <claim>, measured <value>`. (2) If `error_count` is above 0, print `Typed-claim probes failing: <error_count>`. (3) If neither applies and `ok_count` is above 0, print `Typed claims: <ok_count> re-measured, no drift`. (4) If `ok_count`, `drift_count` and `error_count` are all 0, or `results.doc_probe.data` is null, print `Typed claims: nothing re-measured` and never print nothing in that case, because silence reads as no drift. Never edit a claim or an INSTALL.md from /standup.
 
-**Queue depth (from `attention.py`) — surface SECOND, right below automation health.** This is the only place the promotion backlog is ever seen: the weekly scan writes it to `memory/promotion-backlog.md` and a Low-priority todo, and neither is read. Render a single compact block, never a duplicate of the Pipeline/Inbox sections below:
+**Queue depth (from `attention.py`) — surface SECOND, right below automation health.** This is the only place the promotion backlog is ever seen: `attention.py` runs the scan itself, and no job writes it to a file. Render a single compact block, never a duplicate of the Pipeline/Inbox sections below:
 
 ```
 📥 **Queues:** inbox N · todos N overdue (oldest Nd) · promotion N (N partial) · pipeline N stale — **total N**
@@ -731,6 +731,21 @@ If an entry for this Monday already exists, replace it rather than adding a seco
 `/checkout` reads the newest `#### Top 5 Priorities for Coming Week` section from this file
 to mark tomorrow's Top 3, so the heading text must stay exactly as above.
 
+**Rule reach (same day, once a week).** Start this at the beginning of the step, in the background
+(about 2 minutes). For each rule that a check enforces, it breaks the check in a scratch copy of
+the repo and runs the test the rule names:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/promotion_schema.py reach
+```
+
+It prints one JSON line per rule and a last line with `rules` and `verdicts`. Print one line in
+the brief: `Rule reach: <proven> of <rules> rules proven; others: <rule> (<verdict>), ...`, and
+leave out `others` when there are none. "Proven" means that the test runs the check and fails when
+the check is broken, not that it tests the right decision. If the command is not done when the
+brief is ready, print `Rule reach: still running` and give the line when it ends; if it fails,
+print `Rule reach unavailable (<error>)`.
+
 ### Step 3: Generate the Brief
 
 Output the brief in this exact format:
@@ -777,6 +792,7 @@ Learning lanes: [due_total] due across [N] lanes · swarm lessons: [lanes.swarm-
 **This Week's Priorities**
 1. [action - company/contact - why]
 2. ... (5 lines)
+Rule reach: <proven> of <rules> rules proven; others: <rule> (<verdict>), ...
 
 ---
 

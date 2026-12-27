@@ -923,11 +923,19 @@ def test_a_hand_written_sidecar_row_without_a_seal_is_ignored(tmp_path):
     assert _summary(tmp_path, mem)["open"] == 1
 
 
-def test_dispose_refuses_a_lane_with_its_own_writer(tmp_path):
-    code, out = _cli(_LL, "dispose", "--repo-root", tmp_path, "--lane", "friction", "--ref",
+@pytest.mark.parametrize("lane,writer", [
+    ("friction", "friction: tools/friction_log.py resolve"),
+    ("memory", "memory: tools/memory_write.py"),
+    ("rulings", "rulings: tools/decision_write.py close-candidate"),
+    ("lessons-1", "lessons-1 and lessons-2: memory/lessons.md Section 2 Promoted cell"),
+    ("lessons-2", "lessons-1 and lessons-2: memory/lessons.md Section 2 Promoted cell"),
+    ("anti-pattern", "anti-pattern: coaching/anti-pattern-tracker.md **Status:** line"),
+])
+def test_dispose_refuses_a_lane_with_its_own_writer(tmp_path, lane, writer):
+    code, out = _cli(_LL, "dispose", "--repo-root", tmp_path, "--lane", lane, "--ref",
                      "x", "--session", "proj-a1-abc123", "--disposition", "drop", "--detail",
                      "not this writer's lane")
-    assert code == 1 and "friction_log.py resolve" in out["reasons"][0]
+    assert code == 1 and writer in out["reasons"][0] and repr(lane) in out["reasons"][0]
 
 
 @pytest.mark.parametrize("kind,detail,ok", [
@@ -1152,7 +1160,7 @@ def _sidecar(root):
 
 
 @pytest.mark.parametrize("over,reason", [
-    ({"--lane": "nonsense"}, "unknown lane 'nonsense'"),
+    ({"--lane": "nonsense"}, "dispose writes only the swarm-lessons lane, not 'nonsense'"),
     ({"--disposition": "closed"}, "disposition: 'closed' is not one of"),
     ({"--session": "Not A Session"}, "session: 'Not A Session' is not name-ref"),
     ({"--ref": "output/lessons-1129b/proj-a1.txt#2"}, "is not output/lessons-S/lessons.jsonl:N"),

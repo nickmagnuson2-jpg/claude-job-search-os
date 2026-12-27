@@ -331,7 +331,7 @@ def test_parity_outreach_reply_split(root):
 
 
 def test_parity_outreach_monthly_series(root):
-    out = _script(root, "outreach_monthly_series.py", "--end", "2026-01-31")
+    out = _script(root, "outreach_reply_split.py", "--monthly", "--end", "2026-01-31")
     assert re.search(rf"^2026-01 \| {len(EXPECTED)} \|", out, re.M), out
 
 

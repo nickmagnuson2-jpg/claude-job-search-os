@@ -1366,3 +1366,13 @@ def test_append_sent_row_writes_the_row_when_the_entry_holds_proof(tmp_path):
     code, payload = _os_mod().append_sent_row(log, net, _sent_values())
     assert code == 0, payload
     assert "| Sent |" in log.read_text(encoding="utf-8")
+
+
+def test_networking_is_not_an_option(capsys, monkeypatch):
+    """networking.md is always the one beside the log; no caller passed another."""
+    import outreach_status
+    monkeypatch.setattr(sys, "argv", ["outreach_status.py", "--recipient", "Zed Fake",
+                                      "--networking", "x.md"])
+    with pytest.raises(SystemExit) as exc:
+        outreach_status.main()
+    assert exc.value.code == 2 and "--networking" in capsys.readouterr().err

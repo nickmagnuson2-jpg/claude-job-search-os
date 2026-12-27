@@ -131,7 +131,7 @@ def disposition_defects(kind: str, detail: str) -> list[str]:
 #   fixed      a commit sha git resolves, or a path + quoted text found in it    terminal
 #   resolve    a commit sha git resolves whose changed files include the row's   terminal
 #              surface file (friction resolve)
-#   stale      the close-stale form AND the resolve rule (RULING Q132)          terminal
+#   stale      the stale-close form AND the resolve rule (RULING Q132)          terminal
 #   terminal   memory `terminal: yes` (unchanged by this contract)               terminal
 CONTRACT_READER = True    # the reader check; on since swarm-120726a S1 (drain answer (1), 2026-12-07)
 NO_KIND_REASON = "a rulings close names no close kind (RULING Q136)"
@@ -431,9 +431,9 @@ def close_defects(lane: str, kind, record: dict, *, repo_root: Path | None = Non
     if contract == "terminal":
         return []
     if contract == "stale":
-        import friction_log as fl   # the close-stale form is friction_log's own test
+        import friction_log as fl   # the stale-close form is friction_log's own test
         if not fl.is_stale_close(detail):
-            return ["not a close-stale Fix cell"]
+            return ["not a Fix cell in the stale-close form"]
         contract = "resolve"   # RULING Q132: a stale close stands only with a fix commit
     if not detail:
         return [f"{lane} {kind} close carries no detail"]
@@ -1440,8 +1440,8 @@ def _friction_candidates(r: dict, rec: dict, root: Path) -> list[dict]:
 
 def _rulings_candidates(rec: dict, roots: list[Path], repo_root: Path,
                         memory_dir: Path) -> list[dict]:
-    """The close's own `to` text against each rulings close kind; set-close-outcome stamps a
-    kind on the existing `to`, so no new proof can be attached."""
+    """The close's own `to` text against each rulings close kind; the `to` of a
+    closed candidate does not change, so no new proof can be attached."""
     return [{"proof": str(rec.get("detail") or ""), "close_kind": k}
             for k in RULINGS_CLOSE_KINDS
             if not close_defects("rulings", k, rec, repo_root=repo_root, memory_dir=memory_dir)]
@@ -1628,17 +1628,6 @@ def write_snapshot(repo_root: Path, now: dict) -> dict:
     return {"snapshot": str(target), **flow_report(repo_root, now)}
 
 
-# Lanes whose own store has a writer that closes a record; dispose names it and refuses.
-OTHER_WRITERS = {
-    "friction": "tools/friction_log.py resolve",
-    "memory": "tools/memory_write.py",
-    "rulings": "tools/decision_write.py close-candidate",
-    "lessons-1": "memory/lessons.md Section 2 Promoted cell",
-    "lessons-2": "memory/lessons.md Section 2 Promoted cell",
-    "anti-pattern": "coaching/anti-pattern-tracker.md **Status:** line",
-}
-
-
 def jm_ref_is_jsonl(ref: str) -> bool:
     return bool(re.fullmatch(r"output/lessons-([0-9a-z]+)/lessons\.jsonl:(\d+)", ref))
 
@@ -1667,10 +1656,13 @@ def dispose_main(argv: list[str]) -> int:
         print(json.dumps({"action": "refused", "reasons": list(reasons)}))
         return 1
 
-    if a.lane in OTHER_WRITERS:
-        return refuse(f"lane {a.lane} has its own writer: {OTHER_WRITERS[a.lane]}")
     if a.lane != "swarm-lessons":
-        return refuse(f"unknown lane {a.lane!r}")
+        return refuse(f"dispose writes only the swarm-lessons lane, not {a.lane!r}. The other "
+                      "lanes close through their own writer: friction: tools/friction_log.py "
+                      "resolve; memory: tools/memory_write.py; rulings: tools/decision_write.py "
+                      "close-candidate; lessons-1 and lessons-2: memory/lessons.md Section 2 "
+                      "Promoted cell; anti-pattern: coaching/anti-pattern-tracker.md "
+                      "**Status:** line")
     bad = disposition_defects(a.disposition, a.detail)
     if bad:
         return refuse(*bad)

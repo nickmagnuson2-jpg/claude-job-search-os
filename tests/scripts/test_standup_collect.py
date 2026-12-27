@@ -611,3 +611,14 @@ def test_the_standup_skill_shows_the_list_above_everything_else():
     assert "calls_without_prep" in first
     assert template.index("calls_without_prep") < template.index("## Morning Brief")
     assert "calls_without_prep.undated" in template[:template.index("## Morning Brief")]
+
+
+def test_the_example_only_line_comes_from_finding_write():
+    """RULING Q298 b: /standup prints one line on open example_only findings. The command runs
+    as the collector builds it, so a wrong --repo-root position fails here."""
+    argv = sc.commands("2026-01-02")["example_only"]
+    assert argv[0] == "tools/finding_write.py" and argv[-1] == "example-only"
+    r = subprocess.run([sys.executable, *argv], cwd=REPO_ROOT, capture_output=True, text=True)
+    assert r.returncode == 0 and "open_count" in json.loads(r.stdout), r.stderr
+    text = (REPO_ROOT / ".claude" / "skills" / "standup" / "SKILL.md").read_text(encoding="utf-8")
+    assert "results.example_only.data" in text

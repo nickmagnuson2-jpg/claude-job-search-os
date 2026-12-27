@@ -208,7 +208,7 @@ ROWS = [
      "commit sha"),
     ("resolve-no-surface-file", "friction", "resolve",
      {"detail": "RESOLVED 2026-12-06: FIX", "surface": "bash:grep"}, False, "kind change"),
-    # ---- friction stale: the close-stale form judged by the resolve rule (RULING Q132)
+    # ---- friction stale: the stale-close form judged by the resolve rule (RULING Q132)
     ("stale-no-sha", "friction", "stale",
      {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01)",
       "surface": "demo_tool.py"}, False, "commit sha"),
@@ -222,7 +222,7 @@ ROWS = [
      {"detail": "RESOLVED 2026-11-25 (stale: half-life MACHINERY 60d, last fire 2026-08-01) "
                 "FIX", "surface": "bash:grep"}, False, "kind change"),
     ("stale-not-stale", "friction", "stale",
-     {"detail": "RESOLVED 2026-11-25: done", "surface": "x.py"}, False, "close-stale"),
+     {"detail": "RESOLVED 2026-11-25: done", "surface": "x.py"}, False, "stale-close form"),
     # ---- lessons-2 Promoted=Yes: a path + quote
     ("lessons2-ok", "lessons-2", "promoted",
      {"detail": 'Yes, framework/notes.md "A written rule about subject lines"'}, True, None),
@@ -431,7 +431,7 @@ def test_reader_check_on_reopens_failing_closes_as_due(world):
 
 
 # Switch-on (swarm-120726a S1, Do (7)): the default call is the contract-on call. Rows, one per
-# failing close shape: a close-stale Fix cell with no fix commit (RULING Q132), a rulings close
+# failing close shape: a stale-close Fix cell with no fix commit (RULING Q132), a rulings close
 # with no close kind (RULING Q136), a memory parked-by pointer with a date alone (RULING Q125).
 SWITCH_ON_ROWS = [
     ("friction", "demo_tool.py:2026-12-01",

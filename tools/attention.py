@@ -4,9 +4,9 @@
 WHY THIS EXISTS. Measured 2026-08-13: four producers write review-gated items and not one is
 consumed on a cadence.
 
-  - the weekly promotion scan writes `memory/promotion-backlog.md`, in a directory where 94%
-    of files had never been read once, and files a Low-priority todo, where PARKED items from
-    May are still sitting;
+  - the weekly promotion scan (retired 2026-12-27; this script runs the scan itself) wrote
+    `memory/promotion-backlog.md`, in a directory where 94% of files had never been read once,
+    and filed a Low-priority todo, where PARKED items from May were still sitting;
   - `data/inbox.md` holds 157 live items and grows ~158 lines/day;
   - overdue todos and stale pipeline rows surface only if a skill is invoked.
 

@@ -685,8 +685,6 @@ def main() -> int:
     parser.add_argument("--artifact")
     parser.add_argument("--as-of", dest="as_of")
     parser.add_argument("--log", default=DEFAULT_LOG)
-    parser.add_argument("--networking", help="networking.md, read with the log through "
-                                             "outreach_sends.sends (default: beside the log)")
     parser.add_argument("--stamp", action="store_true",
                         help="emit the frozen provenance comment instead of JSON")
     parser.add_argument("--set-status", action="store_true")
@@ -766,8 +764,7 @@ def main() -> int:
             return 2
 
         code, result = query_status(log_path, args.recipient, args.company,
-                                    args.artifact, args.as_of,
-                                    Path(args.networking) if args.networking else None)
+                                    args.artifact, args.as_of)
     except LogError as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

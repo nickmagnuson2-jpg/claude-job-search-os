@@ -2215,3 +2215,15 @@ def test_exit_paths_come_from_learning_state():
     assert "skill" in ps.VALID_EXIT_PATHS
     src = Path(ps.__file__).read_text(encoding="utf-8")
     assert 'VALID_EXIT_PATHS = ("' not in src, "promotion_schema keeps its own copy"
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_reach_reads_the_live_rules_folder_unless_one_is_given(tmp_path, monkeypatch, capsys,
+                                                               given):
+    import memory_write
+    live, other = tmp_path / "live", tmp_path / "other"
+    monkeypatch.setattr(memory_write, "default_memory_dir", lambda: live)
+    seen = []
+    monkeypatch.setattr(ps, "completed_exit1_rules", lambda d: seen.append(d) or [])
+    assert ps.reach_main(["--memory-dir", str(other)] if given else []) == 1
+    assert seen == [other if given else live]

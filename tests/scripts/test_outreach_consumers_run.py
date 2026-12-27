@@ -190,14 +190,14 @@ def test_outreach_reply_split_counts_the_sends_and_the_replies(root):
 
 
 def test_outreach_monthly_series_counts_the_sends_and_the_replies(root):
-    out = _run("outreach_monthly_series.py", root, "--end", "2026-01-31")
+    out = _run("outreach_reply_split.py", root, "--monthly", "--end", "2026-01-31")
     assert re.search(rf"^2026-01 \| {SENDS} \|", out, re.M), out
     assert "cold sent 4, replied 2" in out and "fu sent 2, replied 1" in out, out
 
 
 def test_outreach_monthly_series_reply_latency_joins_the_alias_and_not_the_blank(root):
     """(c): Sam (2 days), Bea (alias, 2 days) and Pat (3 days) have a dated reply; Ann has none."""
-    out = _run("outreach_monthly_series.py", root, "--end", "2026-01-31")
+    out = _run("outreach_reply_split.py", root, "--monthly", "--end", "2026-01-31")
     assert re.search(r"^2026-01 \| 3 \| 2(\.0)? \| 5$", out, re.M), out
 
 
@@ -275,7 +275,7 @@ def fake_sends(monkeypatch):
     import sys as _sys
     # Import every consumer BEFORE patching: a module first imported while sends is patched
     # would keep the fake for the rest of the session.
-    import conversations_metric, day_check, outreach_metrics, outreach_monthly_series  # noqa: F401
+    import conversations_metric, day_check, outreach_metrics  # noqa: F401
     import outreach_pending, outreach_reply_split, outreach_status, scorer_eval  # noqa: F401
     import todo_daily_metrics  # noqa: F401
     monkeypatch.setattr(osd, "sends", lambda *a, **k: [dict(r) for r in FAKE])
@@ -314,11 +314,10 @@ def test_every_in_process_consumer_follows_sends(root, fake_sends, capsys):
 
 
 def test_the_scripts_follow_sends(root, fake_sends, capsys):
-    import outreach_monthly_series
     import outreach_reply_split
     outreach_reply_split.main(["--repo-root", str(root), "--mature-before", "2026-01-11"])
     assert "sends 1 email sends 1" in capsys.readouterr().out
-    outreach_monthly_series.main(["--repo-root", str(root), "--end", "2026-01-31"])
+    outreach_reply_split.main(["--repo-root", str(root), "--monthly", "--end", "2026-01-31"])
     assert re.search(r"^2026-01 \| 1 \|", capsys.readouterr().out, re.M)
 
 

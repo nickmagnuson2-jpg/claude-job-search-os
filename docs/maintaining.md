@@ -90,7 +90,7 @@ The loop turns a failure that recurs into a check. It has several capture lanes,
 
 **Writing corrections** (email and outreach voice). Rows in `memory/lessons.md`, written through `tools/lessons_write.py`; recurring ones are promoted into `framework/style-guidelines.md`.
 
-**Finding what is due.** `tools/scan_promotion_candidates.py` runs weekly as a launchd job and writes the list of due memory rules. `tools/learning_ledger.py` reads every lane into one record shape so the whole queue can be counted.
+**Finding what is due.** `tools/scan_promotion_candidates.py` lists the due memory rules; `/standup` runs it through `tools/attention.py` and shows the count. `tools/learning_ledger.py` reads every lane into one record shape so the whole queue can be counted.
 
 **Promoting a rule.** A rule leaves the queue by one of four exits, recorded in its frontmatter and validated by `tools/promotion_schema.py`:
 - `exit1`: a check that blocks (a hook, a schema field, a test). Try this first. The record names the gate and a test that proves it blocks the original failure.
