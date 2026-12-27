@@ -266,3 +266,16 @@ def test_checkout_step_3_lists_the_files_of_an_entity_from_three_on():
     assert "do not run `find`" in rule
     assert "(list the paths from 3 files on, otherwise count only)" in step3
     assert "Step 1b" not in _skill("checkout")
+
+
+def test_standup_monday_step_runs_the_rule_reach_measure():
+    """The weekly job that was to run it is retired (2026-12-27); this step is its only
+    scheduled run."""
+    text = _skill("standup")
+    step = _between(text, "### Step 2w:", "### Step 3: Generate the Brief")
+    cmd = "PYTHONIOENCODING=utf-8 python3 tools/promotion_schema.py reach"
+    assert f"{cmd}\n" in step and "in the background" in step
+    assert "Rule reach: <proven> of <rules> rules proven" in step
+    assert "not that it tests the right decision" in step
+    assert f"Bash({cmd}:*)" in text.split("\n---", 1)[0]
+    assert "Rule reach:" in _between(text, "[Mondays only (Step 2w):]", "\n---")

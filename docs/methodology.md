@@ -682,7 +682,6 @@ Scheduled jobs run independently of Claude sessions via macOS-native `launchd` (
 | `career-scan` | Daily | scans target-company career pages for new matches |
 | job-newsletter triage | Daily 9:15 | triage file when a new edition of a job newsletter lands |
 | `granola-auto-debrief` | Every 3 hrs | persists Granola transcripts + posts a debrief snippet to `data/inbox.md` (sealed-aware) |
-| `memory-promotion-scan` | Weekly (Mon 07:00) | `scan_promotion_candidates.py` — surfaces memory rules due for promotion |
 
 The feed jobs write to `inbox/` (or `data/inbox.md`) so `/act` (or `/standup`) surfaces them in the next session. `install.sh status` shows load state and each job's last exit code; the independent watchdog is `tools/check_automation_health.py` (surfaced by `/standup`).
 

@@ -971,13 +971,17 @@ def reach_main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="promotion_schema.py reach",
                                  description="Break each exit1 gate and run its cited node; "
                                              "append one row per rule to the reach ledger")
-    ap.add_argument("--memory-dir", required=True, type=Path)
+    ap.add_argument("--memory-dir", type=Path, default=None,
+                    help="the folder of the rule files (default: the live one)")
     ap.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     ap.add_argument("--ledger", type=Path, default=None)
     ap.add_argument("--rule", action="append", default=[],
                     help="measure only this rule file (repeatable)")
     ap.add_argument("--cap", type=int, default=REACH_CAP)
     args = ap.parse_args(argv)
+    if args.memory_dir is None:
+        import memory_write
+        args.memory_dir = memory_write.default_memory_dir()
     ledger = args.ledger or reach_ledger_path(args.repo_root)
     rules = completed_exit1_rules(args.memory_dir)
     if args.rule:
