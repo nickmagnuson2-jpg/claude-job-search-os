@@ -83,7 +83,9 @@ def _branch(repo, files):
 
 
 def _run(sr, repo, capsys, *extra):
-    code = sr.main(["--repo-root", str(repo), "run", "--branch", "b", "--base", "main", *extra])
+    """A minute at most, so a run that never sees its processes end fails and does not hang."""
+    code = sr.main(["--repo-root", str(repo), "run", "--branch", "b", "--base", "main",
+                    "--timeout", "60", *extra])
     return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
 
@@ -175,6 +177,8 @@ def test_times_that_cannot_be_written_do_not_undo_the_pass(sr, repo, tmp_parent,
     sr.times_path(repo / LEDGER).mkdir(parents=True)     # a folder where the file belongs
     code, out = _run(sr, repo, capsys)
     assert code == 0 and out["recorded"] is True
+    # the half-written file is gone: only the folder in its place and the logs are left
+    assert not list(sr.branches_dir(repo / LEDGER).glob("*.tmp"))
 
 
 # ---------------------------------------------------------------- one row out of 4 reports
@@ -462,6 +466,28 @@ def test_a_process_that_cannot_start_stops_the_ones_that_did(sr, repo, tmp_path,
     assert (procs[0].rc, procs[0].stopped, procs[1].rc) == (-9, True, None)
 
 
+def test_a_term_while_the_processes_start_loses_none_of_them(sr, tmp_path, monkeypatch):
+    """TERM arrives when the first runs and its pid is not stored yet."""
+    real, started = subprocess.Popen, []
+
+    def start(*a, **k):
+        started.append(real([sys.executable, "-c", "import time; time.sleep(60)"],
+                            start_new_session=True))
+        if len(started) == 1:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return started[-1]
+    monkeypatch.setattr(sr.subprocess, "Popen", start)
+    procs = [sr._Proc(["x"], tmp_path / str(i), tmp_path / f"{i}.log") for i in range(2)]
+    try:
+        with sr._TERM.installed(), pytest.raises(sr.Terminated):
+            sr._run_pytest(tmp_path, procs, 30)
+        assert [p.returncode for p in started] == [-9, -9]
+    finally:
+        for p in started:
+            p.kill()
+            p.wait()
+
+
 @pytest.mark.parametrize("alive,stale", [([], True), ([0], False), ([1], False), ([2], False)])
 def test_a_record_is_stale_only_when_the_run_and_every_pytest_are_gone(sr, monkeypatch, alive,
                                                                        stale):
@@ -532,3 +558,21 @@ def test_the_highest_reading_is_kept_and_a_failed_one_ignored(sr, repo, tmp_pare
     monkeypatch.setattr(sr, "_run_pytest", spy)
     code, out = _run(sr, repo, capsys)
     assert code == 0 and out["peak_rss_mb"] == 300
+
+
+def test_the_wait_pauses_between_looks_and_reads_the_memory_only_when_due(sr, repo, tmp_parent,
+                                                                          capsys, monkeypatch):
+    _branch(repo, {"tests/test_a.py": "import time\ndef test_a():\n    time.sleep(1)\n"})
+    pauses, readings, real = [], [], time.sleep
+
+    def sleep(s):
+        pauses.append(s)
+        real(s)
+    monkeypatch.setattr(sr, "POLL_S", 0.0625)
+    monkeypatch.setattr(sr, "RSS_EVERY_S", 3600)
+    monkeypatch.setattr(sr.time, "sleep", sleep)
+    monkeypatch.setattr(sr, "_rss_mb", lambda groups: readings.append(groups) or 7)
+    code, out = _run(sr, repo, capsys)
+    assert code == 0, out
+    assert len(readings) == 2                   # the listing and the run, one at the start of each
+    assert pauses.count(0.0625) > 5             # the test alone takes a second

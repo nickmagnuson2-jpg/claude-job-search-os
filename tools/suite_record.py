@@ -554,9 +554,8 @@ def _still_running(procs: list[_Proc], started: float) -> bool:
     for p in procs:
         if p.rc is None and p.popen.poll() is not None:
             p.rc, p.seconds = p.popen.returncode, round(time.monotonic() - started, 1)
-            if p.died():
-                return False
-    return any(p.rc is None for p in procs)
+    ended = [p for p in procs if p.rc is not None]
+    return len(ended) < len(procs) and not any(p.died() for p in ended)
 
 
 def _stop(procs: list[_Proc]) -> None:

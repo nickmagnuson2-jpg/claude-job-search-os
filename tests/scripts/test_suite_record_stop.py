@@ -140,7 +140,7 @@ def _sleeping(pidfile):
 
 @pytest.fixture
 def running(sr, repo, tmp_path, tmp_parent):
-    """A real `run` of branch slow whose pytest has reached its sleeping test."""
+    """A real `run` of branch slow: one pytest is in its sleeping test, the others are done."""
     pidfile = tmp_path / "pytest.pid"
     _branch(repo, "slow", {"tests/test_mixed.py": MIXED,
                            "tests/test_zz_slow.py": _sleeping(pidfile)})
@@ -150,6 +150,11 @@ def running(sr, repo, tmp_path, tmp_parent):
     try:
         _wait_for(lambda: pidfile.exists() and pidfile.read_text(), "pytest never started")
         p.pytest_pid = int(pidfile.read_text())
+
+        def others_done():
+            got = sr.live_progress(sr.read_holder(repo / LEDGER, "slow").get("logs")) or {}
+            return got.get("percent") == 66 and got["failing"] == BAD_IDS
+        _wait_for(others_done, "the other lists never ended")
         yield p
     finally:
         for kill in (p.kill, lambda: os.kill(int(pidfile.read_text()), signal.SIGKILL)):
