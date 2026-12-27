@@ -1159,7 +1159,7 @@ def thread_was_read(subject: str) -> bool:
             if (row["session"] == session and row["at"] >= oldest and want in row["subjects"]):
                 return True
         except (ValueError, KeyError, TypeError):
-            continue
+            pass                         # a damaged line says nothing about a read
     return False
 
 

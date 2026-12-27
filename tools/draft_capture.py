@@ -473,8 +473,8 @@ def pipeline_actions(link: dict) -> list[dict]:
     """The open pipeline rows of the company this message went to, with their Next Action.
     Read only: whether the action is done is the reader's call. [] when there is no company or
     no readable pipeline, because the send is already recorded when this runs."""
-    company = (link.get("company") or "").strip()
-    if company in ("", "—", "-"):
+    company = link.get("company")       # a dash matches no row in same_company
+    if not company:
         return []
     from datetime import date
     from company_key import same_company

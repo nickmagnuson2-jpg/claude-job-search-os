@@ -162,6 +162,17 @@ def test_a_failed_taking_back_never_marks_a_plain_entry_as_sent(repo, cid, monke
     assert networking_text(repo) == before
 
 
+def test_a_draft_that_was_never_sent_does_not_touch_its_entry(repo, cid):
+    """The entry may be gone by then: nothing was marked, so nothing is looked up."""
+    path = repo / "data" / "networking.md"
+    path.write_text(networking_text(repo).replace(cid, "another-capture")
+                    .replace("Intro note", "Other"), encoding="utf-8")
+    before = networking_text(repo)
+    meta = dc.confirm(cid, "not-sent")
+    assert meta["status"] == "not-sent" and "entry_text" not in meta
+    assert networking_text(repo) == before
+
+
 # ---- unchanged: the message in Gmail Sent ---------------------------------------------------------
 
 def test_unchanged_with_another_body_in_sent_is_refused_and_the_text_is_kept(repo, cid):
@@ -265,3 +276,4 @@ def test_no_company_or_no_row_prints_nothing(repo, company):
 
 def test_a_missing_pipeline_does_not_stop_the_send(repo, cid):
     assert "pipeline_next_actions" not in edited(cid) and has_outbound(repo)
+    assert dc.pipeline_actions({"company": "Acme Corp", "repo_root": str(repo)}) == []

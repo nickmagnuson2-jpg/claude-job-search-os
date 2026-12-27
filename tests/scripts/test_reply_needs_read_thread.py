@@ -81,6 +81,9 @@ def test_a_reply_without_a_read_is_refused_and_nothing_happens(opener, capsys):
     out = capsys.readouterr().out
     assert "thread_not_read" in out and "gmail_fetch.py --all-mail --search" in out
     assert "--body" in out
+    # It says what did not happen, how to find the thread, and what to do after.
+    assert "the draft file was not consumed" in out and "subject without Re:" in out
+    assert "then run this again" in out
     assert opener.opened == [] and opener.draft.exists()
     assert "Intro note" not in (opener.repo / "data" / "networking.md").read_text(encoding="utf-8")
 
