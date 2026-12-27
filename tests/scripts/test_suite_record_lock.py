@@ -387,10 +387,10 @@ def test_the_holder_record_carries_pytest_pid_while_pytest_runs(sr, repo, lockdi
     seen = {}
     real = sr._still_running
 
-    def spy(procs, started):
+    def spy(procs):
         seen["holder"] = sr.read_holder(repo / LEDGER, "feat")
         seen["children"] = [p.popen.pid for p in procs]
-        return real(procs, started)
+        return real(procs)
 
     monkeypatch.setattr(sr, "_still_running", spy)
     code, out = _run(sr, repo, capsys, "--branch", "feat", "--base", "main")

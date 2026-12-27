@@ -409,6 +409,8 @@ def test_the_time_limit_stops_every_process(sr, repo, three_sleeping, tmp_parent
     code, out = _run(sr, repo, capsys, "--timeout", "8")
     assert code == 1 and out["code"] == "timeout" and out["message"] == "timeout after 8 s"
     assert 8 <= out["duration_s"] < 40
+    # a process that was stopped has its seconds too
+    assert len(out["process_s"]) == 3 and all(0 < s <= out["duration_s"] for s in out["process_s"])
     assert all(_gone(int(p.read_text())) for p in three_sleeping)
     assert list(tmp_parent.iterdir()) == []
 
@@ -488,6 +490,65 @@ def test_a_term_while_the_processes_start_loses_none_of_them(sr, tmp_path, monke
         for p in started:
             p.kill()
             p.wait()
+
+
+@pytest.mark.parametrize("first,second,want", [
+    (None, signal.SIGTERM, "Terminated"),                   # the time limit, then a TERM
+    (None, signal.SIGINT, "KeyboardInterrupt"),             # the time limit, then Ctrl-C
+    (signal.SIGTERM, signal.SIGTERM, "Terminated"),
+    (signal.SIGINT, signal.SIGINT, "KeyboardInterrupt")])
+def test_a_signal_while_the_processes_are_stopped_leaves_none_of_them(sr, tmp_path, monkeypatch,
+                                                                      first, second, want):
+    real, started, kill, sent = subprocess.Popen, [], os.killpg, []
+
+    def start(*a, **k):
+        started.append(real([sys.executable, "-c", "import time; time.sleep(60)"],
+                            start_new_session=True))
+        return started[-1]
+
+    def killpg(pid, sig):
+        if not sent:
+            sent.append(pid)
+            os.kill(os.getpid(), second)
+        kill(pid, sig)
+    monkeypatch.setattr(sr.subprocess, "Popen", start)
+    monkeypatch.setattr(sr.os, "killpg", killpg)
+    monkeypatch.setattr(sr, "_rss_mb", lambda groups: None)     # ps would be started like them
+    procs = [sr._Proc(["x"], tmp_path / str(i), tmp_path / f"{i}.log") for i in range(3)]
+    ended_by = None
+    try:
+        with sr._TERM.installed():
+            sr._run_pytest(tmp_path, procs, 1 if first is None else 30,
+                           on_start=lambda pids: first and os.kill(os.getpid(), first))
+    except BaseException as e:
+        ended_by = type(e).__name__
+    finally:
+        codes = [p.returncode for p in started]
+        for p in started:
+            p.kill()
+            p.wait()
+    assert (ended_by, codes) == (want, [-9, -9, -9])
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == set()
+
+
+@pytest.mark.parametrize("last", [PASSING, "import os\ndef test_x():\n    os._exit(0)\n"],
+                         ids=["all ended", "one died"])
+def test_a_term_after_the_last_look_is_no_pass(sr, repo, tmp_parent, capsys, monkeypatch, last):
+    """The processes are being stopped, or have all ended: the TERM still ends the run."""
+    _branch(repo, {**_files(2), "tests/test_z.py": last})
+    real, calls = sr._stop, []
+
+    def stop(procs):
+        calls.append(procs)
+        if len(calls) == 2:         # the run; the first is the listing
+            os.kill(os.getpid(), signal.SIGTERM)
+        real(procs)
+    monkeypatch.setattr(sr, "_stop", stop)
+    code, out = _run(sr, repo, capsys)
+    assert code == 1 and out["code"] == "interrupted" and out["recorded"] is False
+    assert [r["verdict"] for r in _rows(repo)] == ["interrupted"]
+    assert all(p.rc is not None for p in calls[1])
+    assert list(tmp_parent.iterdir()) == []
 
 
 @pytest.mark.parametrize("alive,stale", [([], True), ([0], False), ([1], False), ([2], False)])

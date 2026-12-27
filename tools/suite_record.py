@@ -38,12 +38,13 @@ shares one ledger:
 A row since 2026-12-27 also has "processes", "process_s" (seconds of each) and "peak_rss_mb"
 (the highest sum of their resident memory, null when ps could not be read). The counts are sums.
 
-SPLIT (2026-12-27, ruling by Nick): the suite runs over PROCESSES pytest processes, 11 min 40 s
-against 44 min in one, with the same results. pytest first lists its tests (--collect-only); the
-files are divided by their times in the last pass (split_files); and a pass needs, for every
-file, as many tests in the reports as pytest listed (split_mismatch), so a file in no list or in
-two is refused. One process that dies stops the others; failing tests do not. --processes 1
-tells a collision between two tests that ran at once from a real failure. There is no fallback.
+SPLIT (2026-12-27, ruling by Nick): the suite runs over PROCESSES pytest processes. (A prototype,
+one run of each: 11 min 40 s against 44 min in one, with the same results.) pytest first lists its
+tests (--collect-only); the files are divided by their times in the last pass (split_files); and a
+pass needs, for every file, as many tests in the reports as pytest listed (split_mismatch), so a
+file in no list or in two is refused. One process that dies stops the others; failing tests do
+not. --processes 1 tells a collision between two tests that ran at once from a real failure. There
+is no fallback.
 
 skips_by_reason (2026-11-24) is also in every failure payload that has a report. Its counts
 sum to "skipped" (xfails are filed under <skipped> by JUnit, so they appear here too).
@@ -132,6 +133,7 @@ PROCESSES = 4
 MAX_PROCESSES = 8
 POLL_S = 0.1             # how often the running processes are looked at
 RSS_EVERY_S = 5
+_INTERRUPTS = (signal.SIGTERM, signal.SIGINT)
 _IDENT = {"GIT_AUTHOR_NAME": "suite_record", "GIT_AUTHOR_EMAIL": "suite_record@localhost",
           "GIT_COMMITTER_NAME": "suite_record", "GIT_COMMITTER_EMAIL": "suite_record@localhost"}
 
@@ -540,8 +542,12 @@ class _Proc:
     def __init__(self, files: list[str], tmp: Path, log: Path):
         self.files, self.tmp, self.log = files, tmp, log
         self.junit = tmp.with_name(tmp.name + ".xml")
-        self.popen = self.rc = self.seconds = None
+        self.popen = self.started = self.rc = self.seconds = None
         self.stopped = False        # by this tool, so its rc says nothing
+
+    def note_end(self) -> None:
+        """Waits for the end, which has come or is near."""
+        self.rc, self.seconds = self.popen.wait(), round(time.monotonic() - self.started, 1)
 
     def died(self) -> bool:
         """Ended in a way no finished run of tests ends: 0 passed, 1 failures, 5 no tests, each
@@ -549,11 +555,11 @@ class _Proc:
         return not self.stopped and (self.rc not in (0, 1, 5) or not self.junit.exists())
 
 
-def _still_running(procs: list[_Proc], started: float) -> bool:
+def _still_running(procs: list[_Proc]) -> bool:
     """Notes every process that has ended. False once all have, or one died."""
     for p in procs:
         if p.rc is None and p.popen.poll() is not None:
-            p.rc, p.seconds = p.popen.returncode, round(time.monotonic() - started, 1)
+            p.note_end()
     ended = [p for p in procs if p.rc is not None]
     return len(ended) < len(procs) and not any(p.died() for p in ended)
 
@@ -568,7 +574,7 @@ def _stop(procs: list[_Proc]) -> None:
         except (ProcessLookupError, PermissionError):   # it has just ended (macOS: the latter)
             pass
     for p in running:
-        p.rc = p.popen.wait()
+        p.note_end()
 
 
 def _run_pytest(wt: Path, procs: list[_Proc], timeout: float, mode: tuple[str, ...] = ("-v",),
@@ -599,6 +605,7 @@ def _run_pytest(wt: Path, procs: list[_Proc], timeout: float, mode: tuple[str, .
             # --rootdir: with files named, pytest would take their common folder.
             argv = [sys.executable, "-m", "pytest", *mode, "-p", "no:cacheprovider",
                     "--rootdir=.", f"--junitxml={p.junit}", *p.files]
+            p.started = time.monotonic()
             with p.log.open("wb") as out:
                 p.popen = subprocess.Popen(argv, cwd=wt, stdout=out, stderr=subprocess.STDOUT,
                                            env={**child_env(), "TMPDIR": str(p.tmp)},
@@ -607,7 +614,7 @@ def _run_pytest(wt: Path, procs: list[_Proc], timeout: float, mode: tuple[str, .
         if on_start is not None:
             on_start([p.popen.pid for p in procs])
         _TERM.release()
-        while _still_running(procs, started):
+        while _still_running(procs):
             now = time.monotonic()
             if now - started >= timeout:
                 return False, peak
@@ -617,7 +624,16 @@ def _run_pytest(wt: Path, procs: list[_Proc], timeout: float, mode: tuple[str, .
             time.sleep(POLL_S)
         return True, peak
     finally:
-        _stop(procs)
+        # A TERM or Ctrl-C would break the stopping off and leave the rest running. Blocked, it
+        # waits, and raises at the unblocking, so the run still ends by it. The outer try is for
+        # one that comes just before the block.
+        try:
+            signal.pthread_sigmask(signal.SIG_BLOCK, _INTERRUPTS)
+        finally:
+            try:
+                _stop(procs)
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, _INTERRUPTS)
 
 
 # ---------------------------------------------------------------- one suite at a time
