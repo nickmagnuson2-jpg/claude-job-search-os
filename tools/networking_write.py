@@ -415,6 +415,38 @@ def _insert_markers(lines: list, i: int, new: list) -> None:
         lines.insert(at + k, text)
 
 
+def quoted_block(content: str) -> list:
+    """The `> ` lines an entry holds for a message text. Written by log and by record_sent."""
+    return [f"> {ln}" if ln else ">" for ln in (content or "").splitlines()]
+
+
+def swap_quoted_text(lines: list, i: int, text: dict) -> tuple:
+    """Put text["new"] into the quoted block of the entry at lines[i]; (state, previous text).
+
+    Only a block that still equals one of text["known"] (the stored draft, or the sent text an
+    earlier confirm put there) is replaced, so a note made by hand is never lost. States:
+    replaced | already (it holds the new text) | left (it holds something else, or no text)."""
+    start = (marker_lines(lines, i) or [i])[-1] + 1
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    end = start
+    while end < len(lines) and lines[end].startswith(">"):
+        end += 1
+    have = [ln.rstrip() for ln in lines[start:end]]
+
+    def same(content):
+        return have == [ln.rstrip() for ln in quoted_block(content)]
+    if not have or "<!--" in text["new"]:         # log refuses a marker in an entry's text too
+        return "left", None
+    if same(text["new"]):
+        return "already", None
+    for known in text["known"]:
+        if same(known):
+            lines[start:end] = quoted_block(text["new"])
+            return "replaced", known
+    return "left", None
+
+
 def _err(code: str, message: str, **extra) -> dict:
     return {"status": "error", "code": code, "message": message, **extra}
 
@@ -422,7 +454,8 @@ def _err(code: str, message: str, **extra) -> dict:
 def record_sent(name: str, entry: dict, *, repo_root, service=None, tty=None,
                 sent_message_id: str | None = None, outcome: str = "unchanged",
                 screenshot: str | None = None, undo: bool = False,
-                dry_run: bool = False, locked: bool = False) -> dict:
+                dry_run: bool = False, locked: bool = False,
+                draft_body: str | None = None, text: dict | None = None) -> dict:
     """The only code that writes (outbound) or (two-way) on an entry (G73).
 
     `entry`: {"capture"} or {"date", "type", "summary"}. Evidence is a Gmail Sent match on the
@@ -431,18 +464,23 @@ def record_sent(name: str, entry: dict, *, repo_root, service=None, tty=None,
     `service` and `tty` are for in-process tests; no flag, variable or file sets them.
     Returns {"status": "ok", "proof": "gmail"|"owner"|None, "changed": bool, ...} or
     {"status": "error", "code": send_unconfirmed|..., "reason": ...}. Without proof the entry
-    stays plain and gets an unconfirmed line (unless dry_run)."""
+    stays plain and gets an unconfirmed line (unless dry_run).
+
+    `draft_body` (outcome unchanged): the body of the matched Gmail message is compared with it,
+    and a difference is the error sent_text_differs, with nothing written. `text`: what the
+    entry's quoted block should hold now, see swap_quoted_text; the result then carries
+    `entry_text` (the state) and `text_before`."""
     path = Path(repo_root) / NETWORKING_FILE
     if locked or dry_run:
         return _record_sent(name, entry, path, service, tty, sent_message_id, outcome,
-                            screenshot, undo, dry_run)
+                            screenshot, undo, dry_run, draft_body, text)
     with networking_lock(path, False):
         return _record_sent(name, entry, path, service, tty, sent_message_id, outcome,
-                            screenshot, undo, False)
+                            screenshot, undo, False, draft_body, text)
 
 
 def _record_sent(name, entry, path, service, tty, sent_message_id, outcome, screenshot, undo,
-                 dry_run) -> dict:
+                 dry_run, draft_body=None, text=None) -> dict:
     import sent_check
     content, lines = load_lines(path)
     try:
@@ -457,34 +495,56 @@ def _record_sent(name, entry, path, service, tty, sent_message_id, outcome, scre
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     base = base_type(m.group(2))
 
-    def save():
-        if not dry_run:
+    def done(**result):
+        """Swap the text if asked, save if anything changed, and give the result."""
+        if text:
+            result["entry_text"], result["text_before"] = swap_quoted_text(lines, i, text)
+        if not dry_run and (result["changed"] or result.get("entry_text") == "replaced"):
             save_lines(path, lines, content)
+        return {"status": "ok", "line": i + 1, **result}
+
+    def compare(message_id):
+        """(error or None, what the result says) for a message confirmed as sent unchanged."""
+        if draft_body is None or outcome != "unchanged":
+            return None, {}
+        state, detail = "not_compared", "no message in Gmail Sent is matched to this entry"
+        if message_id:
+            state, detail = sent_check.body_difference(message_id, draft_body, service)
+        if state == "differs":
+            return _err("sent_text_differs", f"the message in Gmail Sent ({message_id}) does not "
+                        f"say what the draft for {where} says", sent_text=detail), {}
+        return None, {"body": state, **({"body_note": detail} if detail else {})}
 
     if undo:
         if have != "out":
-            return {"status": "ok", "changed": False, "proof": None, "line": i + 1}
+            return done(changed=False, proof=None)
         lines[i] = lines[i][:m.start(2)] + base + lines[i][m.end(2):]
         _insert_markers(lines, i, [f"<!-- send: retracted {today} -->"])
-        save()
-        return {"status": "ok", "changed": True, "proof": None, "line": i + 1, "type": base}
+        return done(changed=True, proof=None, type=base)
 
     markers = [lines[j] for j in marker_lines(lines, i)]
-    if have == "out" and any(PROOF_MARK_RE.match(x) for x in markers):
-        return {"status": "ok", "changed": False, "proof": "recorded", "line": i + 1}
+    proofs = [m2 for m2 in map(PROOF_MARK_RE.match, markers) if m2]
+    if have == "out" and proofs:
+        how, rest = proofs[-1].group(1), proofs[-1].group(2).split()
+        error, body = compare(rest[0] if how == "gmail" and rest else None)
+        return error or done(changed=False, proof="recorded", **body)
 
     _, cap = entry_capture_marker(lines, i)
     stored = [] if not cap or cap.group(2) == "-" else cap.group(2).split(",")
-    gmail_reason, proof = None, None
+    gmail_reason, proof, matched_id = None, None, None
     if stored:
         res = sent_check.match_sent(
             stored, cap.group(4), subject_sha=cap.group(3), outcome=outcome,
             message_id=sent_message_id, claimed=claimed_ids(lines), service=service)
         if res["result"] == "found":
+            matched_id = res["id"]
             proof = (f"<!-- sent-proof: gmail {res['id']} {res['date']} to "
                      f"{','.join(res['addresses'])} -->")
         else:
             gmail_reason = res["result"]
+    error, body = compare(matched_id)
+    if error:
+        return error
     if proof is None:
         shot_sha = None
         if screenshot:
@@ -503,15 +563,14 @@ def _record_sent(name, entry, path, service, tty, sent_message_id, outcome, scre
             if not dry_run and not any(x.startswith(f"<!-- send: unconfirmed {reason} ")
                                        for x in markers):
                 _insert_markers(lines, i, [f"<!-- send: unconfirmed {reason} {today} -->"])
-                save()
+                save_lines(path, lines, content)
             return _err("send_unconfirmed", f"no proof that {where} was sent ({reason}); the "
                         f"entry stays plain", reason=reason)
     new_kind = with_direction(base, "out")
     lines[i] = lines[i][:m.start(2)] + new_kind + lines[i][m.end(2):]
     _insert_markers(lines, i, [proof])
-    save()
-    return {"status": "ok", "changed": True, "proof": proof.split()[2], "line": i + 1,
-            "type": new_kind, "proof_line": proof, "date": m.group(1), "name": name}
+    return done(changed=True, proof=proof.split()[2], type=new_kind, proof_line=proof,
+                date=m.group(1), name=name, **body)
 
 
 def confirm_email_change(name: str, old: str, new: str, dry_run: bool = False) -> None:
@@ -847,9 +906,7 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
     followup = args.followup if args.followup else "—"
     entry_lines = [header] + ([time_marker(log_time)] if log_time else []) + [""]
     if args.content:
-        for content_line in args.content.splitlines():
-            entry_lines.append(f"> {content_line}" if content_line else ">")
-        entry_lines.append("")
+        entry_lines += quoted_block(args.content) + [""]
     entry_lines.append(f"**Follow-up:** {followup}")
     entry_lines.append("")
 

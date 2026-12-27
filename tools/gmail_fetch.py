@@ -29,11 +29,14 @@ Setup (first run):
 Subsequent runs (automated):
   PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --repo-root .
 
-Ad-hoc search (read-only; does not touch sync state or inbox/):
+Ad-hoc search (read-only for Gmail; does not touch sync state or inbox/):
   PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --search "from:jordan acme" --repo-root .
   Full Gmail query syntax. Defaults to the Job Search label scope; add --all-mail
   to search everything, --label-id <ID> for another label, --max N to cap results
   (default 25), --body to print each plain-text body (truncated).
+  With --body, one line per search is added to tools/.mail-read.jsonl of the main checkout:
+  the session, the time and a hash of each subject shown, never the subject. open_draft.py
+  reads it and refuses a `Re:` draft whose thread this session has not read.
 
   --search REQUIRES A NON-EMPTY QUERY. There is no "search with no query" listing
   mode. `--search ""` exits 2 rather than doing something surprising: before the
@@ -74,6 +77,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1104,6 +1108,61 @@ def _mailbox_marker(label_ids: list[str]) -> str:
     return "unknown"
 
 
+# How long a read counts. A session can stay open for days, and the reply that led to this note
+# was written from a two-day-old copy of its thread (2026-10-28).
+MAIL_READ_HOURS = 12
+
+
+def mail_read_path() -> Path:
+    """The note of threads read, in the main checkout so a worktree sees it. MAIL_READ_PATH
+    overrides it for tests."""
+    override = os.environ.get("MAIL_READ_PATH")
+    if override:
+        return Path(override)
+    from vault_paths import main_checkout
+    return main_checkout(Path(__file__).resolve().parents[1]) / "tools" / ".mail-read.jsonl"
+
+
+def note_mail_read(subjects: list) -> None:
+    """Note that this session was shown the bodies of messages with these subjects. Nothing is
+    noted outside a session. A note that cannot be written is reported: the search still
+    counts, but a reply to it will be refused."""
+    from sent_check import subject_hash
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not session or not subjects:
+        return
+    row = {"session": session, "at": int(time.time()),
+           "subjects": sorted({subject_hash(s) for s in subjects})}
+    try:
+        with open(mail_read_path(), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError as exc:
+        print(f"WARNING: the read was not noted ({exc}); open_draft.py will refuse a reply to it.",
+              file=sys.stderr)
+
+
+def thread_was_read(subject: str) -> bool:
+    """True when this session read a message of this thread in the last MAIL_READ_HOURS. True
+    outside a session too: a person at their own terminal reads their own mail."""
+    from sent_check import subject_hash
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not session:
+        return True
+    want, oldest = subject_hash(subject), time.time() - MAIL_READ_HOURS * 3600
+    try:
+        rows = mail_read_path().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in rows:
+        try:
+            row = json.loads(line)
+            if (row["session"] == session and row["at"] >= oldest and want in row["subjects"]):
+                return True
+        except (ValueError, KeyError, TypeError):
+            pass                         # a damaged line says nothing about a read
+    return False
+
+
 def search_messages(
     service,
     query: str,
@@ -1112,10 +1171,11 @@ def search_messages(
     show_body: bool,
 ) -> int:
     """
-    Free-text Gmail search (read-only). Prints sender/subject/date/snippet per hit,
+    Free-text Gmail search (read-only for Gmail). Prints sender/subject/date/snippet per hit,
     newest first. Scoped to `label_id` when given (Gmail messages.list accepts both
     labelIds and a q query), or all mail when label_id is None.
 
+    With show_body, the subjects shown are noted for open_draft.py (note_mail_read).
     Returns the number of messages printed.
     """
     kwargs: dict = {"userId": "me", "q": query, "maxResults": max_results}
@@ -1130,6 +1190,7 @@ def search_messages(
     if not msgs:
         return 0
 
+    shown = []
     for m in msgs:
         fmt = "full" if show_body else "metadata"
         meta_headers = ["From", "To", "Subject", "Date"]
@@ -1145,6 +1206,7 @@ def search_messages(
         print(f"  Subject: {_extract_header(headers, 'Subject') or '(no subject)'}")
         print(f"  Snippet: {full.get('snippet', '')[:200]}")
         if show_body:
+            shown.append(_extract_header(headers, "Subject"))
             mime_parts = _get_all_mime_parts(full.get("payload", {}))
             body = extract_plain_text(mime_parts).strip()
             print("  --- body ---")
@@ -1154,6 +1216,7 @@ def search_messages(
                 print(f"  ... [truncated at {MAX_BODY_CHARS} chars]")
         print()
 
+    note_mail_read(shown)
     return len(msgs)
 
 

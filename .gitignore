@@ -30,6 +30,8 @@ tools/.eic-reviewers.txt
 tools/gmail_credentials*
 tools/gmail_token*
 tools/.gmail_state*
+# gmail_fetch.py --search --body: which threads a session has read (hashes of subjects).
+tools/.mail-read*
 tools/.wispr-state.json
 tools/.alirohde_state.json
 tools/.agent_seen.json

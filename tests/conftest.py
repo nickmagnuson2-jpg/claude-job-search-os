@@ -120,8 +120,13 @@ def _draft_captures_go_to_a_throwaway_store(tmp_path_factory):
         "DRAFT_CAPTURE_DIR": str(tmp_path_factory.mktemp("draft-captures")),
         "EIC_REVIEW_DIR": str(tmp_path_factory.mktemp("eic-reviews")),
         "EIC_REVIEWERS_PATH": str(tmp_path_factory.mktemp("eic-config") / "absent.txt"),
+        # gmail_fetch.py notes which threads a session has read, and open_draft.py reads it.
+        "MAIL_READ_PATH": str(tmp_path_factory.mktemp("mail-read") / "mail-read.jsonl"),
     }
-    previous = {name: os.environ.get(name) for name in isolated}
+    # A suite started by a Claude session and one started at a terminal behave the same: a
+    # test that is about a session sets its own id.
+    previous = {name: os.environ.get(name) for name in (*isolated, "CLAUDE_CODE_SESSION_ID")}
+    os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
     os.environ.update(isolated)
     yield
     for name, value in previous.items():
