@@ -53,7 +53,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 from facts import _handle, profile_field  # noqa: E402  (one profile-line parser)
-from source_corrections import scan_file  # noqa: E402  (one reader of the notes on a line)
+from source_corrections import BULLET_RE, scan_file  # noqa: E402  (one reader of the notes on a line)
 
 SKILL = REPO_ROOT / ".claude" / "skills" / "generate-cv" / "SKILL.md"
 PROFILE = REPO_ROOT / "data" / "profile.md"
@@ -68,9 +68,9 @@ _DEFAULTS_HEADING = re.compile(r"^## CV defaults:[ \t]*(.*?)[ \t]*$", re.M)
 _BACKTICKED = re.compile(r"^\s*`([^`]+)`\s*$", re.M)
 
 _APPROVAL = re.compile(r"approved cv wording", re.I)
-# The words approved: the first quotation after the colon. A date or a remark in parentheses may
-# stand before the colon, and the remark may hold a quotation of its own.
-_APPROVED = re.compile(r'approved cv wording(?:[^":(]|\([^)]*\))*:\s*"([^"]+)"', re.I)
+# The words approved: the first quotation after the colon. A date or a remark in brackets may
+# stand before the colon, and the remark may hold a colon or a quotation of its own.
+_APPROVED = re.compile(r'approved cv wording(?:[^":(\[]|\([^)]*\)|\[[^\]]*\])*:\s*"([^"]+)"', re.I)
 # A bullet is on the topic of an approved wording when it holds this share of its content words.
 # Measured 2026-12-27 on real CVs against the wordings approved then: every bullet on the topic
 # held 0.44 or more, every other one 0.30 or less.
@@ -156,6 +156,17 @@ def check(cv: dict, req: dict) -> list[str]:
     return problems
 
 
+def _bullet_line(lines: list[str], n: int) -> int:
+    """The line of the bullet that line `n` belongs to, or `n` when it belongs to none. A bullet
+    ends at a blank line."""
+    for k in range(n, 0, -1):
+        if BULLET_RE.match(lines[k - 1]):
+            return k
+        if not lines[k - 1].strip():
+            break
+    return n
+
+
 def approved_wordings(folder: Path) -> list[tuple[str, list[str]]]:
     """(file:line, the wordings approved now) for each project line that carries an approval.
     An empty list means that the approval was cancelled or cannot be read."""
@@ -163,17 +174,21 @@ def approved_wordings(folder: Path) -> list[tuple[str, list[str]]]:
     for path in sorted(Path(folder).glob("*.md")):
         try:
             notes = scan_file(path)
+            text_lines = path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError) as e:
             raise SpecError(f"cannot read {path}: {e}") from e
         for note in notes:
-            where, text = f"{path.name}:{note['line']}", note["comment"]
+            where = f"{path.name}:{_bullet_line(text_lines, note['line'])}"
+            text = note["comment"]
             if where in lines or _APPROVAL.search(text):
                 lines[where] = _APPROVED.findall(re.sub("[\u201c\u201d]", '"', text))
     return list(lines.items())
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9$%]+", text.lower())
+    # "can't" is one word, as its writer sees it.
+    joined = re.sub("(?<=[a-z0-9])['\u2019](?=[a-z])", "", text.lower())
+    return re.findall(r"[a-z0-9$%]+", joined)
 
 
 def _values(node, key=None):

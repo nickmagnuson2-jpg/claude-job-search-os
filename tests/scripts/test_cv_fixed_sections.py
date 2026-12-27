@@ -337,6 +337,7 @@ def wordings(tmp_path, *lines):
     (f"{NOTE_OLD} {NOTE_NEW}", [NEW]),                      # the newer approval replaces the older
     (f'<!-- APPROVED CV wording 2026-03-20 (Alex: "yes, this one"): "{NEW}" -->', [NEW]),
     (f'<!-- approved cv wording: \u201c{NEW}\u201d -->', [NEW]),
+    (f'<!-- Approved CV wording [checked: Alex, "ok"]: "{NEW}" -->', [NEW]),
     (f'<!-- Approved CV wording: "{NEW}" Approved CV wording: "{OLD}" -->', [NEW, OLD]),
     (f"{NOTE_OLD} <!-- SUPERSEDED 2026-03-02: say planted. -->", []),
     (f"{NOTE_OLD} <!-- A neighbour helped. -->", []),
@@ -351,6 +352,20 @@ def test_which_wording_counts(tmp_path, notes, active):
 def test_the_approval_may_break_over_lines(tmp_path):
     assert wordings(tmp_path, "- Built it <!-- Approved CV", 'wording: "one', 'two" -->') == [
         ("acme.md:3", ["one two"])]
+
+
+@pytest.mark.parametrize("lines, active", [
+    ((f"- Ran it {NOTE_OLD[:-3]}", "-->", NOTE_NEW), [("acme.md:3", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", f"  {NOTE_NEW}"), [("acme.md:3", [NEW])]),
+    (("- Ran the orchard", f"  for years {NOTE_OLD}", NOTE_NEW), [("acme.md:3", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", "<!-- Say planted. -->"), [("acme.md:3", [])]),
+    ((f"- Ran it {NOTE_OLD}", f"- Grew it {NOTE_NEW}"),
+     [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", "", NOTE_NEW), [("acme.md:3", [OLD]), ("acme.md:5", [NEW])]),
+    ((f"Ran it {NOTE_OLD}", NOTE_NEW), [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]),
+])
+def test_a_note_belongs_to_the_bullet_it_stands_under(tmp_path, lines, active):
+    assert wordings(tmp_path, *lines) == active
 
 
 @pytest.mark.parametrize("bullet, refused", [
@@ -369,6 +384,15 @@ def test_a_bullet_on_an_approved_topic_needs_the_approved_wording(tmp_path, bull
     assert len(found) == refused
     if refused:
         assert "acme.md:3" in found[0] and NEW in found[0] and bullet in found[0]
+
+
+@pytest.mark.parametrize("approved", ["can't deliver", "can\u2019t deliver"])
+def test_an_apostrophe_does_not_split_a_word(approved):
+    """Two content words, one of them shared: 0.5. Split into can, t and deliver it was 0.33."""
+    where = [("acme.md:3", [approved])]
+    assert cfs.wording_problems(bullets("Reframed the work as cannot deliver"), where)
+    for same in ("They can't deliver", "They can\u2019t deliver"):
+        assert not cfs.wording_problems(bullets(same), where)
 
 
 def test_the_limit_of_the_same_topic():
