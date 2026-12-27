@@ -588,12 +588,15 @@ def test_an_unknown_state_names_what_could_not_be_read(repo, processes, rows, wo
 
 
 def test_an_unreadable_state_is_read_again_before_it_refuses(repo, processes, monkeypatch):
+    """With a pause before each repeated read and none before the first."""
     processes(repo, [])
-    reads = []
+    reads, pauses = [], []
+    monkeypatch.setattr(mc.time, "sleep", lambda s: pauses.append((len(reads), s)))
     monkeypatch.setattr(crp, "review_processes",
                         lambda: reads.append(1) or (None if len(reads) < mc.REVIEW_READS else []))
     assert mc.live_review_refusal(_live_args(), repo) is None
     assert len(reads) == mc.REVIEW_READS > 1
+    assert pauses == [(n, mc.REVIEW_READ_PAUSE) for n in range(1, mc.REVIEW_READS)]
 
 
 @pytest.mark.parametrize("missing,refuses", [("check_review_in_progress", False),
@@ -677,6 +680,8 @@ def test_a_review_that_starts_during_the_wait_for_the_lock_refuses(repo, process
         processes(repo, [(REVIEW, HERE, True)])
         return True, ""
 
+    # Its own store: without the second check the run writes a backup before arm_restore.
+    monkeypatch.setenv("MUTATION_BACKUP_DIR", str(repo.parent / "backups"))
     monkeypatch.setattr(mc, "acquire_run_lock", lock)
     monkeypatch.setattr(mc, "REPO_ROOT", repo)
     monkeypatch.setattr(mc, "arm_restore", lambda *a, **k: pytest.fail("the run started"))
