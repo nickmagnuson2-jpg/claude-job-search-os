@@ -204,15 +204,17 @@ Source files carry their honesty history in HTML comments pinned to the bullet t
 
 For each correction returned, check the drafted line against the **corrected** wording, not the original claim. A correction that says "keep this wording, but the underlying fact is X" (there is one live example) means the CV line stands and the *cheat sheet* must carry the real fact — do not silently rewrite the bullet.
 
-Also grep the drafted content YAML for `—` before first render. No em dashes, ever (hard project rule). Past fires shipped several of them in the Summary section.
-
-**Then the fixed-section check (BLOCKS the render):**
+**Then the check of fixed and approved text (BLOCKS the render):**
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py output/"$(cat -- <file:company_slug>)"/"$(cat -- <file:mmddyy>)"-"$(cat -- <file:cv_stem>)".yaml
 ```
 
-Exit 2 means a fixed section the user set in `data/profile.md` is wrong: the Skills details differ from the one backticked line under `## CV defaults: Skills line`, or the Building entry is missing or does not start with `(github.com/<github-handle>)`. The CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from the profile, never from a prior CV, and rerun until it exits 0. Do not render before it does. stdout names which checks ran; a user whose profile sets neither section passes with both "not checked". The script reads the fixed lines from the profile, so a change to them is made there, not in the script or this file.
+Exit 2 means one of three things, each named with the text found:
+
+- **A bullet departs from approved wording.** A line in `data/projects/*.md` may carry the note `Approved CV wording: "..."`. A bullet on the same topic must contain that wording word for word; other words may stand around it. Use the approved wording, or leave the point out. There is no exception for one CV. When the user wants another wording, show them the note and, on their yes, add it at the end of that project line in the same form; the newest note counts for every later CV. To keep the earlier wording allowed as well, put both into the new note, each as `Approved CV wording: "..."`.
+- **An em dash** stands somewhere in the CV.
+- **A fixed section the user set in `data/profile.md` is wrong:** the Skills details differ from the one backticked line under `## CV defaults: Skills line`, or the Building entry is missing or does not start with `(github.com/<github-handle>)`. The CV was templated off an older CV (fired twice, `feedback_never_template_a_cv_off_a_prior_cv`). Fix the YAML from the profile, never from a prior CV, and rerun until it exits 0. Do not render before it does: `render-cv` runs the same check before every render and refuses too, so a trim after the first render is checked again. A line printed as `NOT CHECKED` has an approval that a later note replaced: ask the user for the wording that counts now. stdout names which checks ran; a user whose profile sets neither section passes with both "not checked". The script reads the fixed lines from the profile, so a change to them is made there, not in the script or this file.
 
 **Why here and not Step 10b:** both failures were caught only by the 6-agent deep review, after the render. This check costs one command and runs before the expensive pass. Origin: `memory/feedback_cv_em_dash_and_source_verb_regression.md`.
 

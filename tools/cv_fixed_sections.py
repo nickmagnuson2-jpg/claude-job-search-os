@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cv_fixed_sections.py - BLOCK a CV render whose fixed sections were copied from an older CV.
+"""cv_fixed_sections.py - BLOCK a CV render that departs from what the user has fixed or approved.
 
 Why it exists (feedback_never_template_a_cv_off_a_prior_cv, gate tripped 2026-09-28; built
 2026-10-29). Two CVs were templated off a prior CV and shipped that CV's stale fixed lines:
@@ -23,13 +23,24 @@ spelling must not switch a check off.
 
 A profile with neither section has no fixed-section requirement. stdout names which checks ran.
 
-/generate-cv runs this in Step 6a-corrections, before the first render. Exit 2 blocks.
+Two more checks (2026-12-27, feedback_cv_em_dash_and_source_verb_regression: the rule fired
+again after source_corrections.py began to list the corrections, because a list refuses nothing):
+
+  * A bullet on the topic of a line in data/projects/*.md that carries an
+    `Approved CV wording: "..."` note must contain one of its approved wordings. The newest note
+    counts. A later note on the line without an approval cancels it: the line is then named as
+    NOT CHECKED and refuses nothing.
+  * No em dash anywhere in the CV.
+
+/generate-cv runs this in Step 6a-corrections, and `skill_cmd.py render-cv` runs it before every
+render, so a CV that was changed after the first render is checked again. Exit 2 blocks.
 
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/cv_fixed_sections.py <cv.yaml> [--profile PATH]
+      [--projects DIR]
 
-Exit codes: 0 every check that ran passed; 2 a section is wrong or missing (BLOCK); 1 bad
-input (unreadable YAML or profile, an unknown or repeated `## CV defaults:` heading, or a
+Exit codes: 0 every check that ran passed; 2 a section or a bullet is wrong (BLOCK); 1 bad
+input (unreadable YAML, profile or project file, an unknown or repeated `## CV defaults:` heading, or a
 Skills section without exactly one backticked line).
 """
 from __future__ import annotations
@@ -42,9 +53,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 from facts import _handle, profile_field  # noqa: E402  (one profile-line parser)
+from source_corrections import scan_file  # noqa: E402  (one reader of the notes on a line)
 
 SKILL = REPO_ROOT / ".claude" / "skills" / "generate-cv" / "SKILL.md"
 PROFILE = REPO_ROOT / "data" / "profile.md"
+PROJECTS = REPO_ROOT / "data" / "projects"
 SECTION = "ADDITIONAL INFORMATION"
 SKILLS_HEADING = "## CV defaults: Skills line"
 BUILDING_HEADING = "## CV defaults: Building bullets"
@@ -53,6 +66,16 @@ BUILDING_HEADING = "## CV defaults: Building bullets"
 KNOWN_HEADINGS = ("Skills line", "Summary voice", "Building bullets", "Building rules", "Rules")
 _DEFAULTS_HEADING = re.compile(r"^## CV defaults:[ \t]*(.*?)[ \t]*$", re.M)
 _BACKTICKED = re.compile(r"^\s*`([^`]+)`\s*$", re.M)
+
+_APPROVAL = re.compile(r"approved cv wording", re.I)
+# The words approved: the first quotation after the colon. A date or a remark in parentheses may
+# stand before the colon, and the remark may hold a quotation of its own.
+_APPROVED = re.compile(r'approved cv wording(?:[^":(]|\([^)]*\))*:\s*"([^"]+)"', re.I)
+# A bullet is on the topic of an approved wording when it holds this share of its content words.
+# Measured 2026-12-27 on real CVs against the wordings approved then: every bullet on the topic
+# held 0.44 or more, every other one 0.30 or less.
+SAME_TOPIC = 0.4
+_SMALL_WORDS = frozenset("a an and at by for from in into of on or that the to which with".split())
 
 
 class SpecError(ValueError):
@@ -133,6 +156,61 @@ def check(cv: dict, req: dict) -> list[str]:
     return problems
 
 
+def approved_wordings(folder: Path) -> list[tuple[str, list[str]]]:
+    """(file:line, the wordings approved now) for each project line that carries an approval.
+    An empty list means that the approval was cancelled or cannot be read."""
+    lines: dict = {}
+    for path in sorted(Path(folder).glob("*.md")):
+        try:
+            notes = scan_file(path)
+        except (OSError, UnicodeError) as e:
+            raise SpecError(f"cannot read {path}: {e}") from e
+        for note in notes:
+            where, text = f"{path.name}:{note['line']}", note["comment"]
+            if where in lines or _APPROVAL.search(text):
+                lines[where] = _APPROVED.findall(re.sub("[\u201c\u201d]", '"', text))
+    return list(lines.items())
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9$%]+", text.lower())
+
+
+def _values(node, key=None):
+    """(the nearest key, text) for every text in the CV mapping."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from _values(v, k)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _values(v, key)
+    elif isinstance(node, str):
+        yield key, node
+
+
+def _cv_texts(cv):
+    return _values(cv.get("cv")) if isinstance(cv, dict) else ()
+
+
+def wording_problems(cv, approved: list) -> list[str]:
+    """Bullets on the topic of an approved line that hold none of its approved wordings."""
+    problems = []
+    for bullet in (text for key, text in _cv_texts(cv) if key == "highlights"):
+        got = _words(bullet)
+        for where, wordings in approved:
+            if any(f" {' '.join(_words(w))} " in f" {' '.join(got)} " for w in wordings):
+                continue
+            topics = [t for t in (set(_words(w)) - _SMALL_WORDS for w in wordings) if t]
+            if any(len(t & set(got)) / len(t) >= SAME_TOPIC for t in topics):
+                problems.append(f"a bullet departs from the wording approved at {where}.\n"
+                                f"    approved: {' | '.join(wordings)}\n    found:    {bullet}")
+    return problems
+
+
+def dash_problems(cv) -> list[str]:
+    return [f"an em dash in: {text[:120]}" for _, text in _cv_texts(cv) if "\u2014" in text]
+
+
 def _ran(on: bool) -> str:
     return "checked" if on else "not checked (no section in data/profile.md)"
 
@@ -141,6 +219,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cv")
     ap.add_argument("--profile", default=str(PROFILE))
+    ap.add_argument("--projects", default=str(PROJECTS), help="folder of the project files")
     a = ap.parse_args(argv)
     import yaml
     try:
@@ -156,15 +235,24 @@ def main(argv=None) -> int:
     except SpecError as e:
         print(f"ERROR: {a.profile}: {e}", file=sys.stderr)
         return 1
-    problems = check(cv, req)
+    try:
+        approved = approved_wordings(Path(a.projects))
+    except SpecError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    problems = check(cv, req) + wording_problems(cv, approved) + dash_problems(cv)
     if problems:
-        print("BLOCKED: fixed CV sections are wrong (was this CV templated off an older one?)",
-              file=sys.stderr)
+        print("BLOCKED: this CV departs from what the user has fixed or approved (was it copied "
+              "from an older CV?)", file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         return 2
     print(f"fixed sections OK. Skills: {_ran(req['skills'] is not None)}. "
-          f"Building: {_ran(req['building'])}.")
+          f"Building: {_ran(req['building'])}. "
+          f"Approved wordings: {sum(1 for _, w in approved if w)} checked.")
+    for where in (where for where, w in approved if not w):
+        print(f"NOT CHECKED: {where} has no approved CV wording that counts now (a later note "
+              "replaced it, or its words are not in quotation marks). Ask the user for the wording.")
     return 0
 
 

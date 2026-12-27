@@ -33,8 +33,10 @@ import urllib.request
 from pathlib import Path
 
 try:
+    import cv_fixed_sections
     from count_report import report
 except ImportError:  # imported as tools.skill_cmd
+    from tools import cv_fixed_sections
     from tools.count_report import report
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -412,6 +414,11 @@ def render_cv(slug, stem):
     yaml, pdf = folder / f"{stem}.yaml", folder / f"{stem}.pdf"
     if not yaml.is_file():
         raise Refused("refused: the CV yaml does not exist")
+    code = cv_fixed_sections.main([str(yaml), "--profile", str(ROOT / "data" / "profile.md"),
+                                   "--projects", str(ROOT / "data" / "projects")])
+    if code:
+        print("PAGES: none (refused by cv_fixed_sections.py; a PDF in the folder is an earlier one)")
+        return code
     pdf.unlink(missing_ok=True)  # a failed render must not leave the last PDF behind
     exe = _rendercv()
     code = run([exe, "render", str(yaml), "--pdf-path", f"{stem}.pdf", "--markdown-path", f"{stem}.md",
