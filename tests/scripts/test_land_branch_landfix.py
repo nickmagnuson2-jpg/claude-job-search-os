@@ -216,6 +216,7 @@ def test_check_mode_is_ready_after_the_joined_run_and_starts_no_suite(mp, monkey
     assert after["all_ready"] and after["joined"]["ok"] is True
     assert "the suite PASS row of the joined tree of: one, two covers it; land it with " \
         "--merge-push" in by["two"]["notes"]
+    assert by["one"]["refusals"] == [] and by["two"]["refusals"] == []
     assert after["push_commands"] == []          # the hook would refuse each branch's own push
     assert "ALL READY" in lb.render(after).splitlines()
     alone, _ = _check(mp, ["one"])               # its own merged tree has no row
@@ -259,13 +260,27 @@ def test_check_mode_names_why_a_waiting_branch_cannot_join(mp, monkeypatch):
     for n in ("one", "two"):
         wt, tip = ready_branch(mp, n, {"same.py": f"{n} = 1\n"})
         seed_branch_ledgers(wt, tip)
-    rep, by = _check(mp, ["one", "two"])
-    assert rep["joined"]["branches"] == ["one"]
+    _branches(mp, ["free"])
+    names = ["one", "two", "free"]               # the conflicting pair is joined last
+    rep, by = _check(mp, names)
+    assert rep["joined"]["branches"] == ["free", "one"]
     assert not by["two"]["ready"] and len(by["two"]["refusals"]) == 2
     assert "same.py" in by["two"]["refusals"][1]
-    run = run_mp(mp, ["one", "two"])
-    assert run["chain_tip"] and [b["branch"] for b in run["built"]] == ["one"]
+    run = run_mp(mp, names)
+    assert run["chain_tip"] and [b["branch"] for b in run["built"]] == ["free", "one"]
     assert _held(run)["two"][0].endswith("conflicts in same.py")
+    after, by = _check(mp, names)       # the row of "one" never covers "two"
+    assert after["joined"]["ok"] is True and by["one"]["ready"]
+    assert not by["two"]["ready"] and not after["all_ready"]
+    assert len(by["two"]["refusals"]) == 2
+
+
+def test_check_mode_joins_nothing_when_no_branch_waits_for_a_row(mp, monkeypatch):
+    _row_gate(mp, monkeypatch)
+    _branches(mp, ["one"])
+    assert run_mp(mp, ["one"])["ok"]             # one branch: the joined tree is its own
+    rep, _ = _check(mp, ["one"])
+    assert rep["all_ready"] and rep["joined"] is None
 
 
 def test_check_mode_needs_a_row_not_a_missing_tool(mp, monkeypatch):
