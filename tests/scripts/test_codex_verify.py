@@ -3211,6 +3211,53 @@ def test_a_sweep_that_checked_nothing_or_failed_does_not_pass(sweeping, sends, p
     assert _dispatch(root, "t") == cv.ROUND_CAP_RC
 
 
+WIDE = "# git ls-files\n"       # makes a test file repo-wide
+OK, BAD = "def test_a():\n    pass\n", "def test_a():\n    assert False\n"
+EMPTY = "X = 1\n"
+SKIPPED = "import pytest\npytest.skip('no', allow_module_level=True)\n"
+
+
+@pytest.mark.parametrize("files,timed,missing", [
+    ({"test_w1.py": EMPTY}, (), ["test_w1.py"]),                          # a process of its own
+    ({"test_w1.py": EMPTY, "test_w2.py": OK, "test_w3.py": OK}, (), ["test_w1.py"]),
+    ({"test_w1.py": EMPTY}, ("test_w1.py",), ["test_w1.py"]),             # alone in the quick group
+    ({"test_w1.py": SKIPPED}, (), []),
+    ({"test_w1.py": SKIPPED, "test_w2.py": OK, "test_w3.py": OK}, (), []),
+], ids=["empty alone", "empty beside others", "empty in the quick group", "skipped alone",
+        "skipped beside others"])
+def test_a_listed_file_without_a_result_fails_the_sweep(sweeping, files, timed, missing):
+    root, git = sweeping
+    _commit_tests(root, git, {k: WIDE + v for k, v in files.items()})
+    if timed:
+        _timed(root, {_t(k): 1 for k in timed})
+    assert _sweep(root) == (1 if missing else 0)
+    row = json.loads(cv.sweep_ledger(root).read_text().splitlines()[-1])
+    assert row["pytest"]["counts"]["passed"] >= 1 and row["pytest"]["rc"] == 0
+    assert row["pytest"]["not_run"] == [_t(k) for k in missing]
+    assert row["passed"] is (not missing)
+
+
+def test_a_run_that_ends_itself_with_exit_code_0_does_not_pass(sweeping):
+    root, git = sweeping
+    _commit_tests(root, git, {
+        "test_w0.py": WIDE + "import pytest\ndef test_a():\n    pytest.exit('x', returncode=0)\n",
+        **{f"test_w{i}.py": WIDE + OK for i in range(1, 9)}})
+    assert _sweep(root) == 1
+    row = json.loads(cv.sweep_ledger(root).read_text().splitlines()[-1])
+    assert row["pytest"]["rc"] == 0 and row["pytest"]["counts"]["passed"] >= 1
+    assert len(row["pytest"]["not_run"]) > 1                # the files after it in its process
+
+
+@pytest.mark.parametrize("text", [
+    "import nothing_of_this_name\n", BAD, "class TestIt:\n    def test_a(self):\n        assert False\n",
+], ids=["broken at import", "a function", "in a class"])
+def test_a_file_with_a_failure_has_a_result_and_no_time(sweeping, text):
+    root, git = sweeping
+    _commit_tests(root, git, {"test_w1.py": WIDE + text})
+    got = cv._sweep_pytest(root, [_t("test_w1.py")])
+    assert got["rc"] != 0 and got["seconds"] == {} and got["not_run"] == []
+
+
 def test_a_preview_that_did_not_run_records_why(sweeping):
     root, git = sweeping
     (root / "tools" / "land_branch.py").write_text("raise SystemExit('no json')\n")
@@ -3328,18 +3375,23 @@ def test_a_sweep_past_its_time_limit_has_no_pass(sweeping, monkeypatch):
     assert cv.sweep_passed({"pytest": got, "preview": {"ran": True}}) is False
 
 
-@pytest.mark.parametrize("rc,counts,ran,passed", [
-    (0, {"passed": 2, "failed": 0, "errors": 0}, True, True),
-    (2, {"passed": 2, "failed": 0, "errors": 0}, True, False),
-    (None, {"passed": 2, "failed": 0, "errors": 0}, True, False),
-    (0, {"passed": 0, "failed": 0, "errors": 0}, True, False),
-    (0, {"passed": 2, "failed": 1, "errors": 0}, True, False),
-    (0, {"passed": 2, "failed": 0, "errors": 1}, True, False),
-    (0, None, True, False),
-    (0, {"passed": 2, "failed": 0, "errors": 0}, False, False),
+GOOD = {"passed": 2, "failed": 0, "errors": 0}
+
+
+@pytest.mark.parametrize("rc,counts,ran,not_run,passed", [
+    (0, GOOD, True, [], True),
+    (2, GOOD, True, [], False),
+    (None, GOOD, True, [], False),
+    (0, {**GOOD, "passed": 0}, True, [], False),
+    (0, {**GOOD, "failed": 1}, True, [], False),
+    (0, {**GOOD, "errors": 1}, True, [], False),
+    (0, None, True, [], False),
+    (0, GOOD, False, [], False),
+    (0, GOOD, True, ["tests/test_x.py"], False),
+    (0, GOOD, True, None, False),
 ])
-def test_each_part_of_a_sweep_can_fail_it_alone(rc, counts, ran, passed):
-    row = {"pytest": {"rc": rc, "counts": counts}, "preview": {"ran": ran}}
+def test_each_part_of_a_sweep_can_fail_it_alone(rc, counts, ran, not_run, passed):
+    row = {"pytest": {"rc": rc, "counts": counts, "not_run": not_run}, "preview": {"ran": ran}}
     assert cv.sweep_passed(row) is passed
 
 
@@ -3455,9 +3507,6 @@ def test_target_is_still_required_without_sweep(capsys):
 
 
 # ---------------------------------------------------------------- the sweep stops early (S2, 1226)
-WIDE = "# git ls-files\n"       # makes a test file repo-wide
-
-
 def _timed(root, seconds, **extra):
     _write_rows(cv.sweep_ledger(root), [{"tree": "%040x" % 7, "passed": False,
                                          "seconds": seconds, **extra}])
@@ -3474,7 +3523,6 @@ def _t(name):
     return f"tests/scripts/{name}"
 
 
-OK, BAD = "def test_a():\n    pass\n", "def test_a():\n    assert False\n"
 SLEEPS = "import time\ndef test_a():\n    time.sleep(20)\n"
 
 
@@ -3508,7 +3556,7 @@ def test_the_quick_group_is_capped_by_its_total(tmp_path):
 
 
 def test_shards_are_balanced_by_time_as_soon_as_one_file_has_one(sweeping):
-    """A file that is always skipped never gets a time (test_writing_discipline_parity.py)."""
+    """A new file has no time yet."""
     root, _git_ = sweeping
     d = root / "tests" / "scripts"
     names = [_t(f"test_s{i}.py") for i in range(3)]
@@ -3633,8 +3681,8 @@ def test_the_signal_handlers_are_put_back():
     assert now() == before
 
 
-def test_a_result_that_names_no_test_file_is_not_timed(tmp_path):
-    """pytest gives a file it cannot import a case with an empty class name."""
+def test_a_result_is_given_to_its_file(tmp_path):
+    """A file skipped or broken at import has one case: no class name, the module as its name."""
     report = tmp_path / "0.xml"
     report.write_text('<testsuites><testsuite>'
                       '<testcase classname="" name="tests.scripts.test_b" time="9"/>'
@@ -3642,7 +3690,8 @@ def test_a_result_that_names_no_test_file_is_not_timed(tmp_path):
                       '<testcase classname="tests.scripts.test_a.TestIt" name="test_a" time="1.5"/>'
                       '<testcase classname="tests.scripts.test_a" name="test_b" time="2"/>'
                       '</testsuite></testsuites>')
-    assert cv._file_seconds(report, [_t("test_a.py"), _t("test_b.py")]) == {_t("test_a.py"): 3.5}
+    assert cv._file_seconds(report, [_t(f"test_{x}.py") for x in "abc"]) == {
+        _t("test_a.py"): 3.5, _t("test_b.py"): 9}
 
 
 def test_a_sweep_that_is_ended_ends_its_pytest(sweeping):

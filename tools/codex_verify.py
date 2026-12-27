@@ -1566,8 +1566,8 @@ def _run_group(repo_root: Path, shards: list[list[str]], folder: Path, stop: boo
                deadline: float) -> list[int | None]:
     """One pytest per shard, all at once, each from an argv list; its report is
     folder/<i>.xml. Returns the exit codes: None for a process ended here, at the deadline or
-    (`stop`) because another one failed. 5, no test collected, counts as 0: sweep_passed asks
-    for a passed test over the whole sweep."""
+    (`stop`) because another one failed. 5, no test collected, counts as 0: a file skipped at
+    import gives it when it is alone, and sweep_passed asks for a result of every file."""
     import suite_record as sr
     folder.mkdir()
     procs: list[subprocess.Popen] = []
@@ -1604,7 +1604,7 @@ def _file_seconds(report: Path, tests: list[str]) -> dict[str, float]:
     out: dict[str, float] = {}
     by_module = {t[:-3].replace("/", "."): t for t in tests}
     for case in cases:
-        name = case.get("classname") or ""
+        name = case.get("classname") or case.get("name") or ""    # no class: skipped at import
         while name and name not in by_module:       # drop test classes: pkg.test_x.TestY
             name = name.rpartition(".")[0]
         if name:
@@ -1619,8 +1619,8 @@ def _sweep_pytest(repo_root: Path, tests: list[str]) -> dict:
 
     rc: 0 only when every process of both groups exited 0. counts: the sum of the JUnit reports
     (suite_record's reader); None when a report is missing although nothing was stopped.
-    stopped: the group a failure or the time limit ended, else None. not_run: then, the files
-    without a result; the later tests of a failing file in the rest did not run either.
+    stopped: the group a failure or the time limit ended, else None. not_run: the files without
+    a result (a skip is one); the later tests of a failing file in the rest did not run either.
     seconds: per file, without the files that have a failing test (their time may be partial)."""
     import suite_record as sr
     known = sweep_seconds(repo_root)
@@ -1645,13 +1645,13 @@ def _sweep_pytest(repo_root: Path, tests: list[str]) -> dict:
                       f"{', '.join(failing) or 'no test named, see rc'}", file=sys.stderr, flush=True)
                 break
         counts = [c for c in map(sr.parse_junit, reports) if c]
-    bad = {f for f in seconds for x in failing
-           if x.startswith((f[:-3].replace("/", ".") + "::", f[:-3].replace("/", ".") + "."))}
+    bad = {f for f in seconds for x in failing for m in [f[:-3].replace("/", ".")]
+           if x.startswith((m + "::", m + ".")) or x == "::" + m}       # the last: at import
     return {"rc": next((r for r in rcs if r != 0), 0) if rcs else None,
             "counts": {k: sum(c[k] for c in counts) for k in counts[0]}
             if counts and (stopped or len(counts) == len(reports)) else None,
             "failing": failing, "stopped": stopped,
-            "not_run": [t for t in tests if t not in seconds] if stopped else [],
+            "not_run": [t for t in tests if t not in seconds],
             "seconds": {f: round(t, 1) for f, t in seconds.items() if f not in bad}}
 
 
@@ -1670,8 +1670,9 @@ def _sweep_preview(repo_root: Path, branch: str) -> dict:
 
 def sweep_passed(row: dict) -> bool:
     t, c = row.get("pytest") or {}, (row.get("pytest") or {}).get("counts") or {}
-    return bool(t.get("rc") == 0 and c.get("passed", 0) > 0 and not c.get("failed")
-                and not c.get("errors") and (row.get("preview") or {}).get("ran"))
+    return bool(t.get("rc") == 0 and t.get("not_run") == [] and c.get("passed", 0) > 0
+                and not c.get("failed") and not c.get("errors")
+                and (row.get("preview") or {}).get("ran"))
 
 
 def run_sweep(repo_root: Path) -> int:
