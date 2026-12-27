@@ -2,7 +2,7 @@
 """suite_record.py -- run the FULL test suite on the merged tree of base + branch, and record
 a pass a gate can check.
 
-    run   --branch B [--base origin/main] [--timeout S] [--wait 0]
+    run   --branch B [--base origin/main] [--timeout S] [--wait 0] [--processes 4]
                                                              build merged tree, run, record
     check --tip T    [--base origin/main]                    exit 0 if that tree has a pass
     status [--branch B]                                      exit 0 free / 1 held (per branch)
@@ -35,6 +35,17 @@ shares one ledger:
      "merged_commit", "collected", "passed", "failed", "errors", "skipped",
      "skips_by_reason": [{"reason", "count"}], "duration_s", "recorded_at", "tool_version"}
 
+A row since 2026-12-27 also has "processes", "process_s" (seconds of each) and "peak_rss_mb"
+(the highest sum of their resident memory, null when ps could not be read). The counts are sums.
+
+SPLIT (2026-12-27, ruling by Nick): the suite runs over PROCESSES pytest processes. (A prototype,
+one run of each: 11 min 40 s against 44 min in one, with the same results.) pytest first lists its
+tests (--collect-only); the files are divided by their times in the last pass (split_files); and a
+pass needs, for every file, as many tests in the reports as pytest listed (split_mismatch), so a
+file in no list or in two is refused. One process that dies stops the others; failing tests do
+not. --processes 1 tells a collision between two tests that ran at once from a real failure. There
+is no fallback.
+
 skips_by_reason (2026-11-24) is also in every failure payload that has a report. Its counts
 sum to "skipped" (xfails are filed under <skipped> by JUnit, so they appear here too).
 
@@ -45,15 +56,16 @@ suite hours of a swarm undercounted): kind "suite", verdict "fail", "timeout", "
 is_pass_row alone decides what a pass is, and none of these is one. Two refusals leave no row:
 no git repository (there is no ledger to find) and an unreadable ledger.
 
-LOG: pytest writes to a file beside the branch locks (live_log_path), named in the holder
+LOG: each pytest process writes to a file beside the branch locks (live_log_path), named in the holder
 record, so `status` reports the percent done, the passed count and the failing ids of a running
-suite. A pass deletes it; any other run keeps it, the newest KEEP_LOGS per ledger.
+suite. A pass deletes it; any other run keeps it, the newest KEEP_LOGS files per ledger. In a
+row or a status, "log" is the first log with a failure (else the first), "logs" all of them.
 
 TIME LIMIT: without --timeout, default_timeout: LIMIT_FACTOR times the longest of the newest
 RECENT_PASSES PASS rows, never under DEFAULT_TIMEOUT. On 2026-12-22 a passing suite ended 3.4 s
 under the fixed 3600 s limit and another was stopped by it.
 
-STOP: TERM to a `run` kills pytest's process group, frees the lock and exits 1 with code
+STOP: TERM to a `run` kills the process group of every pytest, frees the lock and exits 1 with code
 "interrupted".
 
 REUSE (suite-reuse-1202, 2026-12-02): `run --reuse` exits 0 with "reused": true and
@@ -101,6 +113,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -115,7 +128,12 @@ DEFAULT_BASE = "origin/main"
 DEFAULT_TIMEOUT = 3600   # the floor of default_timeout
 RECENT_PASSES = 20
 LIMIT_FACTOR = 1.5
-KEEP_LOGS = 20
+KEEP_LOGS = 80
+PROCESSES = 4
+MAX_PROCESSES = 8
+POLL_S = 0.1             # how often the running processes are looked at
+RSS_EVERY_S = 5
+_INTERRUPTS = (signal.SIGTERM, signal.SIGINT)
 _IDENT = {"GIT_AUTHOR_NAME": "suite_record", "GIT_AUTHOR_EMAIL": "suite_record@localhost",
           "GIT_COMMITTER_NAME": "suite_record", "GIT_COMMITTER_EMAIL": "suite_record@localhost"}
 
@@ -358,21 +376,25 @@ def parse_junit(path: Path) -> dict | None:
             "failed": c["failures"], "errors": c["errors"], "skipped": c["skipped"]}
 
 
-def junit_cases(path: Path) -> dict:
-    """Per-test detail from the same JUnit report parse_junit counts.
+def _testcases(path: Path) -> list:
+    """The <testcase> elements of one JUnit report; none when it is missing or unreadable."""
+    try:
+        return list(ET.parse(path).getroot().iter("testcase"))
+    except (OSError, ET.ParseError):
+        return []
+
+
+def junit_cases(*paths: Path) -> dict:
+    """Per-test detail from the same JUnit reports parse_junit counts.
 
     skips_by_reason: [{"reason", "count"}], most common first, one entry per distinct skip
     message, so "not passed" in a summary names WHY (2026-11-24: 49 skips read as failures).
-    The counts sum to the report's skipped total, xfails included (JUnit files both under
+    The counts sum to the reports' skipped total, xfails included (JUnit files both under
     <skipped>). failing: "classname::name" of every case with a <failure> or <error>.
-    Empty lists when the report is missing or unreadable."""
-    try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError):
-        return {"skips_by_reason": [], "failing": []}
+    A report that is missing or unreadable adds nothing."""
     reasons: dict[str, int] = {}
     failing = []
-    for case in root.iter("testcase"):
+    for case in (c for path in paths for c in _testcases(path)):
         for sk in case.findall("skipped"):
             msg = (sk.get("message") or "").strip() or "(no reason given)"
             reasons[msg] = reasons.get(msg, 0) + 1
@@ -383,83 +405,235 @@ def junit_cases(path: Path) -> dict:
             "failing": failing}
 
 
+# ---------------------------------------------------------------- one suite, several processes
+
+_LISTED_RE = re.compile(r"^(\S.*): (\d+)$")     # `pytest --collect-only -qq`: "path: tests"
+
+
+def listed_tests(log: Path, junit: Path) -> dict[str, int]:
+    """{test file: its number of entries in a report}, as pytest itself lists them. A file that
+    skips itself whole is not in the log; the report names it, and it has one entry."""
+    found = {m[1]: int(m[2]) for m in map(_LISTED_RE.match, _read_text(log).splitlines()) if m}
+    for case in _testcases(junit):
+        found[case.get("name", "").replace(".", "/") + ".py"] = 1
+    return found
+
+
+def split_files(sizes: dict[str, int], times: dict[str, float], n: int) -> list[list[str]]:
+    """The files divided over at most `n` lists, longest first, always to the list with the least
+    so far. A file with no time in `times` gets its size, at the seconds per byte of the others.
+    Never an empty list: pytest with no file named runs everything. Each list is sorted, the
+    order of the whole suite."""
+    known = [f for f in sizes if f in times]
+    per_byte = sum(times[f] for f in known) / max(1, sum(sizes[f] for f in known)) or 1
+    weight = {f: times.get(f, size * per_byte) for f, size in sizes.items()}
+    load, lists = [0.0] * n, [[] for _ in range(n)]
+    for f in sorted(weight, key=lambda f: (-weight[f], f)):
+        i = min(range(n), key=lambda i: (load[i], len(lists[i])))
+        load[i] += weight[f]
+        lists[i].append(f)
+    return [sorted(x) for x in lists if x]
+
+
+def _by_file(files, junits: list[Path]):
+    """(file, testcase) for every case in the reports. JUnit names a test by its file's dotted
+    path and its class; a case of none of `files` is given under that name."""
+    dotted = {f.removesuffix(".py").replace("/", "."): f for f in files}
+    for case in (c for path in junits for c in _testcases(path)):
+        parts = (case.get("classname") or case.get("name", "")).split(".")
+        prefixes = [".".join(parts[:i]) for i in range(len(parts), 0, -1)]
+        yield next((dotted[p] for p in prefixes if p in dotted), prefixes[0]), case
+
+
+def split_mismatch(listed: dict[str, int], junits: list[Path]) -> list[str]:
+    """"file: N of M" for every file with another number of tests in the reports than pytest
+    listed: 0 for a file in no list, twice M for one in two lists. It is compared with pytest's
+    own list, never with the lists of split_files, so a mistake there cannot hide itself."""
+    seen = Counter(f for f, _ in _by_file(listed, junits))
+    return [f"{f}: {seen[f]} of {listed.get(f, 0)}" for f in sorted({*seen, *listed})
+            if seen[f] != listed.get(f, 0)]
+
+
+def times_path(ledger: Path) -> Path:
+    return branches_dir(ledger) / "file-times.json"
+
+
+def read_times(ledger: Path) -> dict[str, float]:
+    """Seconds per test file in the last pass; empty when there is none that can be read."""
+    return {f: s for f, s in _read_json(times_path(ledger)).items()
+            if isinstance(s, (int, float)) and not isinstance(s, bool)}
+
+
+def write_times(ledger: Path, listed: dict[str, int], junits: list[Path]) -> None:
+    """Best effort: without the file, the next run divides by size."""
+    times = dict.fromkeys(listed, 0.0)
+    for f, case in _by_file(listed, junits):
+        times[f] += float(case.get("time", 0))
+    path = times_path(ledger)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(times), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+
+
 # One result line of `pytest -v`: "path::test[param] FAILED   [ 12%]", with an optional reason in
 # brackets. Greedy up to the last result word, so a parameter that spells one is not read as it.
 _RESULT_RE = re.compile(r"^(.+::.+) (PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)(?: \(.*\))?"
                         r"\s*\[ *(\d+)%\]$")
 
 
-def live_progress(log) -> dict | None:
-    """{"percent", "passed", "failing", "log"} from a pytest -v log, finished or still being
-    written; None when there is no log to read. failing: test ids, each once, in the order they
-    failed. A test that passed and then failed in teardown is failing, not passed."""
-    if not log:
-        return None
+def _read_text(log) -> str:
     try:
-        text = Path(log).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    percent, passed, failing = 0, set(), {}
-    for m in map(_RESULT_RE.match, text.splitlines()):
-        if m is None:
-            continue
-        percent = int(m[3])
-        if m[2] == "PASSED":
-            passed.add(m[1])
-        elif m[2] in ("FAILED", "ERROR"):
-            failing[m[1]] = None
-    return {"percent": percent, "passed": len(passed - set(failing)), "failing": list(failing),
-            "log": str(log)}
-
-
-def _tail(log: Path, n: int = 15) -> str:
-    try:
-        return "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+        return Path(log).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
 
 
-def _run_pytest(wt: Path, junit: Path, log: Path, timeout: int,
-                keep_fds: tuple[int, ...] = (), on_start=None) -> int | None:
-    """pytest's returncode, or None on timeout (the whole process group is killed).
+def live_progress(logs) -> dict | None:
+    """{"percent", "passed", "failing", "log"} from the pytest -v log of a run, or from the list
+    of its logs, finished or still being written; None when there is no log to read. failing:
+    test ids, each once, in the order they failed. A test that passed and then failed in teardown
+    is failing, not passed. Several logs: percent is their mean (the lists are made to take the
+    same time), log the first with a failure, else the first, and "logs" names all."""
+    logs = [str(x) for x in (logs if isinstance(logs, list) else [logs]) if x]
+    if not any(Path(x).is_file() for x in logs):
+        return None
+    percents, passed, failing, first_bad = [], set(), {}, None
+    for log in logs:
+        percent = 0
+        for m in map(_RESULT_RE.match, _read_text(log).splitlines()):
+            if m is None:
+                continue
+            percent = int(m[3])
+            if m[2] == "PASSED":
+                passed.add(m[1])
+            elif m[2] in ("FAILED", "ERROR"):
+                failing[m[1]] = None
+                first_bad = first_bad or log
+        percents.append(percent)
+    return {"percent": sum(percents) // len(percents), "passed": len(passed - set(failing)),
+            "failing": list(failing), "log": first_bad or logs[0],
+            **({"logs": logs} if len(logs) > 1 else {})}
 
-    keep_fds: the suite lock's fd, inherited by pytest. flock belongs to the open file
+
+def _tail(log: Path, n: int = 15) -> str:
+    return "\n".join(_read_text(log).splitlines()[-n:])
+
+
+def _rss_mb(groups: set[int]) -> int | None:
+    """The resident memory of these process groups together, or None when ps cannot say. Shared
+    pages count once per process; compressed memory is not in it."""
+    try:
+        out = subprocess.run(["ps", "-Ao", "pgid=,rss="], capture_output=True, text=True,
+                             timeout=2).stdout
+        kb = sum(int(rss) for pgid, rss in map(str.split, out.splitlines())
+                 if int(pgid) in groups)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return round(kb / 1024) or None
+
+
+class _Proc:
+    """One pytest process of a run: the files it gets (none: all), its own temp folder, its
+    report beside that folder, its log, and how it ended."""
+
+    def __init__(self, files: list[str], tmp: Path, log: Path):
+        self.files, self.tmp, self.log = files, tmp, log
+        self.junit = tmp.with_name(tmp.name + ".xml")
+        self.popen = self.started = self.rc = self.seconds = None
+        self.stopped = False        # by this tool, so its rc says nothing
+
+    def note_end(self) -> None:
+        """Waits for the end, which has come or is near."""
+        self.rc, self.seconds = self.popen.wait(), round(time.monotonic() - self.started, 1)
+
+    def died(self) -> bool:
+        """Ended in a way no finished run of tests ends: 0 passed, 1 failures, 5 no tests, each
+        with a report."""
+        return not self.stopped and (self.rc not in (0, 1, 5) or not self.junit.exists())
+
+
+def _still_running(procs: list[_Proc]) -> bool:
+    """Notes every process that has ended. False once all have, or one died."""
+    for p in procs:
+        if p.rc is None and p.popen.poll() is not None:
+            p.note_end()
+    ended = [p for p in procs if p.rc is not None]
+    return len(ended) < len(procs) and not any(p.died() for p in ended)
+
+
+def _stop(procs: list[_Proc]) -> None:
+    """Kill the process group of every process that runs, all of them before waiting for one."""
+    running = [p for p in procs if p.popen is not None and p.rc is None]
+    for p in running:
+        p.stopped = True
+        try:
+            os.killpg(p.popen.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):   # it has just ended (macOS: the latter)
+            pass
+    for p in running:
+        p.note_end()
+
+
+def _run_pytest(wt: Path, procs: list[_Proc], timeout: float, mode: tuple[str, ...] = ("-v",),
+                keep_fds: tuple[int, ...] = (), on_start=None) -> tuple[bool, int | None]:
+    """Runs `procs` at once. (False on timeout, the highest reading of their memory in MB). No
+    process is left running, whichever way this ends; each one's rc says how it ended.
+
+    keep_fds: the suite lock's fds, inherited by pytest. flock belongs to the open file
     description, so while pytest holds its copy the lock outlives this process: killing the
     named holder no longer frees the slot while its pytest keeps running (Grok 585ac8c5 F3).
 
-    on_start(pid): called with pytest's pid once it is running (the holder record stores it).
+    on_start(pids): called once every process runs (the holder record stores them).
 
-    Any interrupt while waiting (Ctrl-C, SystemExit) kills pytest's process group before it
+    Any interrupt while waiting (Ctrl-C, SystemExit) kills the process groups before it
     propagates (parked 1294.F1): pytest runs in its own session, so it would not get the
     terminal's SIGINT, and with the inherited lock fd it would keep the slot held after this
     process unwound. TERM takes the same path: _TERM turns it into an exception, and a TERM held
-    since before the start is raised here, once the pid is known. LIMIT: SIGKILL of this
+    since before the start is raised here, once the pids are known. LIMIT: SIGKILL of this
     process cannot be caught; that case is the
     "has exited; its pytest is still running" refusal."""
-    # -v, not -q: -q names no test before the end, and live_progress reads the ids.
-    argv = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider",
-            f"--junitxml={junit}"]
-    env = child_env()
-    with log.open("wb") as out:
-        proc = subprocess.Popen(argv, cwd=wt, env=env, stdout=out, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True,
-                                pass_fds=keep_fds)
+    _TERM.hold()
+    started = next_reading = time.monotonic()
+    peak = None
+    try:
+        for p in procs:
+            p.tmp.mkdir()
+            # -v, not -q: -q names no test before the end, and live_progress reads the ids.
+            # --rootdir: with files named, pytest would take their common folder.
+            argv = [sys.executable, "-m", "pytest", *mode, "-p", "no:cacheprovider",
+                    "--rootdir=.", f"--junitxml={p.junit}", *p.files]
+            p.started = time.monotonic()
+            with p.log.open("wb") as out:
+                p.popen = subprocess.Popen(argv, cwd=wt, stdout=out, stderr=subprocess.STDOUT,
+                                           env={**child_env(), "TMPDIR": str(p.tmp)},
+                                           stdin=subprocess.DEVNULL, start_new_session=True,
+                                           pass_fds=keep_fds)
+        if on_start is not None:
+            on_start([p.popen.pid for p in procs])
+        _TERM.release()
+        while _still_running(procs):
+            now = time.monotonic()
+            if now - started >= timeout:
+                return False, peak
+            if now >= next_reading:
+                next_reading = now + RSS_EVERY_S
+                peak = max(peak or 0, _rss_mb({p.popen.pid for p in procs}) or 0) or None
+            time.sleep(POLL_S)
+        return True, peak
+    finally:
+        # A TERM or Ctrl-C would break the stopping off and leave the rest running. Blocked, it
+        # waits, and raises at the unblocking, so the run still ends by it. The outer try is for
+        # one that comes just before the block.
         try:
-            if on_start is not None:
-                on_start(proc.pid)
-            _TERM.release()
-            return proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            return None
-        except BaseException:
+            signal.pthread_sigmask(signal.SIG_BLOCK, _INTERRUPTS)
+        finally:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
-            raise
+                _stop(procs)
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, _INTERRUPTS)
 
 
 # ---------------------------------------------------------------- one suite at a time
@@ -584,14 +758,14 @@ def read_holder(ledger: Path, branch: str | None = None) -> dict:
 
 
 def _stale(h: dict) -> bool:
-    """A record is stale when the run that wrote it AND the pytest it started (pytest_pid,
-    written once pytest runs; null before) are both gone: then neither can be holding the
+    """A record is stale when the run that wrote it AND every pytest it started (pytest_pids,
+    written once pytest runs; pytest_pid, the first, is what older copies read) are gone: then neither can be holding the
     lock (parked 1306.F1 / 1322.F4). A dead run with a live pytest is NOT stale: that pytest
     holds the lock through the inherited fds (Grok 585ac8c5 F3). Only records that carry the
     pytest_pid key can be judged; an older copy's record is named as before.
     LIMIT: a reused pid reads as alive."""
     return bool(h) and "pytest_pid" in h and not _alive(h.get("pid")) \
-        and not _alive(h["pytest_pid"])
+        and not any(_alive(p) for p in [h["pytest_pid"], *h.get("pytest_pids", [])])
 
 
 def current_holder(ledger: Path, branch: str | None = None) -> dict:
@@ -622,16 +796,17 @@ def running_holders(ledger: Path) -> list[dict]:
     return sorted(found, key=lambda h: str(h.get("started_at", "")))
 
 
-def _note_pytest_pid(ledger: Path, pid: int, branch: str | None = None,
-                     log: Path | None = None) -> None:
-    """Add pytest's pid and its live log to this run's holder record. Called under the lock by
-    its holder."""
+def _note_pytest_pids(ledger: Path, pids: list[int], branch: str | None = None,
+                      logs: list[Path] = ()) -> None:
+    """Add the pids and live logs of the pytest processes to this run's holder record. Called
+    under the lock by its holder."""
     h = read_holder(ledger, branch)
     if h.get("pid") == os.getpid():
         hp = holder_path(ledger, branch)
         tmp = hp.with_name(hp.name + ".tmp")
-        tmp.write_text(json.dumps({**h, "pytest_pid": pid,
-                                   **({"log": str(log)} if log else {})}), encoding="utf-8")
+        tmp.write_text(json.dumps({**h, "pytest_pid": pids[0], "pytest_pids": pids,
+                                   **({"log": str(logs[0]), "logs": [str(x) for x in logs]}
+                                      if logs else {})}), encoding="utf-8")
         os.replace(tmp, hp)
 
 
@@ -727,10 +902,11 @@ class _Attempt:
     """One `run` that has a ledger. fail() is its only way to end without a pass, so every such
     end leaves a row."""
 
-    def __init__(self, ledger: Path, branch: str, base: str):
+    def __init__(self, ledger: Path, branch: str, base: str, processes: int = PROCESSES):
         self.ledger = ledger
         self.ids = {"branch": branch, "base": base}
-        self.log: Path | None = None        # set once pytest is about to start
+        self.processes = processes
+        self.logs: list[Path] = []          # set once pytest is about to start
         self.started: float | None = None
 
     def fail(self, code: str, message: str, **extra) -> int:
@@ -739,7 +915,7 @@ class _Attempt:
                    "refused" if self.started is None else "fail")
         facts = {**self.ids, **extra}
         if self.started is not None:
-            progress = live_progress(self.log) or {}
+            progress = live_progress(self.logs) or {}
             junit = "collected" in facts        # a readable report beats the log
             facts = {"duration_s": round(time.monotonic() - self.started, 1),
                      **({**progress, **facts} if junit else {**facts, **progress}),
@@ -757,7 +933,7 @@ class _Attempt:
 
 
 def cmd_run(root: Path, branch: str, base: str, timeout: int | None = None, wait: float = 0,
-            reuse: bool = False) -> int:
+            reuse: bool = False, processes: int = PROCESSES) -> int:
     try:
         common_git = common_dir(root)
     except GitError as e:
@@ -765,7 +941,7 @@ def cmd_run(root: Path, branch: str, base: str, timeout: int | None = None, wait
     ledger = common_git.parent / LEDGER
     if timeout is None:
         timeout = default_timeout(ledger)
-    attempt = _Attempt(ledger, branch, base)
+    attempt = _Attempt(ledger, branch, base, processes)
     with _TERM.installed():
         try:
             return _run_in_slot(root, common_git, attempt, branch, base, timeout, wait, reuse)
@@ -796,7 +972,7 @@ def _holder_view(h: dict) -> dict:
     return {"branch": h.get("branch") if h else None,
             "started_at": h.get("started_at") if h else None, "pid": pid,
             "pid_alive": _alive(pid) if pid is not None else None,
-            "progress": live_progress(h.get("log")) if h else None}
+            "progress": live_progress(h.get("logs") or h.get("log")) if h else None}
 
 
 def _probe(target: Path) -> bool:
@@ -973,7 +1149,7 @@ def _run_locked(root: Path, common_git: Path, attempt: _Attempt, branch: str, ba
                          "reused": True, "reused_row": {k: hit.get(k) for k in REUSED_FIELDS},
                          "ledger": str(ledger), "gate": gate}, 0)
 
-    _TERM.hold()        # until _run_pytest has pytest's pid
+    _TERM.hold()        # until _run_pytest has every pytest's pid
     tmp = Path(tempfile.mkdtemp(prefix="suite-record-"))
     wt = tmp / "wt"
     admin = None
@@ -984,52 +1160,93 @@ def _run_locked(root: Path, common_git: Path, attempt: _Attempt, branch: str, ba
         # Read git's record of this worktree now, before the merged tree's code runs in it:
         # that code can rewrite wt/.git, so it must not choose what cleanup deletes.
         admin = admin_dir(wt, common_git)
-        junit, log = tmp / "junit.xml", live_log_path(ledger, branch)
+        log = live_log_path(ledger, branch)
         log.parent.mkdir(parents=True, exist_ok=True)
-        prune_logs(log.parent, KEEP_LOGS - 1)
-        attempt.log, attempt.started = log, time.monotonic()
+        prune_logs(log.parent, KEEP_LOGS - attempt.processes)
+        attempt.started = time.monotonic()
         fds = tuple(fd for fd in [held_fd(branch_target(ledger, k)) for k in keys]
                     + [shared_fd(ledger)] if fd is not None)
 
-        def noted(pid: int) -> None:
-            for k in keys:
-                _note_pytest_pid(ledger, pid, k, log)
-        rc = _run_pytest(wt, junit, log, timeout, keep_fds=fds, on_start=noted)
+        def run_all(procs: list[_Proc], mode: tuple[str, ...]) -> tuple[bool, int | None]:
+            attempt.logs = [p.log for p in procs]
+
+            def noted(pids: list[int]) -> None:
+                for k in keys:
+                    _note_pytest_pids(ledger, pids, k, attempt.logs)
+            return _run_pytest(wt, procs, timeout - (time.monotonic() - attempt.started),
+                               mode=mode, keep_fds=fds, on_start=noted)
+
+        # First pytest lists its tests. When it cannot (an import error, no tests), that is the
+        # result, as it is of one process, which then runs nothing either.
+        procs = [_Proc([], tmp / "list", log)]
+        ended, peak = run_all(procs, ("--collect-only", "-qq"))
+        listed = listed_tests(log, procs[0].junit) if ended and procs[0].rc == 0 else {}
+        if listed:
+            log.unlink(missing_ok=True)
+            sizes = {f: (wt / f).stat().st_size if (wt / f).is_file() else 0 for f in listed}
+            procs = [_Proc(files, tmp / str(i), log.with_name(f"{log.stem}-{i}.log")) for i, files
+                     in enumerate(split_files(sizes, read_times(ledger), attempt.processes))]
+            ended, peak = run_all(procs, ("-v",))
         _TERM.hold()
         duration = round(time.monotonic() - attempt.started, 1)
-        if rc is None:
-            return attempt.fail("timeout", f"timeout after {timeout} s", duration_s=duration)
-        counts = parse_junit(junit)
-        cases = junit_cases(junit)
+        ran = {"processes": len(procs), "process_s": [p.seconds for p in procs],
+               "peak_rss_mb": peak}
+        if not ended:
+            return attempt.fail("timeout", f"timeout after {timeout} s", duration_s=duration,
+                                **ran)
+        # The process whose exit code speaks for the run: the one that died, else the first with
+        # failures. 5 (no tests) speaks only when all say it: a list can hold nothing but files
+        # that skip themselves.
+        speaks = next((p for p in procs if p.died()), None) or next(
+            (p for p in procs if p.rc == 1 and not p.stopped), None)
+        rc = speaks.rc if speaks else 5 if all(p.rc == 5 for p in procs) else 0
+        where = (f" in process {procs.index(speaks) + 1} of {len(procs)}"
+                 if speaks and len(procs) > 1 else "")
+        junits = [p.junit for p in procs]
+        each = [parse_junit(j) for j in junits]
+        counts = {k: sum(c[k] for c in each) for k in each[0]} if all(each) else None
+        cases = junit_cases(*junits)
         skips = cases["skips_by_reason"]
         # Every failing test by name: the report dies with the temp dir, and the 15-line
         # output_tail named 14 of S12's 19 failures (ORG ae route, 2026-11-30).
-        common = {"returncode": rc, "duration_s": duration, "output_tail": _tail(log),
+        common = {"returncode": rc, "duration_s": duration, **ran,
+                  "output_tail": _tail((speaks or procs[0]).log),
                   **(counts or {}), "skips_by_reason": skips,
                   "failing": cases["failing"]}
-        if rc == 5:
+        if rc == 5 and not speaks:
             return attempt.fail("pytest_exit_5", "pytest exit 5: collected 0 tests", **common)
         if counts is None:
-            return attempt.fail("no_report", f"pytest exit {rc} wrote no readable JUnit report",
-                                **common)
+            if speaks and each[procs.index(speaks)]:    # it reported; the stopped ones did not
+                return attempt.fail(f"pytest_exit_{rc}", f"pytest exit {rc}{where}; the other "
+                                    "processes were stopped", **common)
+            return attempt.fail("no_report", f"pytest exit {rc}{where} wrote no readable JUnit "
+                                "report", **common)
         # The report is the evidence, not the exit code: a hook can force exit 0.
         if counts["failed"] or counts["errors"]:
             return attempt.fail("tests_failed",
                                 f"{counts['failed']} failed, {counts['errors']} errors, "
                                 f"{counts['passed']} passed", **common)
         if rc != 0:
-            return attempt.fail(f"pytest_exit_{rc}", f"pytest exit {rc}", **common)
+            return attempt.fail(f"pytest_exit_{rc}", f"pytest exit {rc}{where}", **common)
+        wrong = split_mismatch(listed, junits)
+        if wrong:
+            return attempt.fail("split_mismatch", "tests in the reports against tests listed by "
+                                f"pytest, {len(wrong)} files differ, {len(listed)} listed: "
+                                f"{'; '.join(wrong[:5])}",
+                                files=wrong, **common)
         if counts["collected"] <= 0:
             return attempt.fail("zero_collected", "collected 0 tests", **common)
         if counts["skipped"] >= counts["collected"]:
             return attempt.fail("all_skipped", f"all {counts['collected']} collected tests skipped",
                                 **common)
         row = {"kind": "suite", "verdict": "pass", **ids, **counts, "skips_by_reason": skips,
-               "duration_s": duration,
+               "duration_s": duration, **ran,
                "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "tool_version": TOOL_VERSION}
         append_row(ledger, row)
-        log.unlink(missing_ok=True)
+        write_times(ledger, listed, junits)
+        for p in procs:
+            p.log.unlink(missing_ok=True)
         return _out({"status": "ok", "action": "run", **row, "recorded": True,
                      "ledger": str(ledger), "gate": gate}, 0)
     finally:
@@ -1090,6 +1307,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--reuse", action="store_true",
                      help="exit 0 without running pytest when a PASS row has this merge's "
                           "tree and base_sha (reuse_key); the gate still runs")
+    run.add_argument("--processes", type=int, choices=range(1, MAX_PROCESSES + 1),
+                     default=PROCESSES, metavar="N",
+                     help=f"pytest processes the test files are divided over (1 to {MAX_PROCESSES}"
+                          f", default {PROCESSES})")
     run.add_argument("--repo-root", dest="repo_root_sub", default=None)
     chk = sub.add_parser("check")
     chk.add_argument("--tip", required=True)
@@ -1102,7 +1323,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     root = Path(args.repo_root_sub or args.repo_root)
     if args.command == "run":
-        return cmd_run(root, args.branch, args.base, args.timeout, args.wait, args.reuse)
+        return cmd_run(root, args.branch, args.base, args.timeout, args.wait, args.reuse,
+                       args.processes)
     if args.command == "status":
         return cmd_status(root, args.branch)
     return cmd_check(root, args.tip, args.base)

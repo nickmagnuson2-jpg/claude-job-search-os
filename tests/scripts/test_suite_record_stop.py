@@ -140,7 +140,7 @@ def _sleeping(pidfile):
 
 @pytest.fixture
 def running(sr, repo, tmp_path, tmp_parent):
-    """A real `run` of branch slow whose pytest has reached its sleeping test."""
+    """A real `run` of branch slow: one pytest is in its sleeping test, the others are done."""
     pidfile = tmp_path / "pytest.pid"
     _branch(repo, "slow", {"tests/test_mixed.py": MIXED,
                            "tests/test_zz_slow.py": _sleeping(pidfile)})
@@ -150,6 +150,11 @@ def running(sr, repo, tmp_path, tmp_parent):
     try:
         _wait_for(lambda: pidfile.exists() and pidfile.read_text(), "pytest never started")
         p.pytest_pid = int(pidfile.read_text())
+
+        def others_done():
+            got = sr.live_progress(sr.read_holder(repo / LEDGER, "slow").get("logs")) or {}
+            return got.get("percent") == 66 and got["failing"] == BAD_IDS
+        _wait_for(others_done, "the other lists never ended")
         yield p
     finally:
         for kill in (p.kill, lambda: os.kill(int(pidfile.read_text()), signal.SIGKILL)):
@@ -208,10 +213,10 @@ def test_a_term_while_pytest_starts_is_raised_once_its_pid_is_known(sr, repo, tm
         if args[:2] == ("worktree", "add"):
             _send_term()
         return real(root, *args, **kw)
-    note = sr._note_pytest_pid
+    note = sr._note_pytest_pids
     monkeypatch.setattr(sr, "_git", git)
-    monkeypatch.setattr(sr, "_note_pytest_pid",
-                        lambda ledger, pid, *a: (pids.append(pid), note(ledger, pid, *a)))
+    monkeypatch.setattr(sr, "_note_pytest_pids",
+                        lambda ledger, new, *a: (pids.extend(new), note(ledger, new, *a)))
     start = time.monotonic()
     code, out = _run(sr, repo, capsys, "slow")
     assert code == 1 and out["code"] == "interrupted"
@@ -296,8 +301,8 @@ def test_status_shows_the_progress_and_the_failed_tests_of_a_running_suite(sr, r
     code, one = _main(sr, repo, capsys, "status", "--branch", "slow")
     assert code == 1
     got = one["progress"]
-    # 5 tests, 4 of them done: base, the three of test_mixed; the fifth sleeps.
-    assert got["percent"] == 80 and got["passed"] == 2 and got["failing"] == BAD_IDS
+    # Three processes: test_base and test_mixed are done, test_zz_slow is at 0 percent.
+    assert got["percent"] == 66 and got["passed"] == 2 and got["failing"] == BAD_IDS
     assert Path(got["log"]).is_file()
     code, every = _main(sr, repo, capsys, "status")
     assert code == 1 and every["held"][0]["progress"] == got
@@ -386,7 +391,7 @@ def test_a_timed_out_suite_keeps_its_log_its_failures_and_its_passed_count(sr, r
     row, = _rows(repo)
     assert row["verdict"] == "timeout" and row["failing_from"] == "log"
     for got in (out, row):
-        assert got["failing"] == BAD_IDS and got["passed"] == 2 and got["percent"] == 80
+        assert got["failing"] == BAD_IDS and got["passed"] == 2 and got["percent"] == 66
         assert "test_b_bad FAILED" in Path(got["log"]).read_text(encoding="utf-8")
     assert list(tmp_parent.iterdir()) == []
 
@@ -509,7 +514,7 @@ def test_prune_logs_keeps_the_newest(sr, tmp_path):
 
 def test_a_run_prunes_to_the_limit_with_its_own_log_counted(sr, repo, tmp_parent, capsys,
                                                             monkeypatch):
-    monkeypatch.setattr(sr, "KEEP_LOGS", 2)
+    monkeypatch.setattr(sr, "KEEP_LOGS", 5)     # one more than the processes
     _branch(repo, "bad", {"tests/test_mixed.py": MIXED})
     logs = sr.branches_dir(repo / LEDGER) / "logs"
     logs.mkdir(parents=True)
@@ -517,7 +522,7 @@ def test_a_run_prunes_to_the_limit_with_its_own_log_counted(sr, repo, tmp_parent
         (logs / f"old{i}.log").write_text("x")
         os.utime(logs / f"old{i}.log", (1000 + i, 1000 + i))
     _, out = _run(sr, repo, capsys, "bad")
-    assert sorted(logs.iterdir()) == sorted([logs / "old2.log", Path(out["log"])])
+    assert sorted(logs.iterdir()) == sorted([logs / "old2.log", *map(Path, out["logs"])])
 
 
 # ---------------------------------------------------------------- the default time limit
@@ -557,9 +562,10 @@ def test_run_uses_the_ledgers_limit_unless_one_is_given(sr, repo, tmp_parent, ca
     sr.append_row(repo / LEDGER, _pass_row(5000.0))
     seen, real = [], sr._run_pytest
 
-    def spy(wt, junit, log, timeout, **kw):
+    def spy(wt, procs, timeout, **kw):
         seen.append(timeout)
-        return real(wt, junit, log, timeout, **kw)
+        return real(wt, procs, timeout, **kw)
     monkeypatch.setattr(sr, "_run_pytest", spy)
     assert _run(sr, repo, capsys, "feat", *extra)[0] == 0
-    assert seen == [want]
+    listing, tests = seen           # the two steps share one limit
+    assert want - 1 < listing <= want and want - 30 < tests < listing

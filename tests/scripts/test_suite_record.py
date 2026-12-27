@@ -898,6 +898,7 @@ def _no_pytest(sr, monkeypatch):
 
 
 def _counting_pytest(sr, monkeypatch):
+    """A run calls _run_pytest twice: to list the tests, then to run them."""
     calls = []
     real = sr._run_pytest
 
@@ -930,7 +931,7 @@ def test_without_reuse_a_matching_row_still_runs_the_suite(sr, repo, tmp_parent,
     calls = _counting_pytest(sr, monkeypatch)
     code, out = _run(sr, repo, capsys, "feat", "--base", "main")
     assert code == 0 and out["recorded"] is True and "reused" not in out
-    assert len(calls) == 1 and len(_ledger_rows(repo)) == 2
+    assert len(calls) == 2 and len(_ledger_rows(repo)) == 2
 
 
 def test_reuse_runs_when_the_base_moved_but_the_merged_tree_did_not(sr, repo, tmp_parent,
@@ -944,7 +945,7 @@ def test_reuse_runs_when_the_base_moved_but_the_merged_tree_did_not(sr, repo, tm
     calls = _counting_pytest(sr, monkeypatch)
     code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
     assert code == 0 and out["recorded"] is True and out.get("reused") is not True
-    assert len(calls) == 1
+    assert len(calls) == 2
     assert out["base_sha"] == _git(repo, "rev-parse", "main").stdout.strip() != old["base_sha"]
 
 
@@ -961,7 +962,7 @@ def test_reuse_keys_on_the_base_merged_against_not_a_stale_ledger_base(sr, repo,
     _git(repo, "commit", "-q", "-m", "main moves with content")
     calls = _counting_pytest(sr, monkeypatch)
     code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
-    assert code == 0 and out.get("reused") is not True and len(calls) == 1
+    assert code == 0 and out.get("reused") is not True and len(calls) == 2
     assert out["base_sha"] != old["base_sha"] and out["tree"] != old["tree"]
 
 
@@ -977,7 +978,7 @@ def test_reuse_runs_when_the_branch_tree_changed(sr, repo, tmp_parent, capsys, m
     _git(repo, "checkout", "-q", "main")
     calls = _counting_pytest(sr, monkeypatch)
     code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
-    assert code == 0 and out.get("reused") is not True and len(calls) == 1
+    assert code == 0 and out.get("reused") is not True and len(calls) == 2
     assert len(_ledger_rows(repo)) == 2
 
 
@@ -995,7 +996,7 @@ def test_reuse_needs_a_suite_pass_row(sr, repo, tmp_parent, capsys, monkeypatch,
                  + "\n", encoding="utf-8")
     calls = _counting_pytest(sr, monkeypatch)
     code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
-    assert code == 0 and out.get("reused") is not True and len(calls) == 1
+    assert code == 0 and out.get("reused") is not True and len(calls) == 2
 
 
 def test_reuse_does_not_skip_the_gate(sr, repo, tmp_parent, capsys, monkeypatch):
@@ -1081,4 +1082,4 @@ def test_a_hand_written_kind_verdict_tree_row_is_ignored_by_check_and_reuse(
     assert _check(sr, repo, capsys, tip)[0] == 1
     calls = _counting_pytest(sr, monkeypatch)
     code, out = _run(sr, repo, capsys, "feat", "--base", "main", "--reuse")
-    assert code == 0 and out.get("reused") is not True and len(calls) == 1
+    assert code == 0 and out.get("reused") is not True and len(calls) == 2
