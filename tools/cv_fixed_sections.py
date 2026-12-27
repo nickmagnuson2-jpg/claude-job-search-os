@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -190,7 +191,20 @@ def approved_wordings(folder: Path) -> list[tuple[str, list[str]]]:
     return list(lines.items())
 
 
+def _exact(text: str) -> str:
+    """The text as it is compared word for word, with a space at both ends. Every mark in a word
+    counts ("C++" is not "C#", "+20%" is not "-20%"). What an editor or the renderer changes does
+    not: capitals, spaces, bold and italic marks, a backslash, the shape of quotes and dashes, and
+    the punctuation around a word."""
+    text = unicodedata.normalize("NFC", text.lower())
+    text = re.sub("[\u2018\u2019]", "'", re.sub("[\u201c\u201d]", '"', text))
+    text = re.sub("[\u2010-\u2015\u2212]|--+", "-", re.sub(r"[*\\]", "", text))
+    words = (w.lstrip("\"'([_").rstrip(".,;:!?\"')]_") for w in text.split())
+    return f" {' '.join(w for w in words if w)} "
+
+
 def _words(text: str) -> list[str]:
+    """The words that decide whether two texts have the same topic."""
     # "can't" is one word, as its writer sees it.
     joined = re.sub("(?<=[a-z0-9])['\u2019](?=[a-z])", "", text.lower())
     return re.findall(r"[a-z0-9$%]+", joined)
@@ -219,18 +233,19 @@ def _topics(wordings: list[str]) -> list[set[str]]:
 
 def wording_problems(cv, approved: list) -> list[str]:
     """Bullets on the topic of an approved line that hold none of its approved wordings. A wording
-    the bullet holds word for word is set aside before the other lines are judged."""
+    the bullet holds word for word is set aside before the other lines are judged, unless it is
+    too short to name a topic."""
     problems = []
     for bullet in (text for key, text in _cv_texts(cv) if key == "highlights"):
-        got = rest = f" {' '.join(_words(bullet))} "
-        held = {w for _, wordings in approved for w in (f" {' '.join(_words(w))} " for w in wordings)
-                if w in got}
+        got = rest = _exact(bullet)
+        held = {_exact(w) for _, wordings in approved for w in wordings
+                if _topics([w]) and _exact(w) in got}
         for w in sorted(held, key=len, reverse=True):
             rest = re.sub(re.escape(w.rstrip()) + "(?= )", "", rest)
         for where, wordings in approved:
-            if any(f" {' '.join(_words(w))} " in held for w in wordings):
+            if any(_exact(w) in got for w in wordings):
                 continue
-            if any(len(t & set(rest.split())) / len(t) >= SAME_TOPIC for t in _topics(wordings)):
+            if any(len(t & set(_words(rest))) / len(t) >= SAME_TOPIC for t in _topics(wordings)):
                 problems.append(f"a bullet departs from the wording approved at {where}.\n"
                                 f"    approved: {' | '.join(wordings)}\n    found:    {bullet}")
     return problems

@@ -437,6 +437,48 @@ def test_a_wording_of_two_words_names_no_topic():
     assert not cfs.wording_problems(bullets("Owned the orchard, years and years"), both)
 
 
+@pytest.mark.parametrize("approved, found", [
+    ("C++", "C#"), ("C++", "C"), (".NET", "NET"), ("A/B", "A-B"), ("R&D", "R/D"), ("$5", "5"),
+    ("+20%", "-20%"), ("20%", "20"), ("~2x", "2x"), ("2x", "2x+"), (">5", "<5"), ("1.5x", "1-5x"),
+    ("1.5x", "15x"), ("1,500", "1.500"), ("#1", "1"), ("won't", "wont"), ("co-op", "coop"),
+])
+def test_a_changed_mark_in_a_word_is_a_changed_wording(approved, found):
+    text = "Built {} maps of the orchard for ten farms"
+    where = [("a.md:1", [text.format(approved)])]
+    assert cfs.wording_problems(bullets(text.format(found)), where)
+    assert not cfs.wording_problems(bullets(text.format(approved)), where)
+
+
+@pytest.mark.parametrize("found", [
+    "BUILT  a \"co-op\" map (ten farms), and didn't stop: \u221220% waste!",
+    "**Built** a *\"co-op\"* map (**ten** farms), and _didn't_ stop: **-20%** waste",
+    "Built a \u201cco\u2011op\u201d map (ten farms), and didn\u2019t stop: \u201320%\u00a0waste.",
+    "Built a 'co-op' map ten farms and didn't stop -20% waste; sold it.",
+    "Built a \"co-op\" map (ten farms), and didn't stop: \\-20% waste",
+])
+def test_what_an_editor_or_the_renderer_changes_is_no_changed_wording(found):
+    where = [("a.md:1", ["Built a \"co-op\" map (ten farms), and didn't stop: -20% waste."])]
+    assert not cfs.wording_problems(bullets(found), where)
+
+
+def test_a_dash_typed_as_two_hyphens_is_the_same_dash():
+    where = [("a.md:1", ["Kept the orchard 2024\u20132025 with ten farms"])]
+    assert not cfs.wording_problems(bullets("Kept the orchard 2024--2025 with ten farms"), where)
+
+
+def test_an_accent_counts_the_same_in_both_of_its_spellings():
+    where = [("a.md:1", ["Opened a caf\u00e9 beside the orchard"])]
+    assert not cfs.wording_problems(bullets("Opened a cafe\u0301 beside the orchard"), where)
+    assert cfs.wording_problems(bullets("Opened a cafe beside the orchard"), where)
+
+
+def test_a_wording_too_short_to_name_a_topic_hides_no_change_of_another_line():
+    changed = "Planted the community orchard and watered trees in the driest summer."
+    lines = [("a.md:1", ["community orchard"]), ("a.md:2", [NEW])]
+    found = cfs.wording_problems(bullets(changed), lines)
+    assert len(found) == 1 and "a.md:2" in found[0]
+
+
 def test_the_limit_of_the_same_topic():
     """Ten content words approved: four of them in a bullet make it the same topic, three do not."""
     line = [("a.md:1", ["one two three four five six seven eight nine ten"])]
