@@ -10,7 +10,9 @@ creates MARK in bash and zsh.
 
 The rule lives in tools/outside_text.py (file_form_refusals), imported, never copied. It
 reads the command with the recognize-or-refuse reader in tools/shell_tokens.py and refuses:
-  * every command the reader returns Unreadable (RULING Q287 d), naming the construct;
+  * a command the reader returns Unreadable that stops at a backtick or whose text may
+    hold a form (outside_text._may_hold_form), naming the construct (narrows RULING
+    Q287 d);
   * a running substitution, at any depth, holding a literal cat with a later separate --
     that is not exactly `cat -- PATH` (cat_bearing, G21 class 2);
   * `cat -- PATH` whose PATH is not a path write_value made (path_not_from_write_value,
