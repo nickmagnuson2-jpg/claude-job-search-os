@@ -5,6 +5,7 @@ temp folder at the front of PATH; each stub appends its argv to a log. A hostile
 refused (exit 2) with an empty log, so no program started. The network function is replaced too.
 Placeholder names only.
 """
+import json
 import os
 import stat
 import sys
@@ -30,6 +31,8 @@ def env(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     (root / "output" / "acme").mkdir(parents=True)
     (root / "tools").mkdir()
+    (root / "data").mkdir()
+    (root / "data" / "profile.md").write_text("# Profile\n")   # render-cv reads it
     cache = tmp_path / "cache"
     cache.mkdir()
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -462,6 +465,25 @@ def test_render_cv_prints_the_page_count(env, capsys, monkeypatch):
     assert "PAGES: 1" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("prepare, bullet, code, said", [
+    (True, "Ran the community orchard for one summer", 2, "acme.md:1"),
+    (False, "x", 1, "cannot read"),                          # no profile: the check cannot run
+])
+def test_render_cv_renders_nothing_when_the_cv_check_refuses(env, capsys, prepare, bullet, code, said):
+    folder = env.root / "output" / "acme"
+    (folder / "s.yaml").write_text(json.dumps({"cv": {"sections": {"E": [{"highlights": [bullet]}]}}}))
+    (folder / "s.pdf").write_text("earlier")
+    (env.root / "data" / "projects").mkdir()
+    (env.root / "data" / "projects" / "acme.md").write_text(
+        '- Plan <!-- Approved CV wording: "Planted the community orchard for one summer" -->\n')
+    if not prepare:
+        (env.root / "data" / "profile.md").unlink()
+    assert skill_cmd.main(["render-cv", "acme", "s"]) == code
+    out = capsys.readouterr()
+    assert said in out.err and "PAGES: none (refused" in out.out
+    assert env.calls() == [] and (folder / "s.pdf").read_text() == "earlier"
+
+
 def test_render_cv_clean_removes_only_that_folder(env):
     mine = env.root / "output" / "acme" / "rendercv_output"
     other = env.root / "output" / "zed" / "rendercv_output"
@@ -589,7 +611,6 @@ def test_outreach_search_treats_the_text_as_plain_words(env, capsys):
 def test_outreach_search_refuses_a_file_that_is_a_link_out_of_data(env):
     outside = env.tmp / "secret.md"
     outside.write_text("acme\n")
-    (env.root / "data").mkdir()
     (env.root / "data" / "networking.md").symlink_to(outside)
     (env.root / "data" / "outreach-log.md").write_text("")
     refused(env, "outreach-search", "acme")

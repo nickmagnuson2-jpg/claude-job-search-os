@@ -303,3 +303,257 @@ def test_the_skill_names_no_target_title_of_the_machine_owner():
     skill = (REPO / ".claude" / "skills" / "generate-cv" / "SKILL.md").read_text(encoding="utf-8")
     present = [t for t in _owner_target_titles() if t in skill]
     assert present == [], f"{len(present)} of the owner's target titles appear in the skill"
+
+
+# ------------------------------------------------------------------ approved wording (build 3)
+
+NEW = "Planted the community orchard beside two neighbours and watered every young tree through the driest summer."
+OLD = "Ran the community orchard and watered every young tree through the summer."
+NOTE_OLD = f'<!-- ADDED 2026-02-01. Approved CV wording: "{OLD}" -->'
+NOTE_NEW = f'<!-- RESOLVED 2026-03-01 per Alex. Approved CV wording: "{NEW}" -->'
+
+
+def projects(tmp_path, *lines, name="acme.md"):
+    d = tmp_path / "projects"
+    d.mkdir(exist_ok=True)
+    (d / name).write_text("# Acme\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    return d
+
+
+def bullets(*highlights):
+    return {"cv": {"name": "Alex Example", "sections": {
+        "SUMMARY": ["Likes gardens."],
+        "EXPERIENCE": [{"company": "Acme", "highlights": list(highlights)}]}}}
+
+
+def wordings(tmp_path, *lines):
+    return cfs.approved_wordings(projects(tmp_path, *lines))
+
+
+@pytest.mark.parametrize("notes, active", [
+    ("", None),                                             # no approval, nothing to hold to
+    ("<!-- CORRECTED 2026-02-01: wrong year. -->", None),
+    (NOTE_OLD, [OLD]),
+    (f"{NOTE_OLD} {NOTE_NEW}", [NEW]),                      # the newer approval replaces the older
+    (f'<!-- APPROVED CV wording 2026-03-20 (Alex: "yes, this one"): "{NEW}" -->', [NEW]),
+    (f'<!-- approved cv wording: \u201c{NEW}\u201d -->', [NEW]),
+    (f'<!-- Approved CV wording [checked: Alex, "ok"]: "{NEW}" -->', [NEW]),
+    (f'<!-- Approved CV wording: "{NEW}" Approved CV wording: "{OLD}" -->', [NEW, OLD]),
+    (f"{NOTE_OLD} <!-- SUPERSEDED 2026-03-02: say planted. -->", []),
+    (f"{NOTE_OLD} <!-- A neighbour helped. -->", []),
+    ("<!-- Approved CV wording: see the page -->", []),     # an approval nobody can read
+    (f"{NOTE_OLD} <!-- Approved CV wording: see the page -->", []),
+])
+def test_which_wording_counts(tmp_path, notes, active):
+    got = wordings(tmp_path, "- Another line", f"- Ran the orchard {notes}")
+    assert got == ([] if active is None else [("acme.md:4", active)])
+
+
+def test_the_approval_may_break_over_lines(tmp_path):
+    assert wordings(tmp_path, "- Built it <!-- Approved CV", 'wording: "one', 'two" -->') == [
+        ("acme.md:3", ["one two"])]
+
+
+@pytest.mark.parametrize("lines, active", [
+    ((f"- Ran it {NOTE_OLD[:-3]}", "-->", NOTE_NEW), [("acme.md:3", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", f"  {NOTE_NEW}"), [("acme.md:3", [NEW])]),
+    (("- Ran the orchard", f"  for years {NOTE_OLD}", NOTE_NEW), [("acme.md:3", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", "<!-- Say planted. -->"), [("acme.md:3", [])]),
+    ((f"- Ran it {NOTE_OLD}", f"- Grew it {NOTE_NEW}"),
+     [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", "", NOTE_NEW), [("acme.md:3", [OLD]), ("acme.md:5", [NEW])]),
+    ((f"Ran it {NOTE_OLD}", NOTE_NEW), [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", f"## Next {NOTE_NEW}"),       # a heading ends the bullet
+     [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]),
+    ((f"- Ran it {NOTE_OLD}", "## Next <!-- Say planted. -->"), [("acme.md:3", [OLD])]),
+    ((f"- Ran it {NOTE_OLD}", f"#1 of ten {NOTE_NEW}"), [("acme.md:3", [NEW])]),
+    ((f"- Ran it {NOTE_OLD[:-3]}", "- a remark", "", "# another", "-->", NOTE_NEW),
+     [("acme.md:3", [NEW])]),                               # lines inside a note are no bullets
+])
+def test_a_note_belongs_to_the_bullet_it_stands_under(tmp_path, lines, active):
+    assert wordings(tmp_path, *lines) == active
+
+
+@pytest.mark.parametrize("bullet, refused", [
+    (NEW, False),
+    (NEW.upper().rstrip("."), False),                       # case and punctuation do not count
+    (f"Baked three cakes; {NEW[0].lower()}{NEW[1:]}", False),
+    (OLD, True),                                            # the wording that was replaced
+    (NEW.replace("Planted", "Owned"), True),
+    (NEW.replace("driest summer", "driest summertime"), True),
+    ("Planted the community orchard and watered trees in the driest summer.", True),
+    ("Watered plants beside a new office for the team.", False),
+])
+def test_a_bullet_on_an_approved_topic_needs_the_approved_wording(tmp_path, bullet, refused):
+    found = cfs.wording_problems(bullets("Something else", bullet),
+                                 wordings(tmp_path, f"- Ran the orchard {NOTE_OLD} {NOTE_NEW}"))
+    assert len(found) == refused
+    if refused:
+        assert "acme.md:3" in found[0] and NEW in found[0] and bullet in found[0]
+
+
+@pytest.mark.parametrize("approved", ["The mill can't grind fresh corn",
+                                      "The mill can\u2019t grind fresh corn"])
+def test_an_apostrophe_does_not_split_a_word(approved):
+    """Five content words, two of them shared: 0.4. Split into can and t it was 0.33."""
+    where = [("acme.md:3", [approved])]
+    assert cfs.wording_problems(bullets("Mended the mill for corn"), where)
+    for same in ("Said the mill can't grind fresh corn", "Said the mill can\u2019t grind fresh corn"):
+        assert not cfs.wording_problems(bullets(same), where)
+
+
+OF_TWO_LINES = [("acme.md:3", [OLD]), ("acme.md:4", [NEW])]     # 8 of the 9 words of OLD are in NEW
+
+
+@pytest.mark.parametrize("bullet, refused_for", [
+    (NEW, []),
+    (OLD, []),
+    (f"{NEW} {OLD}", []),
+    (f"{OLD} {NEW}", []),
+    (f"In spring, {NEW} Also kept bees.", []),
+    (f"{NEW} Owned the community orchard and watered every young tree.", ["acme.md:3"]),
+    (f"{OLD} Owned the community orchard beside two neighbours and watered every young tree.",
+     ["acme.md:4"]),
+    ("Owned the community orchard and watered every young tree through the summer.",
+     ["acme.md:3", "acme.md:4"]),
+])
+def test_an_approved_wording_is_set_aside_before_the_other_lines_are_judged(bullet, refused_for):
+    found = cfs.wording_problems(bullets(bullet), OF_TWO_LINES)
+    assert [where for where, _ in OF_TWO_LINES if any(f"{where}." in p for p in found)] == refused_for
+    assert len(found) == len(refused_for)
+
+
+def test_a_wording_inside_a_longer_one_does_not_break_it():
+    lines = [("a.md:1", ["alpha beta gamma"]), ("a.md:2", ["zero alpha beta gamma delta"]),
+             ("a.md:3", ["zero delta omega"])]
+    assert not cfs.wording_problems(bullets("Zero alpha beta gamma delta."), lines)
+
+
+def test_a_wording_of_two_words_names_no_topic():
+    """One shared word would make any bullet its topic. It is named as NOT CHECKED instead."""
+    assert not cfs.wording_problems(bullets("Owned the garden"), [("a.md:1", ["Owned the orchard"])])
+    both = [("a.md:1", ["Owned the orchard", "Owned the orchard for ten years"])]
+    assert cfs.wording_problems(bullets("Owned an orchard for years"), both)
+    assert not cfs.wording_problems(bullets("Owned the orchard, years and years"), both)
+
+
+@pytest.mark.parametrize("approved, found", [
+    ("C++", "C#"), ("C++", "C"), (".NET", "NET"), ("A/B", "A-B"), ("R&D", "R/D"), ("$5", "5"),
+    ("+20%", "-20%"), ("20%", "20"), ("~2x", "2x"), ("2x", "2x+"), (">5", "<5"), ("1.5x", "1-5x"),
+    ("1.5x", "15x"), ("1,500", "1.500"), ("#1", "1"), ("won't", "wont"), ("co-op", "coop"),
+])
+def test_a_changed_mark_in_a_word_is_a_changed_wording(approved, found):
+    text = "Built {} maps of the orchard for ten farms"
+    where = [("a.md:1", [text.format(approved)])]
+    assert cfs.wording_problems(bullets(text.format(found)), where)
+    assert not cfs.wording_problems(bullets(text.format(approved)), where)
+
+
+@pytest.mark.parametrize("found", [
+    "BUILT  a \"co-op\" map (ten farms), and didn't stop: \u221220% waste!",
+    "**Built** a *\"co-op\"* map (**ten** farms), and _didn't_ stop: **-20%** waste",
+    "Built a \u201cco\u2011op\u201d map (ten farms), and didn\u2019t stop: \u201320%\u00a0waste.",
+    "Built a 'co-op' map ten farms and didn't stop -20% waste; sold it.",
+    "Built a \"co-op\" map (ten farms), and didn't stop: \\-20% waste",
+])
+def test_what_an_editor_or_the_renderer_changes_is_no_changed_wording(found):
+    where = [("a.md:1", ["Built a \"co-op\" map (ten farms), and didn't stop: -20% waste."])]
+    assert not cfs.wording_problems(bullets(found), where)
+
+
+def test_a_dash_typed_as_two_hyphens_is_the_same_dash():
+    where = [("a.md:1", ["Kept the orchard 2024\u20132025 with ten farms"])]
+    assert not cfs.wording_problems(bullets("Kept the orchard 2024--2025 with ten farms"), where)
+
+
+def test_an_accent_counts_the_same_in_both_of_its_spellings():
+    where = [("a.md:1", ["Opened a caf\u00e9 beside the orchard"])]
+    assert not cfs.wording_problems(bullets("Opened a cafe\u0301 beside the orchard"), where)
+    assert cfs.wording_problems(bullets("Opened a cafe beside the orchard"), where)
+
+
+def test_a_wording_too_short_to_name_a_topic_hides_no_change_of_another_line():
+    changed = "Planted the community orchard and watered trees in the driest summer."
+    lines = [("a.md:1", ["community orchard"]), ("a.md:2", [NEW])]
+    found = cfs.wording_problems(bullets(changed), lines)
+    assert len(found) == 1 and "a.md:2" in found[0]
+
+
+def test_the_limit_of_the_same_topic():
+    """Ten content words approved: four of them in a bullet make it the same topic, three do not."""
+    line = [("a.md:1", ["one two three four five six seven eight nine ten"])]
+    assert cfs.wording_problems(bullets("one two three four and more"), line)
+    assert not cfs.wording_problems(bullets("one two three and more"), line)
+
+
+def test_any_of_several_approved_wordings_is_enough():
+    line = [("a.md:1", ["alpha beta gamma", "alpha beta delta"])]
+    assert not cfs.wording_problems(bullets("Alpha, beta: delta."), line)
+    assert "alpha beta gamma" in cfs.wording_problems(bullets("alpha beta"), line)[0]
+
+
+def test_a_replaced_approval_and_an_approval_without_words_refuse_nothing():
+    assert cfs.wording_problems(bullets(OLD), [("a.md:1", [])]) == []
+    assert cfs.wording_problems(bullets("the of and"), [("a.md:1", ["the of"])]) == []
+
+
+def test_only_bullets_are_compared_and_odd_shapes_pass():
+    line = [("a.md:1", ["alpha beta gamma"])]
+    assert cfs.wording_problems({"cv": {"sections": {"SUMMARY": ["alpha beta"]}}}, line) == []
+    for odd in (None, [], {"cv": None}, bullets(None, 3)):
+        assert cfs.wording_problems(odd, line) == []
+
+
+@pytest.mark.parametrize("data, count", [
+    (bullets("a - b", "2024 \u2013 2025"), 0),
+    (bullets("a \u2014 b"), 1),
+    ({"cv": {"sections": {"SUMMARY": ["x\u2014y", "z"]}}}, 1),
+    ({"cv": {"sections": {"A": [{"label": "Skills", "details": "p \u2014 q"}]}}}, 1),
+    ({"cv": {}, "design": {"note": "a \u2014 b"}}, 0),       # only what the reader sees
+])
+def test_an_em_dash_in_the_cv_is_a_problem(data, count):
+    found = cfs.dash_problems(data)
+    assert len(found) == count and all("em dash" in p for p in found)
+
+
+def _render_check(tmp_path, data, *lines):
+    y, p = tmp_path / "cv.yaml", tmp_path / "profile.md"
+    y.write_text(yaml.safe_dump(data), encoding="utf-8")
+    p.write_text(profile(skills=None, building=False), encoding="utf-8")
+    return subprocess.run([sys.executable, TOOL, str(y), "--profile", str(p), "--projects",
+                           str(projects(tmp_path, *lines))], capture_output=True, text=True, timeout=60)
+
+
+def test_cli_refuses_the_replaced_wording_and_an_em_dash(tmp_path):
+    line = f"- Ran the orchard {NOTE_OLD} {NOTE_NEW}"
+    r = _render_check(tmp_path, bullets(OLD, "a \u2014 b"), line)
+    assert r.returncode == 2 and "BLOCKED" in r.stderr
+    assert "acme.md:3" in r.stderr and "em dash" in r.stderr
+    r = _render_check(tmp_path, bullets(NEW), line)
+    assert r.returncode == 0, r.stderr
+    assert "Approved wordings: 1 checked" in r.stdout and "NOT CHECKED" not in r.stdout
+
+
+def test_cli_names_a_line_whose_approval_was_replaced(tmp_path):
+    r = _render_check(tmp_path, bullets(OLD), f"- Ran the orchard {NOTE_OLD} <!-- SUPERSEDED. -->")
+    assert r.returncode == 0 and "Approved wordings: 0 checked" in r.stdout
+    assert "NOT CHECKED: acme.md:3" in r.stdout
+
+
+def test_cli_names_a_wording_that_is_too_short(tmp_path):
+    r = _render_check(tmp_path, bullets("Owned the garden"),
+                      '- Ran it <!-- Approved CV wording: "Owned the orchard" -->')
+    assert r.returncode == 0, r.stderr
+    assert "Approved wordings: 0 checked" in r.stdout and "NOT CHECKED: acme.md:3" in r.stdout
+
+
+def test_cli_stops_at_a_project_file_it_cannot_read(tmp_path):
+    projects(tmp_path, "- x")
+    (tmp_path / "projects" / "bad.md").write_bytes(b"\xff\xfe\xff")
+    r = _render_check(tmp_path, bullets("x"), "- x")
+    assert r.returncode == 1 and "cannot read" in r.stderr and "bad.md" in r.stderr
+
+
+def test_a_user_without_project_files_has_no_approved_wordings(tmp_path):
+    assert cfs.approved_wordings(tmp_path / "absent") == []
+    assert cfs.PROJECTS == REPO / "data" / "projects"
