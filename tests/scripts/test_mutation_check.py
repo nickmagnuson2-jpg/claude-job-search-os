@@ -2927,8 +2927,16 @@ def test_target_outside_repo_is_a_json_refusal(tmp_path, extra):
     assert outside.read_text(encoding="utf-8") == "def f(x):\n    return x + 1\n"
 
 
-def test_target_inside_repo_is_not_refused_as_outside():
-    r = _run([str(REPO_ROOT / "tools" / "slug.py"), "--list"])
+def test_target_inside_repo_is_not_refused_as_outside(tmp_path):
+    """In a throwaway root: a sweep runs this test, and --list on the checkout the sweep
+    reads is refused (live_review_refusal)."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tests" / "scripts").mkdir(parents=True)
+    inside = tmp_path / "tools" / "inside.py"
+    inside.write_text("def g(x):\n    return x - 1\n", encoding="utf-8")
+    (tmp_path / "tests" / "scripts" / "test_inside.py").write_text(
+        "from inside import g\ndef test_g():\n    assert g(1) == 0\n", encoding="utf-8")
+    r = _run([str(inside), "--list"], env_extra={"MUTATION_REPO_ROOT": str(tmp_path)})
     assert r.returncode == 0, r.stdout[-600:]
     assert json.loads(r.stdout)["status"] == "ok"
 

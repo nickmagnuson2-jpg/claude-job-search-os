@@ -19,6 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "mutation_check.py"
 sys.path.insert(0, str(ROOT / "tools"))
+import check_review_in_progress as crp  # noqa: E402
 import mutation_check as mc  # noqa: E402
 
 BRANCH = "feat-order"
@@ -512,3 +513,199 @@ def test_the_run_json_lists_a_text_only_helper(repo):
     rc, out = _run(repo, "--list")
     assert rc == 0 and out["scope"]["mode"] == "diff", out
     assert out["scope"]["helpers_text_only"] == ["tools/helper_mod.py"]
+
+
+# ---------------------------------------------------------------- a live review or sweep
+# Two shapes of a running reviewer, as ps lists them.
+REVIEW = ["python3", "tools/codex_verify.py", "--model", "codex", "--target", "t"]
+SWEEP = ["/usr/bin/python3", "/x/tools/codex_verify.py", "--sweep"]
+HERE, ELSEWHERE, UNREADABLE = "here", "elsewhere", None
+UNKNOWN = "review_state_unknown"
+LIVE = "review_in_progress"
+
+# name, processes ((argv, checkout, alive) each; None = ps failed), flags, expected code
+LIVE_CASES = [
+    ("no reviewer", [], {}, None),
+    ("review here", [(REVIEW, HERE, True)], {}, LIVE),
+    ("sweep here", [(SWEEP, HERE, True)], {}, LIVE),
+    ("review elsewhere", [(REVIEW, ELSEWHERE, True)], {}, None),
+    ("the second of two is here", [(REVIEW, ELSEWHERE, True), (SWEEP, HERE, True)], {}, LIVE),
+    ("changed lines only", [(REVIEW, HERE, True)], {"changed_lines_only": True}, LIVE),
+    ("isolation only", [(SWEEP, HERE, True)], {"isolation_only": True}, LIVE),
+    ("list beside a review", [(REVIEW, HERE, True)], {"list": True}, None),
+    ("list beside a sweep", [(SWEEP, HERE, True)], {"list": True}, LIVE),
+    ("list, a review then a sweep", [(REVIEW, HERE, True), (SWEEP, HERE, True)],
+     {"list": True}, LIVE),
+    ("ps failed", None, {}, UNKNOWN),
+    ("checkout unreadable, alive", [(REVIEW, UNREADABLE, True)], {}, UNKNOWN),
+    ("checkout unreadable, ended", [(REVIEW, UNREADABLE, False)], {}, None),
+    ("unreadable, then one here", [(REVIEW, UNREADABLE, True), (REVIEW, HERE, True)], {}, LIVE),
+    ("list, a review unreadable", [(REVIEW, UNREADABLE, True)], {"list": True}, None),
+    ("list, a sweep unreadable", [(SWEEP, UNREADABLE, True)], {"list": True}, UNKNOWN),
+]
+
+
+@pytest.fixture
+def processes(tmp_path, monkeypatch):
+    """processes(root, rows): the process table check_review_in_progress reports."""
+    def install(root, rows):
+        where = {HERE: root.resolve(), ELSEWHERE: tmp_path / "other", UNREADABLE: None}
+        table = None if rows is None else [(100 + i, r[0]) for i, r in enumerate(rows)]
+        monkeypatch.setattr(crp, "review_processes", lambda: table)
+        monkeypatch.setattr(crp, "review_checkout", lambda pid, argv: where[rows[pid - 100][1]])
+        monkeypatch.setattr(mc, "_pid_alive", lambda pid: rows[pid - 100][2])
+        monkeypatch.setattr(mc, "REVIEW_READ_PAUSE", 0)
+    return install
+
+
+def _live_args(**over):
+    return SimpleNamespace(**{"list": False, "isolation_only": False,
+                              "changed_lines_only": False, **over})
+
+
+@pytest.mark.parametrize("name,rows,flags,code", LIVE_CASES, ids=[c[0] for c in LIVE_CASES])
+def test_live_review_refusal(repo, processes, name, rows, flags, code):
+    processes(repo, rows)
+    got = mc.live_review_refusal(_live_args(**flags), repo)
+    assert (got and got["code"]) == code, got
+
+
+@pytest.mark.parametrize("argv,word", [(REVIEW, "review"), (SWEEP, "sweep")])
+def test_the_refusal_names_what_runs_its_pid_and_the_checkout(repo, processes, argv, word):
+    processes(repo, [(argv, HERE, True)])
+    message = mc.live_review_refusal(_live_args(), repo)["message"]
+    assert message.startswith(f"a {word} (codex_verify.py, pid 100) is reading {repo.resolve()}")
+
+
+@pytest.mark.parametrize("rows,words", [
+    (None, "the process table could not be read"),
+    ([(REVIEW, UNREADABLE, True)], "the checkout of a live review (pid 100) could not be read"),
+    ([(SWEEP, UNREADABLE, True)], "the checkout of a live sweep (pid 100) could not be read"),
+], ids=["ps", "review", "sweep"])
+def test_an_unknown_state_names_what_could_not_be_read(repo, processes, rows, words):
+    processes(repo, rows)
+    assert mc.live_review_refusal(_live_args(), repo)["message"].startswith(words + ",")
+
+
+def test_an_unreadable_state_is_read_again_before_it_refuses(repo, processes, monkeypatch):
+    """With a pause before each repeated read and none before the first."""
+    processes(repo, [])
+    reads, pauses = [], []
+    monkeypatch.setattr(mc.time, "sleep", lambda s: pauses.append((len(reads), s)))
+    monkeypatch.setattr(crp, "review_processes",
+                        lambda: reads.append(1) or (None if len(reads) < mc.REVIEW_READS else []))
+    assert mc.live_review_refusal(_live_args(), repo) is None
+    assert len(reads) == mc.REVIEW_READS > 1
+    assert pauses == [(n, mc.REVIEW_READ_PAUSE) for n in range(1, mc.REVIEW_READS)]
+
+
+@pytest.mark.parametrize("missing,refuses", [("check_review_in_progress", False),
+                                             ("hook_runtime", True)])
+def test_only_a_copy_without_the_guard_goes_unchecked(repo, monkeypatch, missing, refuses):
+    monkeypatch.delitem(sys.modules, "check_review_in_progress")
+    monkeypatch.setitem(sys.modules, missing, None)
+    if refuses:
+        with pytest.raises(ModuleNotFoundError):
+            mc.live_review_refusal(_live_args(), repo)
+    else:
+        assert mc.live_review_refusal(_live_args(), repo) is None
+
+
+@pytest.mark.parametrize("error,alive", [(None, True), (ProcessLookupError, False),
+                                         (PermissionError, True)])
+def test_pid_alive(monkeypatch, error, alive):
+    def kill(pid, sig):
+        assert (pid, sig) == (7, 0)
+        if error:
+            raise error
+    monkeypatch.setattr(mc.os, "kill", kill)
+    assert mc._pid_alive(7) is alive
+
+
+@pytest.fixture
+def reviewer(tmp_path):
+    """reviewer(cwd, *args): a real process named codex_verify.py, for the real ps and lsof."""
+    fake = tmp_path / "bin" / "codex_verify.py"
+    fake.parent.mkdir()
+    fake.write_text("print('up', flush=True)\nimport time\ntime.sleep(120)\n")
+    procs = []
+
+    def start(cwd, *args):
+        p = subprocess.Popen([sys.executable, str(fake), *args], cwd=cwd,
+                             stdout=subprocess.PIPE, text=True)
+        procs.append(p)
+        assert p.stdout.readline() == "up\n"
+        return p
+
+    yield start
+    for p in procs:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+
+
+@pytest.mark.parametrize("args", [["--model", "codex"], ["--sweep"]], ids=["review", "sweep"])
+def test_refuses_beside_a_live_review(repo, reviewer, args):
+    """The command itself, against a real process: refused before any backup or mutant, and
+    let through once the reviewer has ended."""
+    _review(repo)
+    before = (repo / "tools" / "subject.py").read_bytes()
+    p = reviewer(repo, *args)
+    rc, out = _run(repo)
+    assert rc == 1 and out["code"] == LIVE and f"pid {p.pid}" in out["message"], out
+    assert (repo / "tools" / "subject.py").read_bytes() == before
+    assert not (repo.parent / "backups").exists()
+    p.kill()
+    p.wait()
+    rc, out = _run(repo)
+    assert rc == 0 and out["status"] == "ok", out
+
+
+def test_a_review_of_another_worktree_does_not_refuse(repo, reviewer, tmp_path):
+    _review(repo)
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "-b", "other", str(wt))
+    reviewer(wt)
+    reviewer(tmp_path, "--repo-root", str(wt))
+    rc, out = _run(repo)
+    assert rc == 0 and out["status"] == "ok", out
+
+
+def test_a_review_that_starts_during_the_wait_for_the_lock_refuses(repo, processes, monkeypatch,
+                                                                  capsys):
+    _review(repo)
+    processes(repo, [])
+
+    def lock(wait=0.0):
+        processes(repo, [(REVIEW, HERE, True)])
+        return True, ""
+
+    # Its own store: without the second check the run writes a backup before arm_restore.
+    monkeypatch.setenv("MUTATION_BACKUP_DIR", str(repo.parent / "backups"))
+    monkeypatch.setattr(mc, "acquire_run_lock", lock)
+    monkeypatch.setattr(mc, "REPO_ROOT", repo)
+    monkeypatch.setattr(mc, "arm_restore", lambda *a, **k: pytest.fail("the run started"))
+    monkeypatch.setattr(sys, "argv", ["mutation_check.py", "tools/subject.py"])
+    assert mc.main() == 1
+    assert json.loads(capsys.readouterr().out)["code"] == LIVE
+
+
+def test_an_in_worktree_run_is_dispatched_beside_a_review(repo, processes, monkeypatch):
+    """It leaves the caller's files alone; its child asks for its own tree."""
+    _review(repo)
+    processes(repo, [(REVIEW, HERE, True)])
+    monkeypatch.setattr(mc, "REPO_ROOT", repo)
+    monkeypatch.setattr(mc, "run_in_worktree", lambda *a, **k: 7)
+    monkeypatch.setattr(sys, "argv", ["mutation_check.py", "tools/subject.py", "--in-worktree"])
+    assert mc.main() == 7
+
+
+def test_a_tool_refused_under_the_sweep_is_retried_and_never_counted_clean(repo, processes):
+    import mutation_sweep
+    processes(repo, [(REVIEW, HERE, True)])
+    row = {"tool": "tools/subject.py", "status": "error", "rc": 1,
+           **mc.live_review_refusal(_live_args(), repo)}
+    clean = {"tool": "tools/subject.py", "status": "ok", "rc": 0, "survived": 0}
+    assert mutation_sweep.completed_tools([clean]) == {"tools/subject.py"}
+    assert mutation_sweep.completed_tools([clean, row]) == set()
+    assert mutation_sweep.unmeasured_tools([clean, row]) == ["tools/subject.py"]
