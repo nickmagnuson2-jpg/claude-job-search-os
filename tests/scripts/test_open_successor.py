@@ -392,6 +392,16 @@ def test_answered_without_a_transcript_and_with_a_half_written_line(tmp_path):
     assert osu.answered(path, PROMPT) == NO_ANSWER
 
 
+def test_answered_skips_a_broken_first_line(tmp_path):
+    path = _transcript(tmp_path / "s.jsonl", [ASKED, ANSWER])
+    path.write_text("{broken\n" + path.read_text(), encoding="utf-8")
+    try:
+        why = osu.answered(path, PROMPT)
+    except UnboundLocalError as exc:
+        why = f"the broken line was not skipped: {exc}"
+    assert why is None
+
+
 SID = "00000000-0000-4000-8000-000000000001"
 
 
@@ -434,7 +444,7 @@ class Clock:
     """time.monotonic and pause without waiting; `answers_at`: when the session starts to run."""
 
     def __init__(self, monkeypatch, answers_at):
-        self.now, self.answers_at, self.log = 0.0, answers_at, []
+        self.now, self.answers_at, self.log, self.looks = 0.0, answers_at, [], 0
         monkeypatch.setattr(osu.time, "monotonic", lambda: self.now)
         monkeypatch.setattr(osu.launch_swarm, "pause", self.pause)
         monkeypatch.setattr(osu.launch_swarm, "open_window", lambda cmd: self.log.append(cmd))
@@ -446,6 +456,8 @@ class Clock:
     def running(self, root, session, prompt):
         assert self.log and f"--session-id {session}" in self.log[0], "asked before the window opened"
         assert prompt == PROMPT
+        self.looks += 1
+        assert self.looks <= osu.WAIT_S, "it looks again without a pause"
         return None if self.now >= self.answers_at else NO_ANSWER
 
 
