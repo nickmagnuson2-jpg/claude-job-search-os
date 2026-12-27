@@ -16,6 +16,7 @@ Two failure modes have already cost real work and are pinned here.
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -3607,6 +3608,43 @@ def test_the_first_failure_in_the_rest_ends_the_other_process_and_its_children(s
     assert cv.sweep_passed({"pytest": got, "preview": {"ran": True}}) is False
 
 
+def test_an_ended_process_is_left_alone_and_a_refused_group_kill_ends_the_process(monkeypatch):
+    asked = []
+
+    def refused(pid, _sig):
+        asked.append(pid)
+        raise PermissionError
+    monkeypatch.setattr(os, "killpg", refused)
+    done = subprocess.Popen(["true"])
+    done.wait()
+    cv._end_group(done)
+    assert asked == []                  # its id can belong to a process of someone else by now
+    runs = subprocess.Popen(["sleep", "5"])
+    cv._end_group(runs)
+    assert asked == [runs.pid] and runs.returncode == -signal.SIGKILL
+
+
+def test_the_signal_handlers_are_put_back():
+    def now():
+        return [signal.getsignal(x) for x in (signal.SIGTERM, signal.SIGHUP)]
+    before = now()
+    with cv._ended_by_signal():
+        assert now() != before
+    assert now() == before
+
+
+def test_a_result_that_names_no_test_file_is_not_timed(tmp_path):
+    """pytest gives a file it cannot import a case with an empty class name."""
+    report = tmp_path / "0.xml"
+    report.write_text('<testsuites><testsuite>'
+                      '<testcase classname="" name="tests.scripts.test_b" time="9"/>'
+                      '<testcase classname="other.test_c" name="test_a" time="9"/>'
+                      '<testcase classname="tests.scripts.test_a.TestIt" name="test_a" time="1.5"/>'
+                      '<testcase classname="tests.scripts.test_a" name="test_b" time="2"/>'
+                      '</testsuite></testsuites>')
+    assert cv._file_seconds(report, [_t("test_a.py"), _t("test_b.py")]) == {_t("test_a.py"): 3.5}
+
+
 def test_a_sweep_that_is_ended_ends_its_pytest(sweeping):
     root, git = sweeping
     pid = root / "pytest.pid"
@@ -3642,6 +3680,7 @@ def test_a_missing_audit_is_printed_before_the_first_test_and_the_sweep_runs(
     assert _sweep(root) == 0
     err = capsys.readouterr().err
     assert ("private-text audit" in err) is (said is not None)
+    assert "quick group" not in err                         # no file is quick: not announced
     if said:
         assert err.index(said) < err.index("/audit-pii") < err.index("rest group, 1 of 1")
 
