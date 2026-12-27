@@ -1523,10 +1523,11 @@ def sweep_groups(repo_root: Path, tests: list[str], seconds: dict[str, float],
 def sweep_shards(repo_root: Path, tests: list[str], jobs: int = SWEEP_JOBS,
                  seconds: dict[str, float] | None = None) -> list[list[str]]:
     """`tests` split over at most `jobs` lists, heaviest file first onto the lightest list. The
-    weight is the file's recorded time when every file has one, else its size. Each list keeps
-    the order it was given, because a test file can leave sys.path changed for the ones after
-    it."""
-    weight = (seconds if seconds and all(t in seconds for t in tests)
+    weight is the file's recorded time, or the mean of the recorded ones for a file without a
+    time; with no time at all it is the file's size. Each list keeps the order it was given,
+    because a test file can leave sys.path changed for the ones after it."""
+    known = [seconds[t] for t in tests if t in seconds] if seconds else []
+    weight = ({t: seconds.get(t, sum(known) / len(known)) for t in tests} if known
               else {t: (repo_root / t).stat().st_size for t in tests})
     shards = [[0, []] for _ in range(min(jobs, len(tests)))]
     for t in sorted(tests, key=lambda t: (-weight[t], t)):

@@ -3506,7 +3506,8 @@ def test_the_quick_group_is_capped_by_its_total(tmp_path):
     assert quick == tests[:25] and rest == tests[25:]        # 25 * ~19.1 s <= 2 * 240 s
 
 
-def test_shards_are_balanced_by_time_when_every_file_has_one(sweeping):
+def test_shards_are_balanced_by_time_as_soon_as_one_file_has_one(sweeping):
+    """A file that is always skipped never gets a time (test_writing_discipline_parity.py)."""
     root, _git_ = sweeping
     d = root / "tests" / "scripts"
     names = [_t(f"test_s{i}.py") for i in range(3)]
@@ -3514,8 +3515,9 @@ def test_shards_are_balanced_by_time_when_every_file_has_one(sweeping):
         (root / n).write_text("#" * (300 if i == 0 else 1))
     times = dict(zip(names, (1, 5, 9)))
     assert cv.sweep_shards(root, names, 2, times) == [[names[2]], names[:2]]
-    del times[names[2]]
-    assert cv.sweep_shards(root, names, 2, times) == [[names[0]], names[1:]]
+    del times[names[2]]                                      # counts as 3, the mean of the others
+    assert cv.sweep_shards(root, names, 2, times) == [[names[1]], [names[0], names[2]]]
+    assert cv.sweep_shards(root, names, 2, {"another.py": 1}) == [[names[0]], names[1:]]  # by size
 
 
 @pytest.mark.parametrize("row,known", [
