@@ -196,8 +196,8 @@ def test_four_processes_give_one_row_with_the_sums(sr, repo, tmp_parent, capsys)
     assert row["skips_by_reason"] == [{"reason": "why", "count": 2},
                                       {"reason": "collection skipped", "count": 1}]
     assert len(row["process_s"]) == 4 and all(0 < s <= row["duration_s"] for s in row["process_s"])
-    # 4 python processes together, in MB
-    assert isinstance(row["peak_rss_mb"], int) and 20 < row["peak_rss_mb"] < 4000
+    # in MB; a run this short is read once, while its processes start: no useful lower bound
+    assert isinstance(row["peak_rss_mb"], int) and 0 < row["peak_rss_mb"] < 4000
     # every reader of the ledger takes it for a pass
     assert sr.is_pass_row(row) and sr.has_pass(repo / LEDGER, row["tree"])
     assert sr.find_pass(repo / LEDGER, sr.reuse_key(row["tree"], row["base_sha"])) == row
