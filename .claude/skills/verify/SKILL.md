@@ -124,8 +124,8 @@ Ranked by measured value:
    of your *surviving* conclusions rest on contaminated evidence. That is the finding
    you cannot generate yourself.
 3. **The diff** (`--paths`). Scoped to the changed paths, never the whole repo — a
-   larger payload buries the signal. Truncation above 800 lines is announced in the
-   prompt, never silent.
+   larger payload buries the signal. Above 800 lines in several files the call is
+   refused and prints one command per group of files that fits; send them all.
 4. **The prior report** (`--prior`). Makes it check whether what it raised was actually
    fixed, rather than re-deriving it.
 
