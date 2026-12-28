@@ -9,6 +9,8 @@ dir> and S8_TOOLS=<worktree>/tools.
 """
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -203,13 +205,101 @@ PS_OUT = "\n".join([
 
 
 def test_review_processes_keeps_only_the_reviewer(crp, monkeypatch):
-    """review_processes IF_FALSE 6b4b7dd2, DROP_CONTINUE eee0bbba (l75), IF_FALSE and
-    NEGATE_CMP c72b22c5, DROP_CONTINUE eee0bbba.2, IF_FALSE 759fb998, DROP_CONTINUE
-    eee0bbba.3: a header line, a script that only passes the name as an argument, and a
-    grep or shell naming it are not reviews; only pid 11 is."""
+    """A header line, a script that only passes the name as an argument, and a grep or shell
+    naming it are not reviews; only pid 11 is."""
     monkeypatch.setattr(crp, "_run", lambda args, cwd=None: (0, PS_OUT))
     got = crp.review_processes()
     assert [pid for pid, _ in got] == [11], got
+
+
+MAC_PYTHON = ("/opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/"
+              "Resources/Python.app/Contents/MacOS/Python")
+# A command as ps lists it, and whether it is a review.
+PS_COMMANDS = [
+    ("python3 tools/codex_verify.py --model codex", True),
+    (f"{MAC_PYTHON} tools/codex_verify.py --sweep", True),
+    ("/usr/bin/python3.12 /x/tools/codex_verify.py --model grok", True),
+    ("python codex_verify.py", True),
+    ("python3 -u -I tools/codex_verify.py --model codex", True),
+    ("python3 -X dev -W ignore tools/codex_verify.py --model codex", True),
+    ("python3 -Xdev -Wignore tools/codex_verify.py --model codex", True),
+    ("python3 tools/codex_verify.py --target the branch's third round", True),   # lone quote
+    ("python3 tools/codex_verify.py --paths tools/mutation_check.py", True),
+    # the fault of 2026-12-27: the target of a mutation run, before and after its options
+    ("python3 tools/mutation_check.py tools/codex_verify.py --changed-lines-only", False),
+    (f"{MAC_PYTHON} tools/mutation_check.py tools/codex_verify.py --in-worktree", False),
+    ("python3 tools/mutation_check.py --changed-lines-only tools/codex_verify.py", False),
+    ("python3 tools/mutation_check.py python3 tools/codex_verify.py", False),
+    ("python3 -m pytest tools/codex_verify.py", False),
+    ("python3 -c pass tools/codex_verify.py", False),
+    ("python3 -uc pass tools/codex_verify.py", False),
+    ("python3 - tools/codex_verify.py", False),
+    ("git diff tools/codex_verify.py", False),
+    ("vim tools/codex_verify.py", False),
+    # the wrapper; the review it started has its own line
+    ("caffeinate python3 tools/codex_verify.py --model codex", False),
+    ("/bin/zsh -c python3 tools/codex_verify.py --model codex", False),
+]
+
+
+@pytest.mark.parametrize("command,is_review", PS_COMMANDS, ids=[c for c, _ in PS_COMMANDS])
+def test_only_the_script_that_python_runs_is_a_review(crp, monkeypatch, command, is_review):
+    monkeypatch.setattr(crp, "_run", lambda args, cwd=None: (0, f" 21 {command}\n"))
+    got = crp.review_processes()
+    assert [pid for pid, _ in got] == ([21] if is_review else []), got
+
+
+@pytest.fixture
+def started(repo):
+    """Start a command in the worktree in its own process group; the group is killed at
+    teardown. Returns once ps shows a Python process of that group."""
+    procs = []
+
+    def start(*argv):
+        p = subprocess.Popen(argv, cwd=str(repo["wt"]), start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(p)
+        for _ in range(100):                     # bounded wait for the interpreter to start
+            out = subprocess.run(["ps", "-axww", "-o", "pgid=,command="],
+                                 capture_output=True, text=True).stdout
+            rows = [ln.split() for ln in out.splitlines()]
+            if any(r[0] == str(p.pid) and "python" in os.path.basename(r[1]).lower()
+                   for r in rows if len(r) > 1):
+                return
+            time.sleep(0.05)
+        pytest.fail(f"no Python process in the group of {argv}")
+
+    yield start
+    for p in procs:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+
+
+@pytest.mark.parametrize("before", [
+    (), ("env", "A=1"), ("nohup",), ("nice", "-n", "5"), ("timeout", "60"), ("caffeinate", "-i"),
+], ids=lambda b: b[0] if b else "plain")
+def test_a_review_started_through_a_wrapper_blocks(repo, started, before):
+    if before and shutil.which(before[0]) is None:
+        pytest.skip(f"no {before[0]} on this machine")
+    started(*before, "python3", "-u", str(repo["fake"]), "--target", "t")
+    assert hook(repo["wt"] / "tools" / "x.py")[0] == 2
+
+
+@pytest.mark.parametrize("shell", [False, True], ids=["shebang", "sh -c"])
+def test_a_review_started_as_a_program_or_by_a_shell_blocks(repo, started, shell):
+    repo["fake"].write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n")
+    repo["fake"].chmod(0o755)
+    started(*(("sh", "-c", f"A=1 python3 {repo['fake']} --target t; true") if shell
+              else (str(repo["fake"]),)))
+    assert hook(repo["wt"] / "tools" / "x.py")[0] == 2
+
+
+def test_a_mutation_run_of_the_reviewer_is_not_a_review(repo, started):
+    """2026-12-27: `mutation_check.py tools/codex_verify.py` refused itself as a live review."""
+    runner = repo["fake"].with_name("mutation_check.py")
+    runner.write_text(repo["fake"].read_text())
+    started("python3", str(runner), "tools/codex_verify.py", "--changed-lines-only")
+    assert hook(repo["wt"] / "tools" / "x.py")[0] == 0
 
 
 def test_review_processes_is_none_when_ps_fails(crp, monkeypatch):
