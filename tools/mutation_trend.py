@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # so `import tools.<name>` finds siblings too (S2b, 2026-11-25)
+import count_report  # noqa: E402
 import mutation_state  # noqa: E402
 DEFAULT_STATE = mutation_state.state_dir()
 TREND_NAME = mutation_state.TREND_NAME
@@ -164,7 +165,13 @@ def cmd_first_run(path: Path | None, today: dt.date) -> int:
     try:
         if not path.exists():
             raise OSError(f"no file {path}")
-        print(first_run_line(mutation_state.read_rows(path), today))
+        rows = mutation_state.read_rows(path)
+        line, first = first_run_line(rows, today), len(first_runs(rows))
+        # On stderr: the line on stdout is what /standup prints.
+        count_report.report(f"first runs on changed lines in {path.name}", len(rows), first,
+                            {"later run, other scope or no branch": len(rows) - first},
+                            file=sys.stderr)
+        print(line)
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"Tests: first-run share unavailable ({type(e).__name__}: {e})")
         return 1

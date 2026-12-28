@@ -304,6 +304,15 @@ def test_the_command_prints_one_line(tmp_path):
     assert (r.returncode, r.stdout) == (0, _line(1, week_rows(0)) + "\n"), r.stderr
 
 
+def test_the_rows_left_out_are_counted_on_stderr(tmp_path):
+    """Rows that all lose their branch would otherwise read as weeks without a run."""
+    rows = week_rows(0, runs=3) + [result_row(MONDAY, branch=None)] * 2
+    r = _first_run(tmp_path, "".join(json.dumps(x) + "\n" for x in rows))
+    assert r.stderr.startswith("scope: first runs on changed lines in results.jsonl")
+    assert "population 5 | included 3 | excluded: later run, other scope or no branch 2" in r.stderr
+    assert "scope:" not in r.stdout
+
+
 @pytest.mark.parametrize("name, text", [
     ("no file", None),
     ("half a row", '{"started_at": "2027-01-04T12:0'),
