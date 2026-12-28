@@ -10,6 +10,7 @@ hand-editing (forbidden by the ledger header) or re-appending (inflates the coun
 import json
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -370,6 +371,41 @@ def test_manual_refire_reopens_any_resolved_row_keeping_its_fix(reopen_ledger):
 def test_manual_append_on_an_open_row_keeps_its_fix(reopen_ledger):
     _run(reopen_ledger, "append", "sprocket_write.py", "sprocket row not found")
     assert _row(reopen_ledger, "sprocket row not found")["fix"] == "[auto-logged]"
+
+
+PLACEHOLDER = "[auto-logged at error time, exit=1; update via friction_log.py append once resolved]"
+TODAY = str(date.today())
+
+
+@pytest.mark.parametrize("old, given, want", [
+    # The auto-logger's placeholder fills a cell that holds no record ...
+    ("\u2014", PLACEHOLDER, PLACEHOLDER),
+    ("", PLACEHOLDER, PLACEHOLDER),
+    ("[auto-logged from transcript scan; update later]", PLACEHOLDER, PLACEHOLDER),
+    # ... and never replaces one.
+    ("quote the glob", PLACEHOLDER, "quote the glob"),
+    ("[auto-logged at error time] quote the glob", PLACEHOLDER,
+     "[auto-logged at error time] quote the glob"),
+    ("RESOLVED 2026-07-01: fixed", PLACEHOLDER,
+     f"REOPENED {TODAY}; was: RESOLVED 2026-07-01: fixed"),
+    ("REOPENED 2026-07-02; was: RESOLVED 2026-07-01: fixed", PLACEHOLDER,
+     "REOPENED 2026-07-02; was: RESOLVED 2026-07-01: fixed"),
+    # A fix written by hand still replaces every cell.
+    ("quote the glob", "pass the path by file", "pass the path by file"),
+    ("RESOLVED 2026-07-01: fixed", "pass the path by file", "pass the path by file"),
+    ("quote the glob", "[auto-logged at error time] pass the path by file",
+     "[auto-logged at error time] pass the path by file"),
+])
+def test_the_placeholder_never_replaces_a_recorded_fix(tmp_path, old, given, want):
+    """43 fixes were lost this way in 40 rows from 2026-06-11 to 2026-12-27."""
+    ledger = tmp_path / "friction-log.md"
+    head = REOPEN_LEDGER.split("| 2026-05-21")[0]
+    ledger.write_text(f"{head}| 2026-06-04 | lever_write.py | lever write refused | {old} "
+                      "| 2 | memory (do now) | friction |\n", encoding="utf-8")
+    code, out = _run(ledger, "append", "lever_write.py", "lever write refused", "--fix", given)
+    assert code == 0 and out["action"] == "updated", out
+    row = _row(ledger, "lever write refused")
+    assert (row["fix"], row["occurrences"]) == (want, "3")
 
 
 def test_stale_marker_is_distinct_from_a_fix():
