@@ -1570,14 +1570,15 @@ def windows_not_running(repo: Path, windows: dict) -> dict:
     wait for all of them of at most open_successor.WAIT_S (next item 416bbb7a3c29: Terminal reports a
     window as opened even when no session starts in it)."""
     import open_successor   # it imports this module
-    began, left = time.monotonic(), dict(windows)
-    while True:
+    began, left, why = time.monotonic(), dict(windows), {}
+    for _ in range(open_successor.WAIT_S // open_successor.POLL_S + 1):   # ends even if the clock stands
         why = {x: w for x, (session, text) in left.items()
                if (w := open_successor.running(repo, session, text))}
         left = {x: left[x] for x in why}
         if not left or time.monotonic() - began >= open_successor.WAIT_S:
-            return why
+            break
         pause(open_successor.POLL_S)
+    return why
 
 
 # ================================================================ FRAME MODE (swarm-121426 S5)

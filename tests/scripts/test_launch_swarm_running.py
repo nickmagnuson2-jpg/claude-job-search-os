@@ -58,7 +58,14 @@ def test_one_wait_covers_all_windows_and_names_each_that_does_not_run(monkeypatc
     never = float("inf")
     _runs_from(monkeypatch, clock, {"a": never, "b": 4, "c": never})
     assert _wait("a", "b", "c") == {"A": "a is late", "C": "c is late"}
-    assert clock["now"] == open_successor.WAIT_S
+    assert clock["now"] == open_successor.WAIT_S == clock["looks"][-1][1]
+
+
+def test_the_wait_ends_when_the_clock_does_not_move(monkeypatch, clock):
+    _runs_from(monkeypatch, clock, {"a": float("inf")})
+    monkeypatch.setattr(ls, "pause", lambda s: None)
+    assert _wait("a") == {"A": "a is late"}
+    assert len(clock["looks"]) == open_successor.WAIT_S // open_successor.POLL_S + 1
 
 
 def _launch(run_dir, *extra):
