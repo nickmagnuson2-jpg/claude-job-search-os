@@ -12,6 +12,9 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+# Never `from tools import land_branch`: that second copy would register its push kinds again.
+import land_branch  # noqa: E402
 from test_codex_verify import (  # noqa: E402,F401  (sends and sweeping are fixtures)
     _REAL_RUN, _branch_repo, _model_only_fake, _sweep, _sweep_row, _write_rows,
     cv, gate, sends, sweeping)
@@ -172,7 +175,6 @@ def test_main_refuses_a_long_diff_before_dispatch(tmp_path, sends, capsys, extra
 def test_the_groups_of_one_tree_are_one_round_and_clear_the_push(
         tmp_path, monkeypatch, sent, mode, blocked):
     """The real gate and land_branch's real round count, both unchanged."""
-    from tools import land_branch
     git = _sized_repo(tmp_path, [("tools/a1.py", 500), ("tools/b1.py", 500)])
     for i, group in enumerate(sent):
         report = tmp_path / "output" / f"r{i}.md"
