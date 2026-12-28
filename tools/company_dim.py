@@ -121,7 +121,8 @@ def unresolved(dim: Dimension, repo_root: Path) -> dict[str, list[str]]:
     """Company strings in the live data files that the dimension does not know."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from datetime import date
-    from pipe_read import parse_all_rows, read_file
+    from md_table import read_file
+    from pipe_read import parse_all_rows
     from outreach_metrics import parse_rows
 
     out: dict[str, list[str]] = {}

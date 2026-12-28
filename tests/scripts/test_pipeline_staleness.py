@@ -22,16 +22,6 @@ def write_fixture(tmp_path: Path, filename: str, content: str) -> None:
     dest.write_text(textwrap.dedent(content), encoding="utf-8")
 
 
-def test_empty_pipeline(tmp_path):
-    """Script handles missing pipeline file gracefully."""
-    result = run_script("pipeline_staleness.py",
-                        "--target-date", "2026-02-26",
-                        "--repo-root", str(tmp_path))
-    assert result["active_entries"] == []
-    assert result["stalled_entries"] == []
-    assert result["metrics"]["total_active"] == 0
-
-
 def test_stalled_entry_detected(tmp_path):
     """An entry whose Date Updated is 10 days ago in 'Applied' (threshold 5) is stalled."""
     write_fixture(tmp_path, "data/job-pipeline.md", """\

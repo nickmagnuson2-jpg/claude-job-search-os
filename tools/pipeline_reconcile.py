@@ -42,7 +42,7 @@ DESIGN NOTES, each one earned:
    status destroys that and can hide a live pursuit. Measured 2026-09-14: zero companies
    currently have mixed rows, so this is prevention, not a live bug fix.
 
-3. Input failure is LOUD. `pipe_read.read_file` converts FileNotFoundError and OSError to
+3. Input failure is LOUD. `md_table.read_file` converts FileNotFoundError and OSError to
    an empty string, and `parse_all_rows` silently skips any row with fewer than 3 columns.
    Either path yields a clean-looking empty result from a broken read. This module reads
    the file itself, requires a header, and reports `parse_errors`.

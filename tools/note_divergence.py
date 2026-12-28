@@ -67,7 +67,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from slug import slugify as _slugify  # noqa: E402
-from pipeline_staleness import parse_pipeline, read_file  # noqa: E402
+from md_table import require_text  # noqa: E402
+from pipeline_staleness import parse_pipeline  # noqa: E402
 
 # Files that are never evidence of work. .DS_Store is written by Finder merely for
 # *looking* at a directory, so counting it would report divergence on any folder the user
@@ -105,7 +106,7 @@ def newest_artifact(directory: Path) -> tuple[Path | None, date | None]:
 
 def scan(repo_root: Path, today: date, min_lag_days: int) -> dict:
     """Compare every active pipeline row's Date Updated against its artifacts."""
-    content = read_file(repo_root / "data" / "job-pipeline.md")
+    content = require_text(repo_root, "data/job-pipeline.md")
     parsed = parse_pipeline(content, today, None)
 
     diverged: list[dict] = []
@@ -205,9 +206,9 @@ def main() -> int:
 
     result = scan(repo_root, today, args.min_lag_days)
     print(json.dumps(result, indent=2) if args.json else render(result))
-    # Always 0. This is a reporter, not a gate; a non-zero exit would make it a
-    # blocking check nobody agreed to, and a reporter that can fail a pipeline
-    # gets removed from the pipeline.
+    # 0 whatever it found. This is a reporter, not a gate; a non-zero exit for a finding
+    # would make it a blocking check nobody agreed to. Only a pipeline file that is missing,
+    # empty, unreadable or without a table exits 1 (md_table.require_text): nothing was compared.
     return 0
 
 

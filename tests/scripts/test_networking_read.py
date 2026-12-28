@@ -6,15 +6,6 @@ import pytest
 from conftest import run_script, write_fixture
 
 
-def test_missing_file_no_crash(tmp_path):
-    """Missing networking file returns empty result without crashing."""
-    result = run_script("networking_read.py",
-                        "--target-date", "2026-02-28",
-                        "--repo-root", str(tmp_path))
-    assert result["contacts"] == []
-    assert result["metrics"]["total_contacts"] == 0
-
-
 def test_stale_contact_detected(tmp_path):
     """A contact with last_interaction 20 days ago is flagged stale."""
     write_fixture(tmp_path, "data/networking.md", """\

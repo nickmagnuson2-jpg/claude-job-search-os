@@ -43,6 +43,28 @@ def read_file_narrow(path: Path) -> str:
         return ""
 
 
+def require_text(root: Path, rel: str, *, optional: bool = False) -> str:
+    """The text of the data file `rel` under `root`, for a reader that reports counts.
+
+    A file that is missing, empty, unreadable or cut off before its table is reported by name
+    through out_error, so it is never shown as a count of zero. A table without rows is a real
+    zero. `optional` is for a second file that a new user does
+    not have yet: only then a missing one reads as "", and the caller names it."""
+    try:
+        text = (Path(root) / rel).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if optional:
+            return ""
+        out_error(f"no file yet: {rel}", "no_file")
+    except (OSError, UnicodeError) as e:
+        out_error(f"{rel} cannot be read: {type(e).__name__}", "unreadable_file")
+    if not text.strip():
+        out_error(f"{rel} exists but is empty", "empty_file")
+    if not any(line.startswith("|") for line in text.splitlines()):  # the parsers' own rule, no strip
+        out_error(f"{rel} exists but holds no table", "no_table")
+    return text
+
+
 def write_atomic(path: Path, content: str) -> None:
     """Write via a sibling temp file and an atomic rename, creating the folder if needed.
 
