@@ -2,6 +2,7 @@
 
 Currently one: refuse to run while a mutation run owns a source file.
 """
+import atexit
 import errno
 import itertools
 import os
@@ -32,7 +33,7 @@ from conftest_guard import (  # noqa: E402
 # permanent file per locked path and a test locks new temporary paths on every run, so the
 # folder's own entry had grown to 253 MB and a listing did not end. Three parts:
 #   1. at import, so before any test module loads inbox_lock, JOBSEARCH_LOCK_DIR points at a
-#      temporary folder; child processes inherit it and pytest_unconfigure removes it;
+#      temporary folder; child processes inherit it and it is removed at exit;
 #   2. a child whose own environment would lead it to the shared folder gets the variable too;
 #   3. an open in the shared folder by this process is refused, and the test fails by name.
 # Not covered: a command that a CHILD starts with an emptied environment.
@@ -47,10 +48,10 @@ def _leads_to_shared_locks(env) -> bool:
     return os.path.realpath(chosen) == os.path.realpath(SHARED_LOCK_DIR)
 
 
-_made_lock_dir = None
 if _leads_to_shared_locks(os.environ):
-    _made_lock_dir = os.environ[LOCK_DIR_ENV] = tempfile.mkdtemp(prefix="jobsearch-test-locks-")
-TEST_LOCK_DIR = os.environ.get(LOCK_DIR_ENV)
+    os.environ[LOCK_DIR_ENV] = tempfile.mkdtemp(prefix="jobsearch-test-locks-")
+    atexit.register(shutil.rmtree, os.environ[LOCK_DIR_ENV], ignore_errors=True)
+TEST_LOCK_DIR = os.environ[LOCK_DIR_ENV]
 _shared_lock_opens = []
 
 
@@ -119,11 +120,6 @@ def pytest_configure(config):
                    "runs when they exist; see tests/conftest.py for skip and fail")
     _keep_children_off_shared_locks()
     sys.addaudithook(_refuse_shared_lock_open)
-
-
-def pytest_unconfigure(config):
-    if _made_lock_dir:
-        shutil.rmtree(_made_lock_dir, ignore_errors=True)
 
 
 def pytest_runtest_teardown(item):
