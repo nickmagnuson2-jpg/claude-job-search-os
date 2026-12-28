@@ -89,7 +89,7 @@ from stage_vocab import closed_todo_word, is_closed_todo_status, is_terminal_sta
 # rather than reimplemented here (CLAUDE.md: consolidate duplicated domain logic).
 from gen_pii_denylist import is_distinctive_single, load_dictionary  # noqa: E402
 import todo_read  # noqa: E402  (row/header rule and the logical day: one source)
-from md_table import merge_notes, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic  # noqa: E402
+from md_table import file_holds, merge_notes, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic  # noqa: E402
 # Shared weekday/date parser (single source of truth with the outbound-draft hook).
 from check_draft_weekday import find_mismatches  # noqa: E402
 
@@ -427,13 +427,15 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
                 break
 
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
-    lines.insert(pos, fmt_active(task, priority, due, "Pending", notes))
+    row = fmt_active(task, priority, due, "Pending", notes)
+    lines.insert(pos, row)
     save_lines(todos_path, lines, content)   # write_atomic makes data/ (md_table.py:54)
 
     result: dict = {
         "status": "ok", "action": "added",
         "summary": f"Added: {task} [{priority}]" + (f" (created {TODOS_FILE})" if created else ""),
         "task": task, "priority": priority, "due": due, "created_file": created,
+        "stored": file_holds(todos_path, row),
     }
     if warning:
         result["warning"] = warning

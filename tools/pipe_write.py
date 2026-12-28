@@ -21,6 +21,8 @@ Options (all subcommands):
 
 Output: JSON to stdout
   Success: {"status": "ok", "action": "...", "summary": "..."}
+           add and note also give "stored": the text of the call is in the file now, read back
+           from it. On a duplicate_warning it says whether the known row holds that text.
   Failure: {"status": "error", "message": "...", "code": "..."}
   not_found from update/remove also carries active_candidates (Active rows whose Company
   is a prefix or close spelling of the name given) and archived_matches (the same over
@@ -48,7 +50,7 @@ from datetime import date
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
 from stage_vocab import applied_dates, applied_stamp, is_applied_stage  # noqa: E402
-from md_table import JsonArgumentParser, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
+from md_table import JsonArgumentParser, file_holds, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
 
 # Stages a row may be archived under. Must stay in sync with
 # todo_write.py TERMINAL_STAGES, which exact-matches these in ## Archived —
@@ -89,6 +91,19 @@ FIT_VERDICTS = ("fit", "not-fit", "neutral", "unknown")
 def sanitize_cell(text: str) -> str:
     """Collapse whitespace and strip any '|' that would break the 8-column row."""
     return re.sub(r"\s+", " ", str(text).replace("|", "/")).strip()
+
+
+def has_text(cell: str, text: str) -> bool:
+    """Whether the cell holds the text as whole words. A link that starts a longer link, or a
+    word inside another word, is not held."""
+    return bool(re.search(rf"(?<![^\s(<\[]){re.escape(sanitize_cell(text))}(?![^\s)>\]])",
+                          sanitize_cell(cell)))
+
+
+def not_in_row(cells: list, values: list) -> list:
+    """The values that none of the cells holds. A dash means that a field was not given."""
+    return [v for v in values if v and v.strip() not in ("", "-", "\u2014")
+            and not any(has_text(c, v) for c in cells)]
 
 
 def stamp_applied(notes: str, other_cells: list, today: str) -> tuple[str, bool]:
@@ -189,16 +204,22 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     # company alone until 2026-10-29 (dedup audit, 9d), so a second, different role at a
     # company already in the pipeline could not be added and nothing said it was dropped.
     existing_roles = []
+    known = None
     for i in range(act_start, act_end):
         if is_data_row(lines[i]):
             cols = parse_cols(lines[i])
             if cols and cols[0].lower() == args.company.lower():
                 existing_roles.append(cols[1] if len(cols) > 1 else "")
+                if existing_roles[-1].strip().lower() == args.role.strip().lower():
+                    known = known or (cols + [""] * 8)[:8]
 
-    if any(r.strip().lower() == args.role.strip().lower() for r in existing_roles):
+    if known:
+        lost = (not_in_row(known[6:8], [args.url, args.notes, args.fit_reason])
+                + not_in_row(known[4:5], [args.next_action])
+                + ([args.stage] if args.stage and args.stage.lower() != known[2].lower() else []))
         out_ok("duplicate_warning",
                f"{args.company} | {args.role} already exists in active pipeline",
-               existing_roles=existing_roles)
+               existing_roles=existing_roles, stored=not lost and not dry_run, not_stored=lost)
         return
 
     stamped = False
@@ -210,7 +231,7 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     if dry_run:
         out_ok("add", f"Would add: {args.company} | {args.role}"
                + (f" (would create {PIPELINE_FILE})" if created else ""),
-               dry_run=True, created_file=created,
+               dry_run=True, stored=False, created_file=created,
                would_mutate=[{"file": str(pipeline_path), "row": row}])
         return
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
@@ -220,6 +241,7 @@ def cmd_add(args, pipeline_path: Path, dry_run: bool) -> None:
     out_ok("add", f"Added: {args.company} | {args.role} | {stage}"
            + (f" (same company, other roles: {', '.join(existing_roles)})" if existing_roles else "")
            + (f" (created {PIPELINE_FILE})" if created else ""),
+           stored=file_holds(pipeline_path, row),
            created_file=created, company=args.company, role=args.role, stage=stage,
            fit_reason_logged=bool(getattr(args, "fit_reason", None)),
            applied_stamped=stamped)
@@ -523,11 +545,13 @@ def cmd_note(args, pipeline_path: Path, dry_run: bool) -> None:
     row = fmt_row(*cols[:6], new_notes, cols[7])
     if dry_run:
         out_ok("note", f"Would add a note to {args.company} | {cols[1]}", dry_run=True,
-               role=cols[1], would_mutate=[{"file": str(pipeline_path), "line": row_idx + 1, "row": row}])
+               stored=False, role=cols[1],
+               would_mutate=[{"file": str(pipeline_path), "line": row_idx + 1, "row": row}])
         return
     lines[row_idx] = row
     save_lines(pipeline_path, lines, content)
-    out_ok("note", f"Added a note to {args.company} | {cols[1]}", company=cols[0], role=cols[1])
+    out_ok("note", f"Added a note to {args.company} | {cols[1]}", company=cols[0], role=cols[1],
+           stored=file_holds(pipeline_path, row))
 
 
 def cmd_restage(args, pipeline_path: Path, dry_run: bool) -> None:

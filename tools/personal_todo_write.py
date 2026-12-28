@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tools import vault_paths
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
 import todo_read  # noqa: E402  (the to-do header rule: one source)
-from md_table import out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic_or_exit  # noqa: E402
+from md_table import file_holds, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic_or_exit  # noqa: E402
 
 DONE_HEADER = "| Task | Completed | Notes |"
 DONE_SEP = "| --- | --- | --- |"
@@ -165,13 +165,15 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
                 break
 
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
-    lines.insert(pos, fmt_active(task, priority, due, "Pending", notes))
+    row = fmt_active(task, priority, due, "Pending", notes)
+    lines.insert(pos, row)
     save_lines(todos_path, lines, content)
 
     result: dict = {
         "status": "ok", "action": "added",
         "summary": f"Added: {task} [{priority}]",
         "task": task, "priority": priority, "due": due,
+        "stored": file_holds(todos_path, row),
     }
     if warning:
         result["warning"] = warning

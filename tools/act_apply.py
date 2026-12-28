@@ -17,10 +17,12 @@ Options (all subcommands):
 
 Note: Todo mutations (done/add) are NOT in this script — the /act skill
 delegates those to todo_write.py directly. Inbox deletion stays in the
-skill body, gated on this script returning status:ok.
+skill body, gated on this script returning stored:true.
 
 Output: JSON to stdout
   Success: {"status": "ok", "action": "...", "summary": "..."}
+           plus "stored": the text of the call is in its file now, read back from the file.
+           Only stored true allows a caller to delete the source.
   Failure: {"status": "error", "message": "...", "code": "..."}
 
 Usage (--repo-root/--dry-run are top-level flags — they MUST come BEFORE the
@@ -47,9 +49,9 @@ from company_key import KeyIndex, exact as exact_company  # noqa: E402
 # Single source of truth for markdown-table cell escaping. Do NOT reimplement: a raw "|"
 # in any user-supplied cell silently shifts every later column of the row, and nothing
 # downstream complains. See tools/pipe_write.py:sanitize_cell.
-from pipe_write import sanitize_cell  # noqa: E402
+from pipe_write import has_text, not_in_row, sanitize_cell  # noqa: E402
 from inbox_lock import LockTimeout, file_lock  # noqa: E402
-from md_table import find_section, is_sep_row, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
+from md_table import file_holds, find_section, is_sep_row, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
 
 PIPELINE_FILE      = "data/job-pipeline.md"
 NETWORKING_FILE    = "data/networking.md"
@@ -122,9 +124,7 @@ def _not_in_row(pipeline_path: Path, company: str, role: str, values: list) -> l
     key = [sanitize_cell(v).strip().lower() for v in (company, role)]
     rows = [c for c in (parse_cols(l) for l in lines[start:end] if l.startswith("|"))
             if [x.strip().lower() for x in c[:2]] == key]
-    return [v for v in values if v and v.strip() not in ("", "-", "\u2014")
-            and not any(re.search(rf"(?<![^\s(<\[]){re.escape(sanitize_cell(v))}(?![^\s)>\]])", cell)
-                        for c in rows for cell in c[6:8])]
+    return not_in_row([cell for c in rows for cell in c[6:8]], values)
 
 
 def cmd_pipeline_add(args, pipeline_path: Path, dry_run: bool) -> None:
@@ -148,15 +148,16 @@ def cmd_pipeline_add(args, pipeline_path: Path, dry_run: bool) -> None:
         if lost:
             out_error(f"{result.get('summary', '')}, and its row does not hold: {'; '.join(lost)}. "
                       f"Nothing was stored; add it with pipe_write.py update.", "not_stored",
-                      existing_roles=result.get("existing_roles"))
-        out_ok("duplicate_warning", result.get("summary", ""), existing_roles=result.get("existing_roles"))
+                      stored=False, existing_roles=result.get("existing_roles"))
+        out_ok("duplicate_warning", result.get("summary", ""), stored=not dry_run,
+               existing_roles=result.get("existing_roles"))
         return
     if dry_run:
-        out_ok("pipeline_add", f"Would add pipeline entry: {args.company}", dry_run=True,
+        out_ok("pipeline_add", f"Would add pipeline entry: {args.company}", dry_run=True, stored=False,
                would_mutate=result.get("would_mutate"))
         return
     out_ok("pipeline_add", f"Added pipeline entry: {args.company} | {role}",
-           company=args.company, role=role)
+           company=args.company, role=role, stored=result.get("stored") is True)
 
 
 def cmd_contact_add(args, networking_path: Path, dry_run: bool) -> None:
@@ -180,6 +181,8 @@ def cmd_contact_add(args, networking_path: Path, dry_run: bool) -> None:
     note = f"Captured from {'inbox/' + source if source else 'inbox'}"
     if duplicate and company and existing.lower() != company.lower():
         note += f" (the capture names the company {company})"
+    if duplicate and "role" in (result.get("not_stored") or {}):
+        note += f" (the capture names the role {role})"
     log = ["log", args.name, "--type", "other", "--direction", "none", "--no-todo",
            "--summary", note,
            "--followup", "Review and update relationship type, add outreach if appropriate."]
@@ -190,17 +193,21 @@ def cmd_contact_add(args, networking_path: Path, dry_run: bool) -> None:
             if source:
                 out_error(f"{result.get('summary', '')}, and no --content was given, so nothing "
                           f"from inbox/{source} was stored", "no_content")
-            out_ok("duplicate_warning", result.get("summary", ""), existing_company=existing)
+            # The relationship "other" is this tool's default, not text of the capture.
+            lost = set(result.get("not_stored") or {}) - {"relationship"}
+            out_ok("duplicate_warning", result.get("summary", ""), existing_company=existing,
+                   stored=not lost and not dry_run)
             return
         logged = _owner("networking_write.py", log, repo_root, dry_run)
         if logged.get("status") != "ok":
             _relay_error(logged)
         out_ok("duplicate_warning", f"{result.get('summary', '')}. {note}", existing_company=existing,
+               stored=logged.get("stored") is True,
                **({"dry_run": True, "would_mutate": logged.get("would_mutate")} if dry_run
                   else {"logged": True}))
         return
     if dry_run:
-        out_ok("contact_add", f"Would add contact: {args.name}", dry_run=True,
+        out_ok("contact_add", f"Would add contact: {args.name}", dry_run=True, stored=False,
                would_mutate=result.get("would_mutate"))
         return
     logged = _owner("networking_write.py", log, repo_root, False)
@@ -208,7 +215,8 @@ def cmd_contact_add(args, networking_path: Path, dry_run: bool) -> None:
         out_error(f"Added contact {args.name}, but logging its first interaction failed: "
                   f"{logged.get('message', '')}", "partial_write", contact_added=True)
     out_ok("contact_add", f"Added contact: {args.name} | {company or '—'}",
-           name=args.name, company=company or "—")
+           name=args.name, company=company or "—",
+           stored=result.get("stored") is True and logged.get("stored") is True)
 
 
 def cmd_notes_add(args, repo_root: Path, dry_run: bool) -> None:
@@ -221,7 +229,7 @@ def cmd_notes_add(args, repo_root: Path, dry_run: bool) -> None:
             if args.company_slug else NOTES_FILE
         )
         out_ok("notes_add", "Would write note",
-               dry_run=True, would_mutate=[{"file": target}])
+               dry_run=True, stored=False, would_mutate=[{"file": target}])
         return
 
     if args.company_slug:
@@ -253,7 +261,7 @@ def cmd_notes_add(args, repo_root: Path, dry_run: bool) -> None:
 
         write_atomic(path, new_content)
         out_ok("notes_add", f"Written to company-notes/{slug}.md",
-               file=str(path))
+               file=str(path), stored=file_holds(path, entry))
     else:
         # Write to data/notes.md under ## From Inbox
         path = repo_root / NOTES_FILE
@@ -281,7 +289,7 @@ def cmd_notes_add(args, repo_root: Path, dry_run: bool) -> None:
         new_content = "\n".join(lines) + "\n"
         write_atomic(path, new_content)
         out_ok("notes_add", f"Written to {NOTES_FILE} (## From Inbox)",
-               file=str(path))
+               file=str(path), stored=file_holds(path, entry))
 
 
 def cmd_company_note_add(args, repo_root: Path, dry_run: bool) -> None:
@@ -305,7 +313,7 @@ def cmd_company_note_add(args, repo_root: Path, dry_run: bool) -> None:
 
     if dry_run:
         out_ok("company_note_add", f"Would prepend note to company-notes/{slug}.md",
-               dry_run=True, would_mutate=[{"file": str(path)}])
+               dry_run=True, stored=False, would_mutate=[{"file": str(path)}])
         return
 
     content = read_file(path)
@@ -332,7 +340,7 @@ def cmd_company_note_add(args, repo_root: Path, dry_run: bool) -> None:
 
     write_atomic(path, new_content)
     out_ok("company_note_add", f"Prepended note to company-notes/{slug}.md",
-           slug=slug, file=str(path))
+           slug=slug, file=str(path), stored=file_holds(path, entry))
 
 
 # ---------------------------------------------------------------------------
@@ -494,6 +502,37 @@ def _possible_duplicates(doc: dict, name: str) -> list:
     return KeyIndex(_target_display_names(doc)).possible(name)
 
 
+def _known_target(doc: dict, key: str, row: dict, dry_run: bool) -> None:
+    """Answer for a company already in the file, whose row is never edited here: ok when its row
+    under `key` holds every given value, else not_stored with the values that it does not hold
+    (item of 2026-12-23: ok, and the note was dropped)."""
+    name = row["name"]
+    rows = {k: [c for c in (doc.get(k) or []) if isinstance(c, dict) and c.get("name")
+                and exact_company(name, str(c["name"]))] for k in ("companies", "rejected")}
+    known = rows[key][0] if rows[key] else {}
+    lost = [] if known else [f"the decision itself (it is listed under "
+                             f"{'rejected' if key == 'companies' else 'companies'})"]
+    for field, given in row.items():
+        held = known.get(field)
+        if field in ("name", "active", "date") or given is False:
+            continue
+        if isinstance(given, list):
+            lost += [f"{field}: {v}" for v in given if v not in (held or [])]
+        elif not (has_text(str(held or ""), given) if field in ("notes", "reason") else held == given):
+            lost.append(f"{field}: {given}")
+    action = "target-add" if key == "companies" else "target-reject"
+    if lost:
+        out_error(f"{name} is already in scan-targets.yaml and nothing was written. Not stored: "
+                  f"{'; '.join(lost)}. Keep the text with act_apply.py company-note-add, or "
+                  f"change the row by hand.", "not_stored", company=name, added=False, stored=False)
+    out_ok(action, f"Already known, no change: {name}", company=name, added=False,
+           stored=not dry_run)
+
+
+def _target_stored(targets_path: Path, key: str, row: dict) -> bool:
+    return row in (_load_targets_doc(targets_path).get(key) or [])
+
+
 def cmd_target_add(args, targets_path: Path, dry_run: bool) -> None:
     """Add a company to data/scan-targets.yaml.
 
@@ -501,17 +540,6 @@ def cmd_target_add(args, targets_path: Path, dry_run: bool) -> None:
     career scan skips it (nothing to fetch) but the discovery collector still
     dedups against it. See tools/career_scanner/scanner.py load_targets.
     """
-    if dry_run:
-        out_ok("target-add", f"Would add target: {args.company}",
-               dry_run=True, would_mutate=[{"file": str(targets_path)}])
-        return
-
-    doc = _load_targets_doc(targets_path)
-    if _target_exists(doc, args.company):
-        out_ok("target-add", f"Already known, no change: {args.company}",
-               company=args.company, added=False)
-        return
-
     row: dict = {"name": args.company, "active": True}
     if args.ats:
         row["ats"] = args.ats
@@ -527,10 +555,20 @@ def cmd_target_add(args, targets_path: Path, dry_run: bool) -> None:
     if args.notes:
         row["notes"] = args.notes
 
+    doc = _load_targets_doc(targets_path)
+    if _target_exists(doc, args.company):
+        _known_target(doc, "companies", row, dry_run)
+        return
+    if dry_run:
+        out_ok("target-add", f"Would add target: {args.company}", dry_run=True, stored=False,
+               would_mutate=[{"file": str(targets_path)}])
+        return
+
     dupes = _possible_duplicates(doc, args.company)
     _write_validated(targets_path, "companies", row, "target-add")
     out_ok("target-add", f"Added target: {args.company}",
            company=args.company, added=True, outreach=row["outreach"],
+           stored=_target_stored(targets_path, "companies", row),
            lane=row.get("lane"), **({"possible_duplicate": dupes} if dupes else {}))
 
 
@@ -541,27 +579,26 @@ def cmd_target_reject(args, targets_path: Path, dry_run: bool) -> None:
     `rejected:` as known, so the weekly collector stops re-proposing it. A
     discarded rejection returns to the inbox every week forever.
     """
-    if dry_run:
-        out_ok("target-reject", f"Would reject: {args.company}",
-               dry_run=True, would_mutate=[{"file": str(targets_path)}])
-        return
-
-    doc = _load_targets_doc(targets_path)
-    if _target_exists(doc, args.company):
-        out_ok("target-reject", f"Already known, no change: {args.company}",
-               company=args.company, added=False)
-        return
-
     row = {"name": args.company, "date": date.today().strftime("%Y-%m-%d")}
     if args.reason:
         row["reason"] = args.reason
     if args.lane:
         row["lane"] = args.lane
 
+    doc = _load_targets_doc(targets_path)
+    if _target_exists(doc, args.company):
+        _known_target(doc, "rejected", row, dry_run)
+        return
+    if dry_run:
+        out_ok("target-reject", f"Would reject: {args.company}", dry_run=True, stored=False,
+               would_mutate=[{"file": str(targets_path)}])
+        return
+
     dupes = _possible_duplicates(doc, args.company)
     _write_validated(targets_path, "rejected", row, "target-reject")
     out_ok("target-reject", f"Recorded rejection: {args.company}",
            company=args.company, added=True, reason=args.reason,
+           stored=_target_stored(targets_path, "rejected", row),
            **({"possible_duplicate": dupes} if dupes else {}))
 
 
