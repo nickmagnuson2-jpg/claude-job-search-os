@@ -1937,31 +1937,18 @@ def test_close_candidate_with_a_kind_goes_through_the_contract(main, capsys, mon
         assert not c["closed"], "a refused close writes nothing"
 
 
-def test_set_close_outcome_refuses_with_no_close(main, capsys, monkeypatch):
-    _candidate(main, capsys, monkeypatch)
-    rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "memory", capsys=capsys)
-    assert rc == 1 and data["code"] == "no_close"
-
-
-def test_set_close_outcome_writes_once_and_refuses_a_second(main, capsys, monkeypatch):
+def test_a_legacy_close_without_a_kind_reads_as_unclassified(main, capsys, monkeypatch):
     _candidate(main, capsys, monkeypatch)
     _legacy_close(main, "Q1", "feedback_real_rule.md")
     c = dw.rule_candidates(dw.load_events(dw.paths(main)["questions"]))[0]
-    assert c["closed"] and c["close_kind"] is None          # unclassified until a kind is set
-    rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "memory", capsys=capsys)
-    assert rc == 0 and data == {"status": "ok", "id": "Q1", "to": "feedback_real_rule.md",
-                                "close_kind": "memory"}
-    rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "no-rule",
-                         capsys=capsys)
-    assert rc == 1 and data["code"] == "close_kind_already_set"
-    assert run(main, "check", capsys=capsys)[0] == 0
+    assert c["closed"] and c["close_kind"] is None
 
 
-def test_set_close_outcome_refuses_a_close_the_contract_refuses(main, capsys, monkeypatch):
-    _candidate(main, capsys, monkeypatch)
-    _legacy_close(main, "Q1", "feedback_real_rule.md")
-    rc, data, _, _ = run(main, "set-close-outcome", "Q1", "--close-kind", "skill", capsys=capsys)
-    assert rc == 1 and data["code"] == "close_contract"
+def test_set_close_outcome_is_an_unknown_command(capsys):
+    with pytest.raises(SystemExit) as exc:
+        dw.main(["set-close-outcome", "Q1", "--close-kind", "memory"])
+    assert exc.value.code == 2
+    assert "invalid choice: 'set-close-outcome'" in capsys.readouterr().err
 
 
 def test_a_hand_written_close_kind_is_not_counted(main, capsys, monkeypatch):
@@ -2078,14 +2065,6 @@ def test_s1_an_unexpected_exception_prints_one_json_line_and_exits_2(main, capsy
     assert rc == 2 and data["status"] == "error" and data["code"] == "crash", out
     assert type(exc).__name__ in data["message"]
     assert out.strip().count("\n") == 0, out
-
-
-def test_s1_set_close_outcome_on_a_question_with_no_candidate_is_refused_by_name(main, capsys):
-    # mutation survivor at 0d26dc50 (cmd_set_close_outcome, `if not cands:`): without the
-    # check the call crashed on cands[0], which the crash handler turns into code crash.
-    code, data, out, _ = run(main, "set-close-outcome", "Q99", "--close-kind", "gate",
-                             capsys=capsys)
-    assert code == 1 and data["code"] == "no_candidate", out
 
 
 # ---- Grok 2576.F2: every close-candidate goes through the contract, so a kind is required ----

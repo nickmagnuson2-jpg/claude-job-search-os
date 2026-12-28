@@ -74,7 +74,6 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py pick Q12 <label|none> --window <session> [--unseen]
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py resolve Q12 --why "<one line>"   (correction)
   PYTHONIOENCODING=utf-8 python3 tools/decision_write.py close-candidate Q12 --to <where the rule went> --close-kind KIND
-  PYTHONIOENCODING=utf-8 python3 tools/decision_write.py set-close-outcome Q12 --close-kind KIND
 
 Rulings become work and rules (S6, overnight 2026-11-29). Before it, 3 of the 11-28 rulings read
 "Nick chose the queue's recorded lean, shown to him", a ruling that rejected every option could
@@ -1134,25 +1133,6 @@ def _rulings_close_kinds() -> tuple:
     return tuple(ll.RULINGS_CLOSE_KINDS)
 
 
-def cmd_set_close_outcome(p: dict, a) -> dict:
-    """Record the close kind of a closed rule candidate: the one place a close kind is written
-    (RULING Q122). Refuses a candidate with no close, a second close kind, and a close the
-    contract refuses."""
-    with inbox_lock.file_lock(p["questions"]):
-        cands = [c for c in rule_candidates(load_events(p["questions"])) if c["id"] == a.id]
-        if not cands:
-            raise Refusal("no_candidate", f"no rule candidate for {a.id}")
-        if not cands[0]["closed"]:
-            raise Refusal("no_close", f"{a.id}'s candidate has no close; run close-candidate "
-                                      f"{a.id} --to <where the rule went> --close-kind KIND")
-        if cands[0]["close_kind"]:
-            raise Refusal("close_kind_already_set",
-                          f"{a.id} already closed as {cands[0]['close_kind']}")
-        ev = _close_outcome_event(p, a.id, cands[0]["to"], a.close_kind)
-        append(p["questions"], ev)
-    return {"status": "ok", "id": a.id, "to": cands[0]["to"], "close_kind": ev["close_kind"]}
-
-
 def check_why(why, outcome: str):
     if why is not None and ("\n" in why or "\r" in why):
         raise Refusal("bad_why", "--why is one line")
@@ -1760,12 +1740,7 @@ def parser() -> argparse.ArgumentParser:
     cc.add_argument("--close-kind", default=None,
                     help="skill | gate | pointer | memory | no-rule; checked by "
                          "learning_ledger.close_defects. Required: a close without one is "
-                         "refused (Grok 2576.F2); set-close-outcome classes a close from before")
-    so = sub.add_parser("set-close-outcome")
-    so.add_argument("id")
-    so.add_argument("--close-kind", required=True,
-                    help="skill | gate | pointer | memory | no-rule (the one place a close kind is "
-                         "written)")
+                         "refused (Grok 2576.F2)")
     tk = sub.add_parser("takeover")
     tk.add_argument("--org", required=True)
     sub.add_parser("check")
@@ -1792,8 +1767,6 @@ def main(argv=None) -> int:
             emit(cmd_pick(p, a))
         elif a.cmd == "close-candidate":
             emit(cmd_close_candidate(p, a))
-        elif a.cmd == "set-close-outcome":
-            emit(cmd_set_close_outcome(p, a))
         else:
             result, code = cmd_check(p)
             emit(result)

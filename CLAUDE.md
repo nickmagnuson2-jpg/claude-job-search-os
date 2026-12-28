@@ -69,7 +69,7 @@ After any user correction, run the **full tiered protocol** — not just a lesso
 
    **Pointer forms** (a rule leaving the backlog without a gate): `superseded by <dated ruling or path>`, `merged into <memory file>`, `parked by <ref, YYYY-MM-DD>`. State fields go through `tools/memory_write.py`; `check_memory_frontmatter_write.py` blocks other writers.
 
-   **`occurrences` / `promoted` / `reopen_gate` / `last_cited` are the ONLY keys `tools/scan_promotion_candidates.py` reads** — the detector behind the weekly `memory-promotion-scan` job. A memory file without them is **invisible** to it: the rule accumulates fires while reporting as a first-timer, and no promotion ever surfaces. Prose alone does not register. (384 of 403 `feedback_*.md` files, 95%, were invisible this way until it was fixed 2026-08-13.)
+   **`occurrences` / `promoted` / `reopen_gate` / `last_cited` are the ONLY keys `tools/scan_promotion_candidates.py` reads** — the detector that `/standup` runs through `tools/attention.py`. A memory file without them is **invisible** to it: the rule accumulates fires while reporting as a first-timer, and no promotion ever surfaces. Prose alone does not register. (384 of 403 `feedback_*.md` files, 95%, were invisible this way until it was fixed 2026-08-13.)
 
    - **Rule:** the new rule, plainly stated
    - **Why:** the underlying principle
@@ -85,7 +85,7 @@ After any user correction, run the **full tiered protocol** — not just a lesso
 
 ### Step 2 — Plan promotion via REOPEN gate (when build cost > 5 min)
 
-If the structural fix (skill edit / hook addition / framework rewrite) takes more than a few minutes and you're not building it now, **record the REOPEN gate in the rule file's `reopen_gate` frontmatter** (the weekly `memory-promotion-scan` reads it), or, when the fix belongs to a workstream, in that `data/workstreams/` file. Do not add a parked todo. Per [[feedback_defer_todos_as_reopen_gates]].
+If the structural fix (skill edit / hook addition / framework rewrite) takes more than a few minutes and you're not building it now, **record the REOPEN gate in the rule file's `reopen_gate` frontmatter** (`tools/scan_promotion_candidates.py` reads it), or, when the fix belongs to a workstream, in that `data/workstreams/` file. Do not add a parked todo. Per [[feedback_defer_todos_as_reopen_gates]].
 
 - **The REOPEN gate is mandatory.** "Build by [date]" is the failure mode; "REOPEN when this fires a 2nd time" is the correct shape.
 
