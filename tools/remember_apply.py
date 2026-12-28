@@ -51,7 +51,7 @@ _sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inbox_lock
 import outreach_status  # noqa: E402
 from networking_write import check_log_sequence, networking_lock  # noqa: E402
-from md_table import find_section, is_sep_row, out_error, out_ok, parse_cols, read_file, write_atomic  # noqa: E402
+from md_table import find_section, is_sep_row, out_error, out_ok, parse_cols, read_file, write_atomic, writer_lock  # noqa: E402
 
 NOTES_FILE      = "data/notes.md"
 DECISIONS_FILE  = "data/decisions.md"
@@ -566,12 +566,16 @@ def apply_personal_capture(note: str, dest: dict, repo_root: Path) -> dict:
     entry = f"- {stamp} — {note.strip()}\n"
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    existing = read_file(target)
-    if not existing.strip():
-        existing = "# Inbox\n\n<!-- Personal captures. Review and route periodically. -->\n\n"
-    if not existing.endswith("\n"):
-        existing += "\n"
-    write_atomic(target, existing + entry)
+    # The Granola job writes this inbox too, under the same lock. The message leaves the path
+    # out (see below).
+    with writer_lock(target, lambda _: OSError(
+            "the personal inbox is locked, nothing was written; run the command again")):
+        existing = read_file(target)
+        if not existing.strip():
+            existing = "# Inbox\n\n<!-- Personal captures. Review and route periodically. -->\n\n"
+        if not existing.endswith("\n"):
+            existing += "\n"
+        write_atomic(target, existing + entry)
 
     # The absolute path is NOT returned: this JSON is echoed into the session
     # transcript, and the vault location is the private fact vault_paths exists

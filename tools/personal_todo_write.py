@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tools import vault_paths
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
+import md_table  # noqa: E402
 import todo_read  # noqa: E402  (the to-do header rule: one source)
 from md_table import out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic_or_exit  # noqa: E402
 
@@ -303,14 +304,15 @@ def main() -> None:
     cmd = filtered[0].lower()
     extra_args = filtered[1:]
 
-    if cmd == "add":
-        cmd_add(extra_args, todos_path)
-    elif cmd == "done":
-        cmd_done(extra_args, todos_path)
-    elif cmd == "clear":
-        cmd_clear(todos_path)
-    else:
-        out_error(f"Unknown command: {cmd}. Use: add, done, clear")
+    with md_table.writer_lock(todos_path):
+        if cmd == "add":
+            cmd_add(extra_args, todos_path)
+        elif cmd == "done":
+            cmd_done(extra_args, todos_path)
+        elif cmd == "clear":
+            cmd_clear(todos_path)
+        else:
+            out_error(f"Unknown command: {cmd}. Use: add, done, clear")
 
 
 if __name__ == "__main__":

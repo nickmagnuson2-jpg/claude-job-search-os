@@ -41,12 +41,14 @@ update of a row that is already Applied stamps nothing, so a follow-up is not co
 second application. The rule is shared through stage_vocab.py.
 """
 import argparse
+import contextlib
 import difflib
 import re
 import sys
 from datetime import date
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
+import md_table  # noqa: E402
 from stage_vocab import applied_dates, applied_stamp, is_applied_stage  # noqa: E402
 from md_table import JsonArgumentParser, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
 
@@ -131,7 +133,7 @@ def save_lines(path: Path, lines: list, original_content: str) -> None:
     content = "\n".join(lines)
     if original_content.endswith("\n"):
         content += "\n"
-    write_atomic(path, content)
+    md_table.write_atomic_or_exit(path, content)
     # Keep data/companies.yaml in step with any company this write introduced.
     try:
         from company_dim import sync_after_write
@@ -679,18 +681,19 @@ def main() -> None:
         if getattr(args, field, None):
             setattr(args, field, sanitize_cell(getattr(args, field)))
 
-    if args.command == "add":
-        cmd_add(args, pipeline_path, args.dry_run)
-    elif args.command == "update":
-        cmd_update(args, pipeline_path, args.dry_run)
-    elif args.command == "remove":
-        cmd_remove(args, pipeline_path, args.dry_run)
-    elif args.command == "note":
-        cmd_note(args, pipeline_path, args.dry_run)
-    elif args.command == "restage":
-        cmd_restage(args, pipeline_path, args.dry_run)
-    else:
-        out_error(f"Unknown command: {args.command}")
+    with contextlib.nullcontext() if args.dry_run else md_table.writer_lock(pipeline_path):
+        if args.command == "add":
+            cmd_add(args, pipeline_path, args.dry_run)
+        elif args.command == "update":
+            cmd_update(args, pipeline_path, args.dry_run)
+        elif args.command == "remove":
+            cmd_remove(args, pipeline_path, args.dry_run)
+        elif args.command == "note":
+            cmd_note(args, pipeline_path, args.dry_run)
+        elif args.command == "restage":
+            cmd_restage(args, pipeline_path, args.dry_run)
+        else:
+            out_error(f"Unknown command: {args.command}")
 
 
 if __name__ == "__main__":
