@@ -60,7 +60,7 @@ import outreach_status  # noqa: E402
 from reply_classify import (base_type, contact_line_indices, contact_lines,  # noqa: E402
                             direction, entry_header, open_reply, with_direction)
 from pipe_write import sanitize_cell  # noqa: E402
-from md_table import JsonArgumentParser, find_section, load_lines, is_sep_row, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
+from md_table import file_holds, JsonArgumentParser, find_section, load_lines, is_sep_row, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
 
 NETWORKING_FILE  = "data/networking.md"
 TODOS_FILE       = "data/job-todos.md"
@@ -644,20 +644,26 @@ def cmd_add(args, networking_path: Path, dry_run: bool) -> None:
 
     # Collect existing contact names once (for exact + fuzzy dup checks).
     contacts_start, contacts_end = find_section(lines, r"^##\s+Contacts")
-    existing_names = []
+    existing_names, rows = [], {}
     if contacts_start != -1:
         for i in range(contacts_start, contacts_end):
             if is_data_row(lines[i]):
                 cols = parse_cols(lines[i])
                 if cols and cols[0]:
                     existing_names.append((cols[0], cols[1] if len(cols) > 1 else ""))
+                    rows.setdefault(cols[0].lower(), (cols + [""] * 7)[:7])
 
     # Exact duplicate check (case-insensitive name).
     for nm, co in existing_names:
         if nm.lower() == args.name.lower():
+            cells = rows[nm.lower()]
+            lost = {field: given for field, given, i in (
+                        ("company", company, 1), ("role", role, 2),
+                        ("relationship", args.relationship, 3), ("email", email, 6))
+                    if given and given != "—" and given.lower() != cells[i].lower()}
             out_ok("duplicate_warning",
                    f"{args.name} already exists in contacts",
-                   existing_company=co)
+                   existing_company=co, stored=not lost and not dry_run, not_stored=lost)
             return
 
     # Fuzzy duplicate guard: catch spelling variants of the SAME person
@@ -716,11 +722,11 @@ def cmd_add(args, networking_path: Path, dry_run: bool) -> None:
     commit_lines(networking_path, lines, content, dry_run)
     if dry_run:
         out_ok("add", f"Would add contact: {args.name}",
-               dry_run=True,
+               dry_run=True, stored=False,
                would_mutate=[{"file": str(networking_path), "row": row}])
         return
     out_ok("add", f"Added contact: {args.name}",
-           name=args.name, company=company)
+           name=args.name, company=company, stored=file_holds(networking_path, row))
 
 
 
@@ -921,6 +927,16 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
     prior_newest = newest_entry_date(lines, args.name)
     backdated = prior_newest is not None and log_date < prior_newest
 
+    # The same text already logged to this contact on this date is a repeated run, not a second
+    # contact (3520.F2). Replies have their own rule in apply_log.
+    entry = "\n".join(entry_lines)
+    if (args.direction == "none" and not args.capture and find_contact_row(lines, args.name) != -1
+            and f"\n{entry}" in "\n".join(["", *contact_lines(lines, args.name), ""])):
+        out_ok("log", f"Already logged for {args.name} on {log_date}, nothing written",
+               name=args.name, date=log_date, already_logged=True,
+               stored=not dry_run and not args.check)
+        return
+
     refusal = apply_log(lines, args.name, log_date, entry_lines, args.direction, args.new_reply,
                         log_time, capture_id=args.capture)
     if refusal:
@@ -928,14 +944,14 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
                   **({"existing": refusal["existing"]} if "existing" in refusal else {}))
     if args.check:
         out_ok("log", f"Would log interaction for {args.name}: nothing refuses it",
-               checked=True, name=args.name, date=log_date)
+               checked=True, stored=False, name=args.name, date=log_date)
         return
     # The dry run returns only after the refusals above, so it refuses what the log would
     # (friction row: a dry run said "Would log" for a contact the log refuses). apply_log
     # changed only the in-memory lines; nothing is saved.
     if dry_run:
         out_ok("log", f"Would log interaction for {args.name}",
-               dry_run=True,
+               dry_run=True, stored=False,
                would_mutate=[{"file": str(networking_path), "entry": header}])
         return
 
@@ -1026,7 +1042,7 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
                  "skipped": [s for s, on in (("follow-up to-do", would_todo),
                                              ("outreach status check", would_flip)) if on]}
     out_ok("log", f"Logged interaction for {args.name}: {args.summary}",
-           name=args.name, date=log_date,
+           name=args.name, date=log_date, stored=file_holds(networking_path, entry),
            outreach_log_updated=outreach_updated,
            todo_added=todo_added, todos_file=TODOS_FILE, **extra)
 

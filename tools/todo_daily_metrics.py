@@ -370,14 +370,48 @@ _ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _MD_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})\b")
 
 
+# The dates of a cell that are not its call's: a closed list of exact forms, each with its
+# own test row. Any other wording keeps the earliest date. A general reading of the words
+# around a date was tried three times, and each version took the date from a call.
+_DAY = r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?"
+_DATE = r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2})\b"
+_CLOCK = r"(?:\s+\d{1,2}(?::\d{2})?(?:\s*[ap]m)?(?:\s+[pmce][sd]?t)?\b)?"
+_CLAUSE_START = r"(?:^|[;,(]|\.\s|\s[-\u2013\u2014]\s)\s*"
+# The clause ends after the date, or a comma or dash leads to a clause with its own date.
+_CLAUSE_END = (r"(?=\s*(?:$|[;()]|\.(?:\s|$)"
+               r"|(?:,|\s[-\u2013\u2014])\s(?:(?!\s-\s)[^;,.()\u2013\u2014])*" + _DATE + "))")
+_OTHER_DATE_RE = re.compile("|".join((
+    rf"{_CLAUSE_START}prep(?:\s+by)?\s+{_DAY}({_DATE}){_CLOCK}{_CLAUSE_END}",
+    rf"{_CLAUSE_START}(?:\w+\s+)?/prep-interview\s+by\s+{_DAY}({_DATE}){_CLAUSE_END}",
+    rf"{_CLAUSE_START}review\s+{_DAY}({_DATE})(?=,\s+run\s+/debrief\b)",
+    rf"\b(?:moved|rescheduled)\s+from\s+{_DAY}({_DATE}){_CLOCK}"
+    rf"(?:,\s+per\s+\w+\s+({_DATE})(?=\))|(?=\s+to\b)|{_CLAUSE_END})",
+    rf"\bdossier\s+done\s+{_DAY}({_DATE}){_CLAUSE_END}",
+    rf"\b(?:brief|email(?:\s+to(?:\s+\w+){{1,2}})?)\s+sent\s+{_DAY}({_DATE}){_CLOCK}"
+    rf"(?:(?=\s+to\b)|{_CLAUSE_END})",
+    rf"\bapplication\s+submitted\s+{_DAY}({_DATE}){_CLAUSE_END}",
+    rf"\bnudge\s+\w+\s+if\s+nothing\s+by\s+{_DAY}({_DATE}){_CLAUSE_END}",
+)), re.IGNORECASE)
+
+
+def _other_dates(text: str) -> set:
+    """Where the dates of _OTHER_DATE_RE start in text."""
+    return {m.start(i) for m in _OTHER_DATE_RE.finditer(text) for i in range(1, m.re.groups + 1)}
+
+
 def _extract_dates(text: str, today: date) -> list:
-    """Pull candidate dates from free text. Handles ISO (YYYY-MM-DD) and bare
-    M/D (year inferred relative to `today`, with Dec->Jan rollover). Times like
+    """The dates of _dated_positions, without their positions."""
+    return [d for d, _ in _dated_positions(text, today)]
+
+
+def _dated_positions(text: str, today: date) -> list:
+    """Pull candidate dates, each with its position, from free text. Handles ISO
+    (YYYY-MM-DD) and bare M/D (year inferred relative to `today`, with Dec->Jan rollover). Times like
     "12:30" use a colon and are never matched by the slash-based M/D regex."""
     found = []
     for m in _ISO_DATE_RE.finditer(text):
         try:
-            found.append(date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+            found.append((date(int(m.group(1)), int(m.group(2)), int(m.group(3))), m.start()))
         except ValueError:
             continue
     for m in _MD_DATE_RE.finditer(text):
@@ -394,7 +428,7 @@ def _extract_dates(text: str, today: date) -> list:
                 cand = date(today.year + 1, month, day)
             except ValueError:
                 pass
-        found.append(cand)
+        found.append((cand, m.start()))
     return found
 
 
@@ -419,6 +453,11 @@ def parse_upcoming_scheduled(pipeline_content: str, today: date,
     past prep date, so it never surfaced). Stage is not merged into the scan
     because it also logs same-day actions ("emailed X 10/22"), and that date
     would displace the row's real upcoming Next-Action date.
+
+    A cell can hold a prep date, a deadline or the old date of a moved call beside the
+    interview. Those lose to any other date (_OTHER_DATE_RE); of the others the earliest wins.
+    When only such a date is in the window and another one is later, the row is a follow-up
+    (is_event false), not the event.
 
     Origin: a next-day interview written into the pipeline
     Next-Action was invisible to /standup and /checkout because both rank only
@@ -453,21 +492,24 @@ def parse_upcoming_scheduled(pipeline_content: str, today: date,
                           and bool(SCHEDULED_EVENT_RE.search(stage)))
         candidates = []
         for text in (next_action, stage if stage_is_event else ""):
-            in_window = [d for d in _extract_dates(text, today)
-                         if today <= d <= window_end]
+            others = _other_dates(text)
+            ranked = [(pos in others, d) for d, pos in _dated_positions(text, today)
+                      if d >= today]
+            in_window = [(r, d) for r, d in ranked if d <= window_end]
             if in_window:
-                candidates.append((text, in_window))
+                other, event_date = min(in_window)
+                event_is_later = other and not min(ranked)[0]
+                candidates.append((event_date, bool(SCHEDULED_EVENT_RE.search(text))
+                                   and not event_is_later))
         if not candidates:
             continue
-        source, dates = next(((t, d) for t, d in candidates
-                              if SCHEDULED_EVENT_RE.search(t)), candidates[0])
-        event_date = min(dates)
+        event_date, is_event = next((c for c in candidates if c[1]), candidates[0])
         results.append({
             "company": cols[0],
             "role": cols[1] if len(cols) > 1 else "",
             "date": event_date.strftime("%Y-%m-%d"),
             "days_until": (event_date - today).days,
-            "is_event": bool(SCHEDULED_EVENT_RE.search(source)),
+            "is_event": is_event,
             "stage": stage,
             "next_action": next_action,
         })

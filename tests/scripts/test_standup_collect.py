@@ -559,6 +559,93 @@ def test_a_todo_finds_the_prep_file_through_a_known_company_or_contact(tmp_path)
     assert [t for _, _, t in _listed(root)] == ["11:00 AM"]
 
 
+LEE = "| Lee Sample | Echo | PM | peer | 2026-01-01 | 2026-01-06 | — |\n"
+
+
+@pytest.mark.parametrize("text", [
+    "Update Sam after the Fri 1/9 Lee call",
+    "Thank Lee after the call 1/9",
+    "Follow up after the call 1/9",
+    "Send the memo after our Echo interview on Fri 1/9",
+    "Panel after the Echo screen Fri 1/9",
+])
+def test_a_call_after_the_word_after_stays_listed(tmp_path, text):
+    """Whose call it is cannot be told from free text, and a wrong guess would hide a call."""
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text), contacts=LEE,
+                       todo=_todo_row("Echo panel 1/9 11:00 AM"))
+    assert "Acme" in [w for w, _, _ in _listed(root)]
+
+
+def test_a_timed_call_in_front_of_the_word_after_keeps_its_line(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row(
+        "Acme", action="Screen Fri 1/9 9:00 AM; coffee 2pm after the screen 1/9"))
+    assert [c for _, _, c in _listed(root)] == ["9:00 AM", "2pm"]
+
+
+def test_a_shorter_name_never_borrows_the_prep_file_of_a_longer_one(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme Widgets"),
+                       todo=_todo_row("Acme Widg call Fri 1/9 9:00 AM"),
+                       files=["output/acme-widgets/010826-prep.md"])
+    assert len(_listed(root)) == 1
+
+
+@pytest.mark.parametrize("due, notes, shown", [
+    ("2026-01-08", "", True),
+    ("2026-01-01", "", True),                            # 7 days ago
+    ("2025-12-31", "", False),                           # 8
+    ("2026-01-20", "Booked 12/1", True),           # the due date counts first
+    ("—", "", True),                                     # nothing tells its age
+    ("—", "Booked 2026-01-01", True),
+    ("—", "Booked 2025-12-31", False),
+    ("—", "Booked 2025-12-20, moved 1/5", True),         # the newest date
+    ("—", "Booked 2025-12-20, deck due 1/20", False),    # a date to come is not when it was written
+])
+def test_an_undated_call_in_an_old_todo_is_not_shown_every_morning(tmp_path, due, notes, shown):
+    """A day's name reaches a week at most, so "today" in a to-do of last month is over."""
+    root = _calls_repo(tmp_path, todo=_todo_row("Beta call today 2pm", notes).replace("2026-01-08", due))
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [u["who"] for u in out["undated"]] == ["Beta call today 2pm"] * shown
+
+
+def test_a_call_with_a_date_stays_listed_however_old_its_todo_is(tmp_path):
+    root = _calls_repo(tmp_path, todo=_todo_row("Beta call Fri 1/9 2pm").replace("2026-01-08", "2025-12-01"))
+    assert [t for _, _, t in _listed(root)] == ["2pm"]
+
+
+@pytest.mark.parametrize("entry, shown", [
+    ("2026-01-08", True), ("2026-01-01", True), ("2025-12-31", False)])
+def test_an_undated_call_in_an_old_contact_entry_is_not_shown_every_morning(tmp_path, entry, shown):
+    root = _calls_repo(tmp_path, contacts=LEE, log=f"### Lee Sample — Echo\n\n#### {entry} | email | booked\n"
+                                                   "**Follow-up:** Call Friday 11am\n")
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [u["who"] for u in out["undated"]] == ["Lee Sample (Echo)"] * shown
+
+
+@pytest.mark.parametrize("action, files, listed", [
+    ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010826-prep.md"], ["2:30 PM PT"]),
+    ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010826-prep.md", "010926-prep-lee.md"], []),
+    ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010826-prep.md", "120125-prep.md"],
+     ["2:30 PM PT"]),        # the listed call names the newest file, not the old one
+    ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", [], ["9:00 AM PT", "2:30 PM PT"]),
+    ("Call Thu 1/8 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010726-prep.md"], []),   # two days
+])
+def test_one_prep_file_counts_for_one_call_of_a_company_on_a_day(tmp_path, action, files, listed):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action=action),
+                       files=["output/acme/" + f for f in files])
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [c["time"] for c in out["calls"]] == listed
+    assert all(c["newest_prep"] == ("output/acme/" + files[0] if files else None) for c in out["calls"])
+    named = [(c["date"], c["newest_prep"]) for c in out["prepared"]]
+    assert len(set(named)) == len(named), "each prepared call of a day names a file of its own"
+
+
+def test_one_prep_file_counts_for_each_company_on_the_same_day(tmp_path):
+    root = _calls_repo(tmp_path, pipe=(_pipe_row("Acme", action="Call Fri 1/9 9:00 AM")
+                                       + _pipe_row("Beta", action="Call Fri 1/9 2:00 PM")),
+                       files=["output/acme/010826-prep.md", "output/beta/010826-prep.md"])
+    assert _listed(root) == []
+
+
 @pytest.mark.parametrize("name", ["job-pipeline.md", "job-todos.md", "networking.md"])
 @pytest.mark.parametrize("fault", ["missing", "not-utf8", "no-table"])
 def test_a_source_that_cannot_be_read_is_named_and_the_others_still_count(tmp_path, name, fault):
