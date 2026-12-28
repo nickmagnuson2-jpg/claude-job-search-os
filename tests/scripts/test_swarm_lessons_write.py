@@ -166,7 +166,7 @@ def test_check_skips_a_blank_line(tmp_path):
 # Old-form keys seen in practice: a lane label alone, a lane label with a hex suffix, or a name plus a lane label, for the brief's
 # '<session>-<ref>', so swarm_watch --closeout (exact key) could not find a lane's lessons.
 
-@pytest.mark.parametrize("key", ["S6", "L6", "L5-abcd1234", "proj-a1-L4", "proj-a1-ABC123",
+@pytest.mark.parametrize("key", ["S6", "L6", "L5-abcd1234", "proj-a1-L4",
                                  "proj-a1 [abc123]", "proj-a1-abc123-L7", "abc123"])
 def test_add_refuses_a_session_key_that_is_not_name_ref(tmp_path, key):
     code, out, p = run(["add", "--swarm", "1201", "--session", key, "--kind", "mistake",
@@ -181,6 +181,43 @@ def test_add_takes_a_name_ref_key(tmp_path, key):
     code, out, p = run(["add", "--swarm", "1201", "--session", key, "--kind", "validated",
                         "--lesson", "A lesson that is long enough to pass."], tmp_path)
     assert code == 0, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("typed", ["proj-A1-abc123", "proj-a1-ABC123", " PROJ-A1-ABC123 "])
+def test_add_stores_a_key_with_capitals_in_lowercase_and_reports_it(tmp_path, typed):
+    """Sections are launched under names with capitals; their complete keys were refused."""
+    args = list(GOOD)
+    args[args.index("--session") + 1] = typed
+    code, out, p = run(args, tmp_path)
+    assert code == 0, p.stdout + p.stderr
+    assert rows(tmp_path)[0]["session"] == out["session"] == "proj-a1-abc123"
+
+
+def test_dispose_stores_a_key_with_capitals_in_lowercase_too(tmp_path):
+    run(GOOD, tmp_path)
+    code, out, p = run(["dispose", "--swarm", "1129b", "--line", "1", "--session",
+                        "Proj-A1-ABC123", "--disposition", "drop", "--detail",
+                        "an invented reason to drop this"], tmp_path)
+    assert code == 0, p.stdout + p.stderr
+    event = rows(tmp_path)[1]
+    assert event["session"] == event["disposition"]["session"] == "proj-a1-abc123"
+
+
+@pytest.mark.parametrize("typed,value", [
+    ("Proj-A1", "--session proj-a1-REF,"), ("L6", "--session l6-REF,"),
+    ("proj-a1-abcd1234", "--session proj-a1-abcd1234-REF,"),
+    ("proj-a1 [abc123]", None), ("Not A Session", None), ("proj_a1", None), ("proj-", None),
+])
+def test_a_key_without_a_ref_is_refused_with_the_value_to_pass(tmp_path, typed, value):
+    args = list(GOOD)
+    args[args.index("--session") + 1] = typed
+    code, out, _ = run(args, tmp_path)
+    assert code == 1 and len(out["reasons"]) == 1 and "name-ref" in out["reasons"][0], out
+    if value:
+        assert value in out["reasons"][0] and "ListAgents" in out["reasons"][0]
+    else:
+        assert "REF" not in out["reasons"][0]
+    assert not (tmp_path / "output").exists()
 
 
 def test_check_reports_bad_keys_since_the_rule_and_rewrites_nothing(tmp_path):
@@ -598,7 +635,7 @@ def test_invalid_rows_names_each_bad_line_and_skips_good_ones(tmp_path):
 # ---- swarm-120626c S1 Do (7): the two refusals that burned turns print the form to use --------
 
 @pytest.mark.parametrize("over,needle", [
-    (["--session", "L9-851615"], "lowercase letters, digits and hyphens"),
+    (["--session", "L9 851615"], "lowercase letters, digits and hyphens"),
     (["--rule", "Any staged patch line uses -F 0; its failure test alters a context line..md"],
      "put the rule text in --lesson"),
     (["--new-rule", "Rule text that is not a file name"], "put the rule text in --lesson"),

@@ -146,13 +146,25 @@ def validate(row) -> list[str]:
     return reasons
 
 
+def session_key(typed: str | None) -> str:
+    """The --session value as a row stores it: a complete name-ref key in lowercase, since
+    sections are launched under names with capitals and swarm_watch --closeout compares the key
+    exactly. Anything else is returned as typed, for session_form_defect to refuse."""
+    typed = (typed or "").strip()
+    return typed.lower() if SESSION_RE.fullmatch(typed.lower()) else typed
+
+
 def session_form_defect(row: dict) -> str | None:
     """A reason when the row's session key is not name-ref, else None."""
     s = str(row.get("session") or "").strip()
     if s and not SESSION_RE.fullmatch(s):
-        return (f"session: {s!r} is not name-ref, the session name plus its 6-hex ref "
-                "(e.g. proj-a1-abc123): lowercase letters, digits and hyphens only, ending "
-                "'-' and six hex digits")
+        why = (f"session: {s!r} is not name-ref, the session name plus its 6-hex ref "
+               "(e.g. proj-a1-abc123): lowercase letters, digits and hyphens only, ending "
+               "'-' and six hex digits")
+        if SESSION_RE.fullmatch(f"{s.lower()}-000000"):     # only the ref is missing
+            why += (f". Pass --session {s.lower()}-REF, with REF the six hex digits in brackets "
+                    "after this session's name in the first line of ListAgents")
+        return why
     return None
 
 
@@ -238,7 +250,7 @@ def cmd_add(a, root: Path) -> int:
     if rule and not rule.endswith(".md"):
         rule += ".md"
     row = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "swarm": a.swarm,
-           "session": (a.session or "").strip(), "kind": a.kind, "lesson": (a.lesson or "").strip()}
+           "session": session_key(a.session), "kind": a.kind, "lesson": (a.lesson or "").strip()}
     new_rule = (a.new_rule or "").strip()
     if new_rule and not new_rule.endswith(".md"):
         new_rule += ".md"
@@ -288,7 +300,7 @@ def cmd_add(a, root: Path) -> int:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     except inbox_lock.LockTimeout as exc:
         return emit({"action": "refused", "reasons": [f"locked by another writer: {exc}"]}, 1)
-    return emit({"action": "added", "file": str(f), "line": n + 1}, 0)
+    return emit({"action": "added", "file": str(f), "line": n + 1, "session": row["session"]}, 0)
 
 
 def _default_memory_dir() -> Path:
@@ -335,7 +347,7 @@ def dispose(root: Path, swarm: str, line: int, session: str, kind: str, detail: 
     """Append one dispose event for lesson `line` of swarm `swarm`. Returns
     {"action": "disposed", ...} or {"action": "refused", "reasons": [...]}. The one dispose path:
     the CLI and memory_write's automatic bump both call it."""
-    session = (session or "").strip()
+    session = session_key(session)
     reasons = ll.disposition_defects(kind, detail)
     form = session_form_defect({"session": session})
     if form:
