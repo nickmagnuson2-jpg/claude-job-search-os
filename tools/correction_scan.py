@@ -56,7 +56,7 @@ MAX_CHARS = 1500             # of one message
 CALL_TIMEOUT_S = 600
 SHOW_DAYS = 7                # on the page
 MATCH_DAYS = 30              # a repeat is matched against proposals this recent
-STALE_HOURS = 30             # a nightly run older than this did not happen
+DUE = dt.time(4, 20)         # local start time of the job (its plist); a run older than the last one was missed
 
 DEFINITION = """A message is a CORRECTION when its writer tells the assistant that something it did, said, wrote, assumed or left out was wrong, unwanted or not as agreed, and that it should be different. It counts when:
 - he rejects or changes the assistant's work because it is wrong or not how he wants it, a draft edit included;
@@ -304,10 +304,13 @@ def for_page(root: Path, now: dt.datetime) -> dict:
         runs = [r for r in rows if r["kind"] == "run"]
         problem = None
         if runs:
-            at = dt.datetime.fromisoformat(runs[-1]["at"])
+            at, local = dt.datetime.fromisoformat(runs[-1]["at"]), now.astimezone()
+            due = local.replace(hour=DUE.hour, minute=DUE.minute, second=0, microsecond=0)
+            if local < due:
+                due -= dt.timedelta(days=1)
             if not runs[-1]["ok"]:
                 problem = f"The last scan failed ({runs[-1]['at'][:16]}): {runs[-1]['error']}"
-            elif now.astimezone() - at.astimezone() > dt.timedelta(hours=STALE_HOURS):
+            elif at < due:
                 problem = f"No scan has run since {runs[-1]['at'][:16]}."
         first = (now.date() - dt.timedelta(days=SHOW_DAYS)).isoformat()
         items = [{"date": last_seen(p), "text": p["text"], "what": p["what"], "times": 1 + len(p["also"])}

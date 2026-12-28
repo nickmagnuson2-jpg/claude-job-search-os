@@ -990,6 +990,12 @@ def test_a_proposal_shows_his_words_the_date_and_how_often():
     assert "2026-01-06, 3 times" in got and "more in" not in got
 
 
+def test_a_long_quote_does_not_hide_the_date_and_the_count():
+    # As for #drift li above: the generic li rule shows two lines, and these stand after the quote.
+    rule = re.search(r"#corrections li\{([^}]*)\}", mp.CSS)
+    assert rule and "display:block" in rule.group(1)
+
+
 def test_no_proposals_and_no_problem_make_no_block():
     assert 'id="corrections"' not in _corrections()
     assert mp.render_corrections({"items": [], "problem": None}, words=True) == ""

@@ -412,14 +412,31 @@ def test_the_page_gets_open_proposals_of_the_last_seven_days_newest_first(tmp_pa
 
 @pytest.mark.parametrize("rows,says", [
     ([_run(ok=False, error="over the cap")], "failed"),
-    ([_run(at=NOW - dt.timedelta(hours=31))], "No scan has run since"),
-    ([_run(at=NOW - dt.timedelta(hours=29))], None),
     ([_run(ok=False, error="x"), _run()], None),
 ])
 def test_a_failed_or_missing_night_is_said(tmp_path, rows, says):
     _store(tmp_path, *rows)
     problem = cs.for_page(tmp_path, NOW)["problem"]
     assert (says in problem) if says else problem is None
+
+
+def _at(day, hour, minute=0):
+    return dt.datetime(2026, 3, day, hour, minute).astimezone()    # local time, as the job and the page
+
+
+@pytest.mark.parametrize("ran,read,missed", [
+    (_at(1, 4, 20), _at(2, 7), True),        # the first look after a missed night: 26 h 40 min
+    (_at(1, 10), _at(2, 7), True),           # the run before came late, after the laptop woke
+    (_at(2, 4, 19), _at(2, 4, 20), True),
+    (_at(2, 4, 20), _at(2, 7), False),
+    (_at(2, 4, 20), _at(2, 19), False),
+    (_at(1, 4, 20), _at(2, 4, 19), False),   # tonight's run is not due yet
+    (_at(1, 4, 19), _at(2, 4, 19), True),
+])
+def test_a_missed_night_is_said_at_the_first_look(tmp_path, ran, read, missed):
+    _store(tmp_path, _run(at=ran))
+    problem = cs.for_page(tmp_path, read.astimezone(UTC))["problem"]
+    assert problem == (f"No scan has run since {ran.isoformat()[:16]}." if missed else None)
 
 
 @pytest.mark.parametrize("text", ["not json\n", '{"kind": "other"}\n', "[]\n", '{"kind": "run"}\n'])
@@ -470,3 +487,4 @@ def test_the_job_is_optional_runs_this_tool_and_follows_the_snapshot():
     snap = plistlib.loads((folder / name.format("learning-snapshot")).read_bytes())
     at = lambda j: (j["StartCalendarInterval"]["Hour"], j["StartCalendarInterval"]["Minute"])
     assert at(job) > at(snap)
+    assert at(job) == (cs.DUE.hour, cs.DUE.minute)    # the page asks for a run since this time
