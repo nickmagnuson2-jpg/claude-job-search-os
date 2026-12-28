@@ -60,7 +60,7 @@ def require_text(root: Path, rel: str, *, optional: bool = False) -> str:
         out_error(f"{rel} cannot be read: {type(e).__name__}", "unreadable_file")
     if not text.strip():
         out_error(f"{rel} exists but is empty", "empty_file")
-    if not any(line.lstrip().startswith("|") for line in text.splitlines()):
+    if not any(line.startswith("|") for line in text.splitlines()):  # the parsers' own rule, no strip
         out_error(f"{rel} exists but holds no table", "no_table")
     return text
 

@@ -83,8 +83,14 @@ def _title_only(root, rel):
     write_fixture(root, rel, "# Title\n\n## Active\n\nA line of prose | with a bar.\n")
 
 
+def _indented(root, rel):
+    """A whole table behind two spaces: every parser skips such lines, so it must not count as a table."""
+    path = write_fixture(root, rel, GOOD[rel])
+    path.write_text(path.read_text(encoding="utf-8").replace("\n|", "\n  |"), encoding="utf-8")
+
+
 BROKEN = [(_empty, "empty_file"), (_blank, "empty_file"), (_title_only, "no_table"),
-          (_bad_bytes, "unreadable_file"), (_folder, "unreadable_file")]
+          (_indented, "no_table"), (_bad_bytes, "unreadable_file"), (_folder, "unreadable_file")]
 
 
 def run(tool, root):
