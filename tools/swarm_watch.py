@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The org's watch: every section's newest log heading with its age, the suite lock, and the
+"""The org's watch: every section's newest log heading with its age, the runs that go, and the
 latest capacity row, in one tracked command (S10, overnight 2026-11-29).
 
 Why: the org copied a watch script into each run's folder (watch1127, watch1128, watch1129),
@@ -56,6 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workstream_write as _ww  # noqa: E402  (HEADING_FMT / STAMP_FMT: the writer's format)
 import inbox_lock  # noqa: E402
 import launch_swarm as _ls  # noqa: E402  (parse_brief: the launcher's own section parser)
+import mutation_check as mc  # noqa: E402  (the lock of a mutation run)
 import outside_text as _ot  # noqa: E402  (osascript_argv, render_command)
 import swarm_events as _se  # noqa: E402  (launch rows and the swarm's end)
 import vault_paths as _vp  # noqa: E402  (main_checkout: the one resolver)
@@ -423,7 +424,69 @@ def suite_status(repo_root: Path) -> dict:
     return {"rc": r.returncode, "state": state, "detail": detail}
 
 
+def suite_lines(suite: dict) -> list[str]:
+    """One line for each suite that goes, as suite_record.py names it."""
+    if suite["state"] == "free":
+        return ["suite: none going"]
+    if suite["state"] != "held":
+        return [f"suite: NOT READ: {suite['state']} {json.dumps(suite['detail'])[:160]}"]
+    return [f"suite: going for {h.get('branch')}, record says pid {h.get('pid')} since {h.get('started_at')}"
+            for h in suite["detail"].get("held") or []] or ["suite: going, has not named itself yet"]
+
+
+def mutation_runs(root: Path) -> dict:
+    """{"runs", "asked", "unread"}: the mutation runs and sweeps that go now. Each holds the lock
+    of its folder, and only the lock is asked, for every folder of `git worktree list`; nothing
+    here looks at grants, process names or times (design DP-122726-S1-1: 8 of 18 review findings
+    came from working out a run from those).
+
+    LIMITS: a run in a folder that is no worktree of this repository is not seen. For an instant
+    after a run takes its lock the file still holds the text of the run before, so that text is
+    printed as what the lock file says. Asking takes a free lock for an instant, and a run that
+    starts in that instant without waiting (a sweep) is refused."""
+    out: dict = {"runs": [], "asked": 0, "unread": []}
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    r = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True,
+                       cwd=root, env=env)
+    if r.returncode != 0:
+        out["unread"].append(f"git worktree list: {r.stderr.strip()[:200]}")
+        return out
+    for block in r.stdout.strip().split("\n\n"):
+        tree = dict(line.partition(" ")[::2] for line in block.splitlines())
+        folder = Path(tree["worktree"]).resolve()
+        lock = mc._run_lock_path(folder)
+        out["asked"] += 1
+        try:
+            # Opened here first: run_lock_held also answers "held" when it cannot open the file.
+            with open(lock, "r+", encoding="utf-8", errors="replace") as f:
+                if not mc.run_lock_held(folder):
+                    continue
+                text = f.read(200)
+        except FileNotFoundError:
+            continue                        # no run has ever taken this folder's lock
+        except OSError as e:
+            out["unread"].append(f"{lock}: {e.strerror}")
+            continue
+        out["runs"].append({"folder": str(folder), "head": tree.get("HEAD"), "lock_text": text,
+                            "branch": tree.get("branch", "").removeprefix("refs/heads/") or None})
+    return out
+
+
+def mutation_lines(got: dict) -> list[str]:
+    lines = []
+    for r in got["runs"]:
+        m = re.fullmatch(r"pid=(\d+) since=(\S+)", r["lock_text"].strip())
+        lines.append(f"mutation: going in {r['folder']} ({r['branch'] or 'detached at ' + r['head'][:8]}), "
+                     f"lock file says {f'pid {m[1]} since {m[2]}' if m else 'nothing readable'}")
+    lines += [f"mutation: NOT READ: {u}" for u in got["unread"]]
+    read = got["asked"] - len(got["unread"])
+    if not got["runs"] and read > 0:
+        lines.append(f"mutation: none going in {read} folder{'s' * (read != 1)}, {len(got['unread'])} not read")
+    return lines
+
+
 HEAVY_SCRIPTS = ("mutation_check", "suite_record", "codex_verify")
+SHOWN_SCRIPTS = ("codex_verify",)       # --processes: the one heavy job that holds no lock
 
 
 def _ps_output() -> str | None:
@@ -569,7 +632,7 @@ def write_heartbeat(paths: list[Path], org_id: str) -> list[str]:
 
 
 def text_lines(rows, finished, show_all, suite, procs, cap_path, cap, bad, since, now,
-               ps_failed: bool = False) -> list[str]:
+               ps_failed: bool = False, mutation: dict | None = None) -> list[str]:
     """The tick's text view: printed to stdout, and the body of --write-state."""
     out = []
     for r in rows:
@@ -583,14 +646,16 @@ def text_lines(rows, finished, show_all, suite, procs, cap_path, cap, bad, since
     if finished and not show_all:
         out.append("finished (hidden, --all shows): " + " ".join(finished))
     if suite is not None:
-        out.append(f"suite: rc {suite['rc']} ({suite['state']}) {json.dumps(suite['detail'])[:160]}")
+        out += suite_lines(suite)
+    if mutation is not None:
+        out += mutation_lines(mutation)
     if ps_failed:
         out.append("proc: ps failed")
     elif procs is not None:
         for pr in procs:
             out.append(f"proc: {pr['pid']} {pr['kind']} {pr['etime']}  {pr['args'][:110]}")
         if not procs:
-            out.append("proc: none of " + ", ".join(HEAVY_SCRIPTS))
+            out.append("proc: none of " + ", ".join(SHOWN_SCRIPTS))
     if cap_path:
         if not cap:
             out.append(f"capacity: no data row in {cap_path}")
@@ -651,14 +716,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--org-stale-min", type=float, default=45.0)
     ap.add_argument("--workstreams", type=Path, default=None, help="default: <main checkout>/data/workstreams")
     ap.add_argument("--capacity", type=Path, default=None, help="capacity tsv; its last row is shown")
-    ap.add_argument("--no-suite", action="store_true", help="skip the suite_record.py status call")
+    ap.add_argument("--no-suite", action="store_true", help="do not ask which suites and mutation runs go")
     ap.add_argument("--now", type=_time, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--done", nargs="+", default=[],
                     help="sections the org has closed, whatever their newest heading says")
     ap.add_argument("--all", action="store_true", help="show finished sections too (flag 'done'), and the table on a clean tick")
     ap.add_argument("--processes", action="store_true",
-                    help="list running mutation_check / suite_record / codex_verify processes (display only)")
+                    help="list running codex_verify processes (display only)")
     ap.add_argument("--write-state", type=Path, default=None,
                     help="write the tick's text view to this generated file (never org-state.md)")
     ap.add_argument("--closeout", nargs="+", default=None, metavar="SESSION-REF",
@@ -738,10 +803,11 @@ def main(argv: list[str] | None = None) -> int:
     if not a.all:
         rows = [r for r in rows if r["label"] not in finished]
     suite = None if a.no_suite else suite_status(root)
+    mutation = None if a.no_suite else mutation_runs(root)
     cap = capacity_last_row(a.capacity) if a.capacity else None
     stale = any(r["flag"] == "STALE" for r in rows)
     ps_text = _ps_output() if (a.processes or a.closeout) else ""
-    procs = heavy_processes(ps_text) if (a.processes and ps_text is not None) else None
+    procs = heavy_processes(ps_text, SHOWN_SCRIPTS) if (a.processes and ps_text is not None) else None
     co = None
     if a.closeout:
         lock = (suite if suite is not None else suite_status(root))["state"]
@@ -749,11 +815,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.json:
         print(json.dumps({"now": now.strftime("%Y-%m-%d %H:%M:%S"), "since": a.since.strftime(_ww.STAMP_FMT),
-                          "workstreams": str(wsdir), "stale": stale, "labels": rows, "finished": finished, "suite": suite,
+                          "workstreams": str(wsdir), "stale": stale, "labels": rows, "finished": finished, "suite": suite, "mutation": mutation,
                           "bad_headings": bad, "processes": procs, "closeout": co, "capacity": cap, "capacity_file": str(a.capacity) if a.capacity else None,
                           "capacity_note": capacity_note(a.capacity) if a.capacity else None}, indent=1))
     lines = text_lines(rows, finished, a.all, suite, procs, a.capacity, cap, bad, a.since, now,
-                       ps_failed=a.processes and ps_text is None)
+                       ps_failed=a.processes and ps_text is None, mutation=mutation)
     if co is not None:
         for r in co["sessions"]:
             lines.append(f"closeout: {r['session']} lessons {r['lessons']} readme "
