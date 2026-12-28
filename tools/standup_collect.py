@@ -275,18 +275,21 @@ def _undated_clock(clause: str, dates: list[re.Match]) -> bool:
     return False
 
 
-def _refers_to_a_past_call(before: str) -> bool:
-    """Does `before`, the clause up to a date, say "after" that date's call? Not when a call word
-    comes first: "Panel after the screen Fri 1/9" is the panel's date."""
+def _past_call_at(before: str) -> int | None:
+    """Where `before`, the clause up to a date, says "after" that date's call, or None. None too when
+    a call word comes first: "Panel after the screen Fri 1/9" is the panel's date."""
     m = _AFTER_RE.search(before)
-    return bool(m and not _event_ends(before[:m.start()])
-                and (_event_ends(m["what"]) or _THE_DAY_RE.fullmatch(m["what"])))
+    if m and not _event_ends(before[:m.start()]) and (
+            _event_ends(m["what"]) or _THE_DAY_RE.fullmatch(m["what"])):
+        return m.start()
+    return None
 
 
 def _calls_in(text: str, days: list[date]) -> list[dict]:
     """Every call that `text` places on one of `days`: {date, time, minutes}. A clause with a call's
     clock time but no date this can read gives {date: None, time, text}, so no call is dropped
-    without a word. A call only named after "after" also has {after: its clause}.
+    without a word. A call only named after "after" also has {after: (the
+    clause before that word, the rest)}.
 
     A date is a call's when its clause also has a call word, or when it has a clock time and
     the text has a call word elsewhere or the clause has one of _TIMED_CALL_RE."""
@@ -307,12 +310,13 @@ def _calls_in(text: str, days: list[date]) -> list[dict]:
             if day is None or _NOT_A_CALL_DATE_RE.search(before):
                 continue
             stop = dates[i + 1].start() if i + 1 < len(dates) else len(clause)
-            clock = _TIME_RE.search(clause, m.end(), stop)
-            if clock is None and _refers_to_a_past_call(before):
-                found.append({"date": day, "time": None, "minutes": None, "after": clause})
-                continue
-            clock = clock or (
+            clock = _TIME_RE.search(clause, m.end(), stop) or (
                 _TIME_RE.search(before) if i == 0 else None)
+            after = _past_call_at(before) if clock is None else None
+            if after is not None:
+                found.append({"date": day, "time": None, "minutes": None,
+                              "after": (clause[:after], clause[after:])})
+                continue
             ends = _event_ends(before)
             if ends and _OTHER_ACTION_RE.search(before, ends[-1]):
                 continue
@@ -329,14 +333,6 @@ def _name_slugs(name: str) -> set[str]:
     parts += [re.sub(r"^\s*(?:formerly|aka|dba|via)\s+", "", a, flags=re.I)
               for a in re.findall(r"\(([^()]*)\)", name)]
     return {s for s in map(slugify, parts) if len(s) > 2}
-
-
-def _named_in(slug: str, hay: str) -> bool:
-    """Is the name `slug` in `hay` ("-word-word-"), whole or with its last word cut to four or
-    more letters ("Acme Widg" is Acme Widgets)? A name of one word must be whole."""
-    head, _, last = slug.rpartition("-")
-    return f"-{slug}-" in hay or bool(head) and any(
-        f"-{head}-{last[:n]}-" in hay for n in range(4, len(last)))
 
 
 def _prep_file(root: Path, slugs: set[str], call_day: date, nth: int = 0) -> tuple[bool, str | None]:
@@ -410,13 +406,13 @@ def calls_without_prep(root: Path, target_date: str) -> dict:
 
     def slugs_in(task: str) -> set[str]:
         hay = f"-{slugify(task)}-"
-        return set().union(*(k for k in known if any(_named_in(s, hay) for s in k)))
+        return set().union(*(k for k in known if any(f"-{s}-" in hay for s in k)))
 
-    def slugs_after(clause: str) -> set[str]:
-        """Whose call "after the 1/9 Lee call" is: the companies and contacts it names."""
-        return slugs_in(clause).union(*(
+    def named(text: str) -> set[str]:
+        """The companies and contacts `text` names; a contact's first name is enough."""
+        return slugs_in(text).union(*(
             _name_slugs(c["company"]) | _name_slugs(c["name"]) for c in contacts
-            if c["name"].split() and re.search(rf"\b{re.escape(c['name'].split()[0])}\b", clause)))
+            if c["name"].split() and re.search(rf"\b{re.escape(c['name'].split()[0])}\b", text)))
 
     def written(todo: dict) -> date | None:
         """A to-do's due date, or without one the newest date up to today in its notes."""
@@ -468,7 +464,9 @@ def calls_without_prep(root: Path, target_date: str) -> dict:
     # A call that is only referred to goes when it has a line of its own; else it stays, because
     # a missed call costs more than an extra line.
     for who, slugs, source, call in referred:
-        whose = slugs | slugs_after(call["after"])
+        # "Thank Sam after the 1/9 Lee call" is Lee's call; "Thank Sam after the 1/9 call" is Sam's.
+        before, rest = call["after"]
+        whose = named(rest) or slugs | named(before)
         if not any(m["date"] == call["date"] and m["slugs"] & whose for m in merged):
             merged.append({"who": who, "slugs": set(slugs), "source": source, **call})
 

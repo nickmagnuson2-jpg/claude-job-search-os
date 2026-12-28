@@ -593,22 +593,31 @@ def test_two_references_to_one_call_without_a_line_of_its_own_are_one_line(tmp_p
     assert _listed(root) == [("Acme", "2026-01-09", None)]
 
 
-@pytest.mark.parametrize("task, prepared", [
-    ("Acme Widg: call", True),                       # the last word of the name cut short
-    ("Acme Widgets: call", True),
-    ("Acme Wid: call", False),                        # under four letters: too short to tell
-    ("Acme Widgetsx: call", False),              # longer than the name
-    ("Acme Widgery: call", False),                   # another word
-    ("Beta Widg: call", False),
-    ("Acme: call", False),                            # one word of two
-    ("Widg: call", False),
+@pytest.mark.parametrize("text, own, listed", [
+    ("Thank Lee after the 1/9 Max call", "Echo", True),       # Max's call, and only Lee's has a line
+    ("Thank Lee after the 1/9 Max call", "Foxtrot", False),
+    ("Thank Max after the 1/9 Lee call", "Foxtrot", True),
+    ("Thank Max after the 1/9 call", "Foxtrot", False),       # no name after "after"
+    ("Ask Lee after lunch, thank Lee after the 1/9 Max call", "Echo", True),   # the last "after"
 ])
-def test_a_todo_finds_a_company_whose_last_word_it_cuts_short(tmp_path, task, prepared):
-    root = _calls_repo(tmp_path, todo=_todo_row(task + " Fri 1/9 9:00 AM"),
-                       contacts="| Lee Sample | Acme Widgets | PM | peer | 2026-01-01 | 2026-01-06 | — |\n",
+def test_the_name_after_the_word_after_says_whose_call_it_is(tmp_path, text, own, listed):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text),
+                       contacts=LEE + LEE.replace("Lee Sample", "Max Example").replace("Echo", "Foxtrot"),
+                       todo=_todo_row(f"{own} panel 1/9 11:00 AM"))
+    assert ("Acme" in [w for w, _, _ in _listed(root)]) is listed
+
+
+def test_a_timed_call_in_front_of_the_word_after_keeps_its_line(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row(
+        "Acme", action="Screen Fri 1/9 9:00 AM; coffee 2pm after the screen 1/9"))
+    assert [c for _, _, c in _listed(root)] == ["9:00 AM", "2pm"]
+
+
+def test_a_shorter_name_never_borrows_the_prep_file_of_a_longer_one(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme Widgets"),
+                       todo=_todo_row("Acme Widg call Fri 1/9 9:00 AM"),
                        files=["output/acme-widgets/010826-prep.md"])
-    out = sc.calls_without_prep(root, "2026-01-08")
-    assert (len(out["prepared"]), len(out["calls"])) == ((1, 0) if prepared else (0, 1))
+    assert len(_listed(root)) == 1
 
 
 @pytest.mark.parametrize("due, notes, shown", [
