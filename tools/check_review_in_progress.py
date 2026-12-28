@@ -36,6 +36,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hook_command_lint import PYTHON, python_calls  # noqa: E402
 from hook_runtime import read_payload  # noqa: E402
 
 REVIEWER = "codex_verify.py"
@@ -77,11 +78,15 @@ def review_processes() -> list[tuple[int, list[str]]] | None:
             argv = shlex.split(m.group(2))
         except ValueError:
             argv = m.group(2).split()
-        # The reviewer itself: an interpreter running the script, or the script directly.
-        # A shell or grep whose ARGUMENTS mention the name is not a review.
-        if not any(os.path.basename(a) == REVIEWER for a in argv[:3]):
+        # The reviewer itself: a Python process whose SCRIPT is codex_verify.py. The name as an
+        # argument (`mutation_check.py tools/codex_verify.py`, grep, a shell) is not a review.
+        # A review started by a shell, env, timeout or caffeinate, or by its own shebang, is
+        # in this table as a Python process too; macOS names it `.../MacOS/Python`.
+        program = os.path.basename(argv[0]).lower()
+        if not PYTHON.fullmatch(program):
             continue
-        if os.path.basename(argv[0]) in ("grep", "rg", "pgrep", "bash", "sh", "zsh"):
+        script = next(python_calls([program, *argv[1:]])).script
+        if script is None or os.path.basename(script) != REVIEWER:
             continue
         found.append((int(m.group(1)), argv))
     return found
