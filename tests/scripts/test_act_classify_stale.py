@@ -63,9 +63,7 @@ def engaged():
     ("Your application for Vertex - Deployment Strategist",
      "Y Combinator <workatastartup@ycombinator.com>",
      "Your application to Vertex has been received."),
-    ("Application received", "Greenhouse <no-reply@us.greenhouse-mail.io>",
-     "We received your application."),
-], ids=["booking-confirmation", "application-receipt", "subject-line-receipt"])
+], ids=["booking-confirmation", "application-receipt"])
 def test_transactional_notifications_are_detected(engaged, subject, sender, body):
     assert reason(_gmail(subject, sender, body), engaged) == "transactional_notification"
 
@@ -77,13 +75,19 @@ def test_transactional_notifications_are_detected(engaged, subject, sender, body
     "Your application was submitted.",
     "Your application to Acme has been received",
     "Your application for Chief of Staff was received by Acme",
+    "Application received",
     "Application received for Chief of Staff",
     "Application submitted!",
     "Invitation: Intro call @ Tue Jun 2",
 ])
-def test_receipt_subjects_are_detected(engaged, subject):
-    assert reason(_gmail(subject, "Acme <no-reply@example.com>"), engaged) \
-        == "transactional_notification"
+def test_a_receipt_subject_alone_goes_to_the_approval_table(engaged, subject):
+    """The sender is no known service, so the user decides and the file stays (3518.F4). A
+    known contact or company does not make such a mail stale either."""
+    mail = _gmail(subject, "Northwind <no-reply@example.com>")
+    known = _repo("| Northwind | FDAS | Phone Screen | 2026-06-02 | x |\n", "no-reply@example.com")
+    for repo in (engaged, known):
+        assert reason(mail, repo) is None
+    assert reason(_gmail(subject, "Cal <hello@cal.com>"), engaged) == "transactional_notification"
 
 
 @pytest.mark.parametrize("subject", [

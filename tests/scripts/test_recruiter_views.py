@@ -33,6 +33,10 @@ def repo(tmp_path, monkeypatch):
         "| Jordan Lee | Globex | recruiter |\n", encoding="utf-8")
     (tmp_path / "data" / "job-pipeline.md").write_text(
         "| Initech | Ops Lead | Rejected |\n", encoding="utf-8")
+    export = tmp_path / "data" / "linkedin-export" / "2026-01-01" / "Connections.csv"
+    export.parent.mkdir(parents=True)
+    export.write_text("First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+                      "Robin,Tan,,,Fernhill,Lead,01 Jan 2026\n", encoding="utf-8")
     ledger = tmp_path / "data" / "recruiter-views.md"
     monkeypatch.setattr(rv, "LEDGER", ledger)
     return tmp_path
@@ -88,6 +92,18 @@ def test_ingest_writes_rows_and_records(repo):
     assert all(r["Status"] == "new" for r in rows.values())
     # newest first on disk
     assert [r["Company"] for r in rv.read_rows()] == ["Globex", "Initech", "Umbrella"]
+
+
+@pytest.mark.parametrize("company,read,records", [
+    ("Fernhill", True, "LinkedIn connections"),
+    ("Umbrella", True, "none"),
+    ("Umbrella", False, "none (LinkedIn export not read)"),   # not searched is not the same as no hit
+    ("Globex", False, "networking"),
+])
+def test_records_tell_no_hit_from_an_export_that_was_not_read(repo, company, read, records):
+    if not read:
+        (repo / "data/linkedin-export/2026-01-01/Connections.csv").unlink()
+    assert rv.records_for(company, repo) == records
 
 
 def test_reingest_from_later_capture_adds_nothing(repo):

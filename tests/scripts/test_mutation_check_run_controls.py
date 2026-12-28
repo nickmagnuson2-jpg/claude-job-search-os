@@ -182,7 +182,7 @@ def test_a_mutant_run_under_the_sweep_passes_the_lock_signal_but_not_the_sweep_f
     monkeypatch.setenv(mc.SWEEP_ENV, "1")
     seen = {}
     monkeypatch.setattr(mc, "_run_reaping_descendants",
-                        lambda cmd, env, timeout: seen.update(env) or
+                        lambda cmd, env, timeout, **_: seen.update(env) or
                         subprocess.CompletedProcess(cmd, 0, "", ""))
     mc.run_tests([tmp_path / "t.py"], 5)
     assert mc.SWEEP_ENV not in seen and seen[mc.LOCK_HELD_ENV] == "1"
@@ -192,7 +192,7 @@ def test_test_subprocesses_use_the_scrubbed_environment(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(mc, "_test_env_base", lambda: {"MARK": "scrubbed"})
     monkeypatch.setattr(mc, "_run_reaping_descendants",
-                        lambda cmd, env, timeout: seen.update(env) or
+                        lambda cmd, env, timeout, **_: seen.update(env) or
                         subprocess.CompletedProcess(cmd, 0, "", ""))
     mc.run_tests([tmp_path / "t.py"], 5)
     assert seen["MARK"] == "scrubbed" and seen["MUTATION_CHECK_ACTIVE"] == "1"
