@@ -1044,6 +1044,12 @@ def test_jailed_argv_dispatches_the_named_model(tmp_path, name):
     assert argv[argv.index(resolved[0]) + 1:] == list(cv.MODELS[name].argv[1:])
 
 
+def test_a_fable_review_keeps_its_prompt_cache_for_five_minutes(tmp_path):
+    _require_model_binary("fable")
+    argv = cv.jailed_argv(tmp_path, tmp_path / "p.sb", "fable")
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"promptCacheTtl": "5m"}
+
+
 def test_a_missing_binary_raises_instead_of_being_dispatched(monkeypatch):
     """A verifier that is not installed must not look like a verifier that agreed.
 
