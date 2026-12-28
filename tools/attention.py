@@ -37,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
 from hook_runtime import claude_project_dir  # noqa: E402
 import todo_read  # noqa: E402
+from count_report import format_line  # noqa: E402
 
 TOOLS = Path(__file__).resolve().parent
 # The auto-memory dir lives OUTSIDE the repo, so --repo-root alone does not scope this tool.
@@ -51,18 +52,28 @@ def _skip(name, source, reason):
 
 
 def _run_json(argv, cwd):
-    """Run a sibling tool and parse its JSON. Returns (payload, error_string)."""
+    """Run a sibling tool and parse its JSON. Returns (payload, error_string).
+
+    The payload is always an object. A non-zero exit is passed on only when the payload
+    itself says what is wrong (a status other than "ok"), so its queue can name the reason;
+    a failed run that claims success, or says nothing, is an error here."""
     try:
         p = subprocess.run([sys.executable, *argv], capture_output=True, text=True,
                            cwd=str(cwd), timeout=120)
     except Exception as exc:                      # noqa: BLE001 - report, never raise
         return None, f"could not run {argv[0]}: {exc}"
+    name = Path(argv[0]).name
     if not p.stdout.strip():
-        return None, f"{Path(argv[0]).name} produced no output (rc={p.returncode})"
+        return None, f"{name} produced no output (rc={p.returncode})"
     try:
-        return json.loads(p.stdout), None
+        payload = json.loads(p.stdout)
     except json.JSONDecodeError:
-        return None, f"{Path(argv[0]).name} output was not JSON (rc={p.returncode})"
+        return None, f"{name} output was not JSON (rc={p.returncode})"
+    if not isinstance(payload, dict):
+        return None, f"{name} output was not a JSON object (rc={p.returncode})"
+    if p.returncode and payload.get("status", "ok") == "ok":
+        return None, f"{name} exited {p.returncode} without a reason"
+    return payload, None
 
 
 # --------------------------------------------------------------------------- inbox
@@ -160,12 +171,13 @@ def queue_promotion(repo: Path, memory_dir: Path) -> dict:
 
 
 # --------------------------------------------------------------------------- pipeline
-def queue_pipeline(repo: Path) -> dict:
+def queue_pipeline(repo: Path, today: date) -> dict:
     src = repo / "data/job-pipeline.md"
     if not src.is_file():
         return _skip("pipeline", src, "data/job-pipeline.md not found")
     payload, err = _run_json(
-        [str(TOOLS / "pipeline_staleness.py"), "--repo-root", str(repo)], repo)
+        [str(TOOLS / "pipeline_staleness.py"), "--repo-root", str(repo),
+         "--target-date", today.isoformat()], repo)
     if err:
         return _skip("pipeline", src, err)
     # pipeline_staleness.py prints no status on success and status "error" on schema
@@ -189,7 +201,7 @@ def queue_pipeline(repo: Path) -> dict:
 # --------------------------------------------------------------------------- report
 def build(repo: Path, today: date, memory_dir: Path) -> dict:
     queues = [queue_inbox(repo), queue_todos(repo, today),
-              queue_promotion(repo, memory_dir), queue_pipeline(repo)]
+              queue_promotion(repo, memory_dir), queue_pipeline(repo, today)]
     ok = [q for q in queues if q["status"] == "ok"]
     skipped = [q for q in queues if q["status"] != "ok"]
     return {
@@ -224,9 +236,20 @@ def render(r: dict) -> str:
             out.append("             " + "  ".join(f"{k}={v}" for k, v in extra.items()))
     tot = r["total_open"]
     out.append("")
-    out.append(f"  total open: {tot}" if tot is not None
-               else "  total open: UNKNOWN (no queue was readable)")
+    out.append("  total open: UNKNOWN (no queue was readable)" if tot is None
+               else f"  total open: {tot} ({_total_scope(r['queues'], tot)})")
     return "\n".join(out)
+
+
+def _total_scope(queues: list, total: int) -> str:
+    """The population behind the total, or that it is unknown when a readable queue has no
+    usable one: a report that raises here would hide every queue."""
+    ok = [q for q in queues if q["status"] == "ok"]
+    if not all(isinstance(q["denominator"], int) and q["denominator"] >= q["count"] for q in ok):
+        return "population unknown"
+    population = sum(q["denominator"] for q in ok)
+    return format_line(f"entries of the {len(ok)} readable queues", population, total,
+                       {"not open": population - total})
 
 
 def main() -> int:

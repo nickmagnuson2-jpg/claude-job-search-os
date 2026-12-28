@@ -192,6 +192,71 @@ def test_upcoming_scheduled_without_an_active_heading_reads_the_table():
     assert [e["company"] for e in tdm.parse_upcoming_scheduled(text, D)] == ["Acme"]
 
 
+def _scheduled(next_action, stage="Interviewing", today=D):
+    text = ("# Pipeline\n\n## Active\n" + PIPE_HEAD
+            + f"| Acme | PM | {stage} | 2026-01-01 | {next_action} | — | — | — |\n")
+    return [(e["date"], e["is_event"]) for e in tdm.parse_upcoming_scheduled(text, today)]
+
+
+@pytest.mark.parametrize("next_action,want", [
+    # A prep date beside the interview, in both orders and with each separator.
+    ("Prep 1/8; interview 1/9", "2026-01-09"),
+    ("Interview 1/9; prep 1/8", "2026-01-09"),
+    ("Interview Fri 1/9, prep Thu 1/8", "2026-01-09"),
+    ("Interview Fri 1/9 (prep 1/8)", "2026-01-09"),
+    ("Interview Fri 1/9 2:00 PM. Prep 1/8", "2026-01-09"),
+    ("Interview Fri 1/9 - prep Thu 1/8", "2026-01-09"),
+    ("Interview 1/9 prep 1/8", "2026-01-09"),
+    ("Interview prep 1/8; onsite 1/9", "2026-01-09"),
+    ("Prepare for the interview 1/8, panel 1/9", "2026-01-09"),
+    ("Prep 2026-01-08; interview 2026-01-09", "2026-01-09"),
+    # The old date of a moved call, and a deadline.
+    ("Panel Fri 1/9 at 9 (moved from Thu 1/8 at 16)", "2026-01-09"),
+    ("Meeting rescheduled from 1/8. New day: 1/9", "2026-01-09"),
+    ("Coffee with Casey Fri 1/9; /prep-interview due by 1/8", "2026-01-09"),
+    ("Interview slides due before Thu 1/8; chat 1/9", "2026-01-09"),
+    # Another date in the cell is not the call's. An aside does not cut the call from its date.
+    ("Onsite with Casey (Robin joins) Fri 1/9. Badge ordered 1/8", "2026-01-09"),
+    ("Form filed 1/8. On 1/9 (Friday) panel with Casey", "2026-01-09"),
+    ("Phone screen Fri 1/9; portfolio mailed 1/8", "2026-01-09"),
+    ("Reading finished 1/8 (output/acme/acme.md); team interview 1/9", "2026-01-09"),
+    # A command or a path does not make its date an event.
+    ("Run /prep-interview 1/8; screen 1/9", "2026-01-09"),
+    ("Notes in output/acme/interview.md 1/8; screen 1/9", "2026-01-09"),
+    # Equal dates: the earliest, as before.
+    ("Call 1/8; onsite 1/9", "2026-01-08"),
+    ("Onsite 1/9; call 1/8", "2026-01-08"),
+    ("Interview with Casey 1/9, interview with Robin 1/8; prep 1/7", "2026-01-08"),
+    ("Second call: wait for times 1/8. Update Casey 1/9", "2026-01-08"),
+    # "by" and "from" count only directly before the date.
+    ("Interview set by Casey for 1/8; update 1/9", "2026-01-08"),
+    ("Call from Casey 1/8; update 1/9", "2026-01-08"),
+])
+def test_the_scheduled_date_is_the_one_beside_the_event(next_action, want):
+    """A prep date and an interview date in one cell pinned the interview on the earlier."""
+    assert _scheduled(next_action) == [(want, True)]
+
+
+@pytest.mark.parametrize("next_action,stage,want", [
+    # The interview is past the window: the prep date is a follow-up, not the interview.
+    ("Prep by 1/8; interview 1/20", "Applied", [("2026-01-08", False)]),
+    # A Stage event in the window then beats that follow-up.
+    ("Prep by 1/8; onsite 1/20", "Interviewing - call 1/9", [("2026-01-09", True)]),
+    # A real talk without an event word stays an event beside a later one.
+    ("Chat with Casey 1/8; onsite 1/20", "Applied", [("2026-01-08", True)]),
+    # With no better date the row is pinned as before, whatever the words around the date.
+    ("Interview by 1/8", "Applied", [("2026-01-08", True)]),
+    # A past interview does not turn the next date into a follow-up.
+    ("Interview 1/5; prep 1/8", "Applied", [("2026-01-08", True)]),
+    # The first and the last day of the window are inside it.
+    ("Call 1/7", "Applied", [("2026-01-07", True)]),
+    ("Call 1/10", "Applied", [("2026-01-10", True)]),
+    ("Call 1/11", "Applied", []),
+])
+def test_a_prep_date_is_not_the_interview_itself(next_action, stage, want):
+    assert _scheduled(next_action, stage) == want
+
+
 # --- parse_networking_activity ---------------------------------------------------------
 
 NET = ("## Contacts\n\n| Name | Company | Role | Relationship | Added | Last Interaction | Email |\n"

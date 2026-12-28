@@ -370,14 +370,39 @@ _ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _MD_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})\b")
 
 
+# How a cell's dates are told apart: each is read with the clause it stands in.
+# A closed "(...)" is an aside of its clause; a command or a path names no event.
+_CLAUSE_END_RE = re.compile(r"[;,()]|\.\s|\s[-–—]\s")
+_ASIDE_COMMAND_OR_PATH_RE = re.compile(r"\([^()]*\)|\S*/[a-z][^\s;,()]*")
+_NOT_THE_EVENT_RE = re.compile(
+    r"\bprep|\b(?:by|before|(?:moved|rescheduled|changed|pushed)\s+from)\s+(?:[a-z]+\s+)?$",
+    re.IGNORECASE)
+
+
+def _date_rank(text: str, start: int) -> int:
+    """How likely the date at text[start] is the scheduled event's own date: 2 with an event
+    word in its clause, 1 for any other date, 0 for a prep date, a deadline or the date a
+    call was moved from."""
+    before = _CLAUSE_END_RE.split(_ASIDE_COMMAND_OR_PATH_RE.sub(" ", text[:start]))[-1]
+    if _NOT_THE_EVENT_RE.search(before):
+        return 0
+    after = _CLAUSE_END_RE.split(_ASIDE_COMMAND_OR_PATH_RE.sub(" ", text[start:]))[0]
+    return 2 if SCHEDULED_EVENT_RE.search(before + after) else 1
+
+
 def _extract_dates(text: str, today: date) -> list:
-    """Pull candidate dates from free text. Handles ISO (YYYY-MM-DD) and bare
-    M/D (year inferred relative to `today`, with Dec->Jan rollover). Times like
+    """The dates of _dated_positions, without their positions."""
+    return [d for d, _ in _dated_positions(text, today)]
+
+
+def _dated_positions(text: str, today: date) -> list:
+    """Pull candidate dates, each with its position, from free text. Handles ISO
+    (YYYY-MM-DD) and bare M/D (year inferred relative to `today`, with Dec->Jan rollover). Times like
     "12:30" use a colon and are never matched by the slash-based M/D regex."""
     found = []
     for m in _ISO_DATE_RE.finditer(text):
         try:
-            found.append(date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+            found.append((date(int(m.group(1)), int(m.group(2)), int(m.group(3))), m.start()))
         except ValueError:
             continue
     for m in _MD_DATE_RE.finditer(text):
@@ -394,7 +419,7 @@ def _extract_dates(text: str, today: date) -> list:
                 cand = date(today.year + 1, month, day)
             except ValueError:
                 pass
-        found.append(cand)
+        found.append((cand, m.start()))
     return found
 
 
@@ -419,6 +444,11 @@ def parse_upcoming_scheduled(pipeline_content: str, today: date,
     past prep date, so it never surfaced). Stage is not merged into the scan
     because it also logs same-day actions ("emailed X 10/22"), and that date
     would displace the row's real upcoming Next-Action date.
+
+    A cell can hold a prep date, a deadline or the old date of a moved call beside the
+    interview. The date whose own clause names the event wins (_date_rank); equal ones give
+    the earliest. When only a prep date or deadline is in the window and the event itself is
+    later, the row is a follow-up (is_event false), not the event.
 
     Origin: a next-day interview written into the pipeline
     Next-Action was invisible to /standup and /checkout because both rank only
@@ -453,21 +483,23 @@ def parse_upcoming_scheduled(pipeline_content: str, today: date,
                           and bool(SCHEDULED_EVENT_RE.search(stage)))
         candidates = []
         for text in (next_action, stage if stage_is_event else ""):
-            in_window = [d for d in _extract_dates(text, today)
-                         if today <= d <= window_end]
+            ranked = [(-_date_rank(text, pos), d) for d, pos in _dated_positions(text, today)
+                      if d >= today]
+            in_window = [(r, d) for r, d in ranked if d <= window_end]
             if in_window:
-                candidates.append((text, in_window))
+                rank, event_date = min(in_window)
+                event_is_later = rank == 0 and min(ranked)[0] < 0
+                candidates.append((event_date, bool(SCHEDULED_EVENT_RE.search(text))
+                                   and not event_is_later))
         if not candidates:
             continue
-        source, dates = next(((t, d) for t, d in candidates
-                              if SCHEDULED_EVENT_RE.search(t)), candidates[0])
-        event_date = min(dates)
+        event_date, is_event = next((c for c in candidates if c[1]), candidates[0])
         results.append({
             "company": cols[0],
             "role": cols[1] if len(cols) > 1 else "",
             "date": event_date.strftime("%Y-%m-%d"),
             "days_until": (event_date - today).days,
-            "is_event": bool(SCHEDULED_EVENT_RE.search(source)),
+            "is_event": is_event,
             "stage": stage,
             "next_action": next_action,
         })

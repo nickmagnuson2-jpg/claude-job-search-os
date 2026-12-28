@@ -3,7 +3,6 @@
   "tools/alirohde_nudge.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/allowlist_write.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/apply_memory_verdicts.py": "pre-existing at 2026-10-23, convert when next touched",
-  "tools/attention.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/backfill_memory_schema.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/blind_canary.py": "pre-existing at 2026-10-23, convert when next touched",
   "tools/calibration_review.py": "pre-existing at 2026-10-23, convert when next touched",
