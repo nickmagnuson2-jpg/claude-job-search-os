@@ -264,6 +264,13 @@ def test_a_repeat_raises_the_count_of_the_open_proposal(box):
     assert p["also"] == [{"id": "u-2", "date": "2026-03-02"}] and cs.last_seen(p) == "2026-03-02"
 
 
+def test_a_repeat_is_matched_only_against_recent_proposals(box):
+    rows = [_prop("2026-01-30", id="u-8", what="Too old"), _prop("2026-01-31", id="u-9", what="Edge")]
+    write(box / "a.jsonl", [line(1, "One")])
+    scan(box, rows, m := Model(pick(0)))
+    assert m.matched[0]["proposals"] == [{"id": "P1", "what": "Edge"}]
+
+
 def test_an_unknown_same_as_becomes_its_own_proposal(box):
     rows = []
     write(box / "a.jsonl", [line(1, "One")])
@@ -345,6 +352,17 @@ def test_a_bad_call_fails_and_quotes_nothing(monkeypatch, stdout, rc, stderr, wh
     with pytest.raises(cs.ScanFailed) as e:
         cs.call_model("s", {}, 0.5)
     assert str(e.value).endswith(why) and "quoted" not in str(e.value)
+
+
+def test_a_night_without_a_login_is_a_failed_run_on_the_page(box, monkeypatch):
+    _claude(monkeypatch, "Not logged in \u00b7 Please run /login", 1)
+    write(box / "a.jsonl", [line(1, "One")])
+    rows = []
+    run = cs.scan(rows, box, box / "memory", NOW)
+    assert not run["ok"] and proposals(rows) == [] and run["scanned"] == []
+    cs.save(box / cs.STORE_REL, rows)
+    got = cs.for_page(box, NOW)
+    assert got["items"] == [] and "scan failed" in got["problem"] and "not logged in" in got["problem"]
 
 
 def test_a_call_that_hangs_fails(monkeypatch):
@@ -434,6 +452,12 @@ def test_main_refuses_a_store_git_would_publish(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cs, "scan", lambda *a, **k: pytest.fail("scanned"))
     assert cs.main(["--repo-root", str(tmp_path)]) == 2
     assert "refusing" in capsys.readouterr().err and not (tmp_path / cs.STORE_REL).exists()
+
+
+def test_the_file_runs_as_a_script():
+    p = subprocess.run([sys.executable, str(REPO / "tools" / "correction_scan.py"), "--since", "no date"],
+                       capture_output=True, text=True, cwd="/")
+    assert p.returncode == 2 and "--since" in p.stderr
 
 
 def test_the_job_is_optional_runs_this_tool_and_follows_the_snapshot():

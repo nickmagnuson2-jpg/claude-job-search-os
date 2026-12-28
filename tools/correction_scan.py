@@ -40,12 +40,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import codex_verify  # noqa: E402  (resolve_binary)
-import fact_candidates  # noqa: E402  (which messages are the owner's)
-import memory_frontmatter  # noqa: E402
-import run_metrics  # noqa: E402  (which of them are private)
-from hook_runtime import claude_project_dir  # noqa: E402
+import codex_verify  # resolve_binary
+import fact_candidates  # which messages are the owner's
+import memory_frontmatter
+import run_metrics  # which of them are private
+from hook_runtime import claude_project_dir
 
 STORE_REL = Path("output") / "correction-scan" / "proposals.jsonl"
 MODEL = "sonnet"
@@ -136,8 +135,7 @@ def collect(files: list[Path]) -> list[dict]:
     with tempfile.TemporaryDirectory() as d:
         for p in files:
             os.symlink(p.resolve(), Path(d) / p.name)
-            if p.with_suffix("").is_dir():
-                os.symlink(p.with_suffix("").resolve(), Path(d) / p.stem)
+            os.symlink(p.with_suffix("").resolve(), Path(d) / p.stem)    # its helpers; may not exist
         return fact_candidates.collect_messages([Path(d)], None, 1)[0]
 
 

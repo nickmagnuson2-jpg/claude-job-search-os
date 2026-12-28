@@ -995,7 +995,8 @@ def test_no_proposals_and_no_problem_make_no_block():
 
 
 def test_a_failed_scan_is_said_with_and_without_proposals():
-    assert "scan failed &lt;x&gt;" in _section(_corrections(problem="scan failed <x>"), "corrections")
+    got = _section(_corrections(problem="scan failed <x>"), "corrections")
+    assert "scan failed &lt;x&gt;" in got and "<ul>" not in got
     got = _section(_corrections([_item()], problem="scan failed"), "corrections")
     assert "scan failed" in got and "His" in got
 
