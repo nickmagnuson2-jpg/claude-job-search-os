@@ -21,7 +21,9 @@ Forked from raphaotten/claude-interview-coach (MIT / CC BY 4.0).
   `example_only_probe.py` is `finding_write.py example-only`; `learning_ledger.py dispose` has one
   refusal for all lanes it does not write; `/checkout` step 1b is part of step 3.
 - **Removed:** `friction_log.py close-stale`, `outreach_status.py --networking`,
-  `finding_write.py parked-debt --list`.
+  `finding_write.py parked-debt --list`, `decision_write.py set-close-outcome`.
+- **`networking_write.py correct-text`** puts the sent text into an old entry that still quotes the
+  draft. It refuses an entry whose quoted text is not exactly that draft.
 
 ## 2026-12-24: heavy-job grants enforced, push hand-over, evidence sweep, question limit
 
