@@ -45,6 +45,8 @@ STEPS = [
     ("setup-goals", "### Step 5: Write data/goals.md",
      ["cp -nv data/goals.md", "no new copy was made", "never replace a filled value with TODO", "name every section"],
      ["If the copy is not there afterwards"]),
+    ("wispr", "### Step 4.5: Date + framing anchor check",
+     ["The capture date is the local day", "`created:`", "2026-12-28"], []),
     ("critique-plan", "## Edge Cases",
      ["only when all six agents returned a full result", "No blockers found by the agents that answered",
       "not checked"],
