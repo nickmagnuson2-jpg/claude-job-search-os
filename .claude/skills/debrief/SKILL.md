@@ -3,7 +3,7 @@ name: debrief
 description: Debrief a real interview or drill — user-first cold scoring against the v0.9+ rubric, then Claude annotates, then ≥1pt disagreements trigger reconciliation. Updates progress/_summary.md, hypotheses.md, anti-pattern-tracker.md.
 argument-hint: <path-to-cv-or-call-context>
 user-invocable: true
-allowed-tools: Read(*), Glob(*), Grep(*), Write(coaching/**), Edit(coaching/**), Write(data/company-notes/**), Bash(python3 tools/pipe_write.py:*), Bash(python3 tools/todo_write.py:*), Bash(cp -Rn examples/coaching/. coaching/), Bash(PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(*), Grep(*), Write(coaching/**), Edit(coaching/**), Write(data/company-notes/**), Bash(python3 tools/pipe_write.py:*), Bash(python3 tools/todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/coaching_metrics.py:*), Bash(cp -Rn examples/coaching/. coaching/), Bash(PYTHONIOENCODING=utf-8 python3 tools/granola_save.py write:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # /debrief — Cross-call interview debrief
@@ -354,6 +354,13 @@ Update files in this order (each as a separate atomic write):
 2. `coaching/hypotheses.md` — append test log rows, append new hunches
 3. `coaching/anti-pattern-tracker.md` — append history entries
 4. `coaching/progress/_summary.md` — recompute computed sections, append Session Index row, append Update Log entry
+5. The **Per-Dimension Trend** table of the same file, last, for a scored real call (skip drills and networking calls). Never type this row by hand:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/coaching_metrics.py --add-row --date "$(cat -- <file:date>)" --call "$(cat -- <file:call>)" --format "$(cat -- <file:format>)" --dims "$(cat -- <file:dims>)" --overall "$(cat -- <file:overall>)" --signal "$(cat -- <file:signal>)"
+```
+
+`dims` holds the five final scores in rubric order, like `2/5/n/a/3.5/3`; `overall` is the user's number, or `n/a` when the user gave none (never compute one). Exit 2 means nothing was written and the message says why. Then run `PYTHONIOENCODING=utf-8 python3 tools/coaching_metrics.py --missing`: this call's file must not be in `scored_without_row`, unless the file listed beside it is another call of the same day that has no row yet. Tell the user how many other files it lists, as a count. Origin: new scores stopped reaching the table because this step did not name it.
 
 ### Step 9b: Advance the job-pipeline stage (mandatory for real interviews)
 

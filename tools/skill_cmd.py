@@ -11,6 +11,7 @@ starts. No action runs an arbitrary command.
   repost-check MEDIA                                       (analyze-stream)
   ashby-posting ORG ID [form]                              (apply)
   remote-heads | ignored PATH | grep-ref REF TEXT          (audit-pii)
+  changed-public                                           (audit-pii: committed plus dirty files)
   render-cv SLUG CV_STEM | render-cv-clean SLUG            (generate-cv)
   trim-gate TARGET [COUNT]                                 (trim-context-file)
   reveal PATH | print PATH | pdf-text PATH [OUT]           (cover-letter, prep-interview,
@@ -34,9 +35,10 @@ from pathlib import Path
 
 try:
     import cv_fixed_sections
+    import phrase_overlap
     from count_report import report
 except ImportError:  # imported as tools.skill_cmd
-    from tools import cv_fixed_sections
+    from tools import cv_fixed_sections, phrase_overlap
     from tools.count_report import report
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -251,6 +253,19 @@ def remote_heads():
 def ignored(path):
     p = inside(path, [ROOT], "path", exists=False)
     return run(["git", "-C", str(ROOT), "check-ignore", "-v", "--", str(p.relative_to(ROOT.resolve()))])
+
+
+def changed_public():
+    """One path per line: files committed since origin/main plus every file git status lists.
+    A git error exits 1 with no path printed, so an empty list always means nothing changed."""
+    try:
+        paths = phrase_overlap.changed_public_files(ROOT)
+    except phrase_overlap.ScanError as exc:
+        print(f"changed-public could not run: {exc}", file=sys.stderr)
+        return 1
+    for p in paths:
+        print(p)
+    return 0
 
 
 def grep_ref(ref, text):
@@ -486,6 +501,7 @@ ACTIONS = {"repo-info": (repo_info, 1, 1), "repo-clone": (repo_clone, 1, 1),
            "repo-clone-remove": (repo_clone_remove, 1, 1), "inbox-remove": (inbox_remove, 1, 1),
            "repost-check": (repost_check, 1, 1),
            "ashby-posting": (ashby_posting, 2, 3), "remote-heads": (remote_heads, 0, 0),
+           "changed-public": (changed_public, 0, 0),
            "ignored": (ignored, 1, 1), "grep-ref": (grep_ref, 2, 2), "render-cv": (render_cv, 2, 2),
            "render-cv-clean": (render_cv_clean, 1, 1), "trim-gate": (trim_gate, 1, 2),
            "reveal": (reveal, 1, 1), "print": (print_file, 1, 1), "pdf-text": (pdf_text, 1, 2),

@@ -52,6 +52,9 @@ coaching/**/*.md and fails on any mismatched row it does not list as known-bad.
 Usage:
   PYTHONIOENCODING=utf-8 python3 tools/coaching_metrics.py [--repo-root PATH] [--out FILE]
   PYTHONIOENCODING=utf-8 python3 tools/coaching_metrics.py --ledger [--repo-root PATH] [--out FILE]
+  PYTHONIOENCODING=utf-8 python3 tools/coaching_metrics.py --add-row --date YYYY-MM-DD --call TEXT
+      --format TEXT --dims 2/5/n/a/3.5/3 --overall 3 --signal TEXT     (/debrief Step 9)
+  PYTHONIOENCODING=utf-8 python3 tools/coaching_metrics.py --missing   (scored debriefs with no row)
 """
 import argparse
 import json
@@ -59,7 +62,13 @@ import re
 import statistics
 import sys
 from collections import Counter
+from datetime import date
 from pathlib import Path
+
+try:
+    from md_table import safe_cell, write_atomic
+except ImportError:  # imported as tools.coaching_metrics
+    from tools.md_table import safe_cell, write_atomic
 
 DIMENSIONS = {
     3: "format_resilience",
@@ -362,6 +371,83 @@ def compute_ledger(content: str) -> dict:
     }
 
 
+# --- writing the trend row (item e87112f0d29c) -------------------------------------
+
+ROW_FIELDS = ("date", "call", "format", "dims", "overall", "signal")
+_HALF_POINT = re.compile(r"[1-4](?:\.[05])?|5(?:\.0)?")
+_PRACTICE = re.compile(r"drill|-sim(?:-|\.)")          # practice files, never a table row
+_SCORE = re.compile(r"[1-4](?:\.\d+)?|5(?:\.0)?")
+
+
+class RowRefused(Exception):
+    """The row was not written; the message says why."""
+
+
+def _is_date(text: str) -> bool:
+    try:
+        return date.fromisoformat(text).isoformat() == text
+    except ValueError:
+        return False
+
+
+def trend_row(values: dict) -> str:
+    """One checked table row, or RowRefused."""
+    v = {k: " ".join(safe_cell(values.get(k) or "").split()) for k in ROW_FIELDS}
+    empty = [k for k in ROW_FIELDS if not v[k]]
+    if empty:
+        raise RowRefused(f"no value for: {', '.join(empty)}")
+    if not _is_date(v["date"]):
+        raise RowRefused(f"date {v['date']!r} is not YYYY-MM-DD")
+    if "drill" in (v["call"] + v["format"]).lower():
+        raise RowRefused("the trend table holds real calls only, not drills")
+    dims = v["dims"].replace("n/a", "na").split("/")
+    if len(dims) != len(DIMENSIONS) or not all(d == "na" or _HALF_POINT.fullmatch(d) for d in dims):
+        raise RowRefused("dims must be five values like 2/5/n/a/3.5/3, each n/a or 1 to 5 in "
+                         "half points")
+    if v["overall"] != "n/a":
+        if not _SCORE.fullmatch(v["overall"]):
+            raise RowRefused(f"overall {v['overall']!r} is not n/a or a number from 1 to 5")
+        v["overall"] += "/5"
+    cells = [v["date"], v["call"], v["format"], *("n/a" if d == "na" else d for d in dims),
+             v["overall"], v["signal"]]
+    return "| " + " | ".join(cells) + " |"
+
+
+def add_row(content: str, values: dict) -> str:
+    """`content` with the row in the Per-Dimension Trend table, above the first row that is
+    not newer. Raises RowRefused on a bad value, a missing table, or a call already there."""
+    new = trend_row(values)
+    day, call = _cells(new)[:2]
+    lines = content.split("\n")
+    head = next((i for i, line in enumerate(lines[:-1])
+                 if line.startswith("|") and _cells(line)[:4] == ["Date", "Call", "Format", "Dim 1"]
+                 and _is_separator(lines[i + 1])), None)
+    if head is None:
+        raise RowRefused("no Per-Dimension Trend table (| Date | Call | Format | Dim 1 | ...)")
+    at = end = head + 2
+    while end < len(lines) and lines[end].startswith("|"):
+        cells = _cells(lines[end])
+        if cells[:2] == [day, call]:
+            raise RowRefused(f"line {end + 1} already holds {day} {call}")
+        if cells[0] > day:
+            at = end + 1
+        end += 1
+    return "\n".join([*lines[:at], new, *lines[at:]])
+
+
+def scored_without_row(progress: Path, content: str) -> list[str]:
+    """Debrief files with a Final Scores section on a date that has fewer trend rows than such
+    files. A file does not name its row, so every file of a short date is listed."""
+    rows = Counter(r["date"] for r in parse_trend(content))
+    scored: dict[str, list[str]] = {}
+    for p in sorted(progress.glob("20??-??-??-*.md")):
+        day = p.name[:10]
+        if day >= RUBRIC_LOCKED and not _PRACTICE.search(p.name) and re.search(
+                r"(?m)^## Final Scores\b", p.read_text(encoding="utf-8")):
+            scored.setdefault(day, []).append(p.name)
+    return [n for day, names in scored.items() if len(names) > rows[day] for n in names]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Longitudinal interview-performance metrics.")
     ap.add_argument("--repo-root", type=Path,
@@ -369,6 +455,16 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path)
     ap.add_argument("--ledger", action="store_true",
                     help="count coaching/hypotheses.md test-log rows by column")
+    ap.add_argument("--add-row", action="store_true",
+                    help="write one scored real call into the Per-Dimension Trend table")
+    ap.add_argument("--missing", action="store_true",
+                    help="list the scored debriefs that have no row in that table")
+    ap.add_argument("--date", help="with --add-row: YYYY-MM-DD")
+    ap.add_argument("--call", help="with --add-row: Company / Person (what kind of call)")
+    ap.add_argument("--format", help="with --add-row: the rubric's format tag")
+    ap.add_argument("--dims", help="with --add-row: five scores like 2/5/n/a/3.5/3")
+    ap.add_argument("--overall", help="with --add-row: a number from 1 to 5, or n/a")
+    ap.add_argument("--signal", help="with --add-row: the interviewer signal")
     args = ap.parse_args(argv)
 
     if args.ledger:
@@ -396,6 +492,19 @@ def main(argv=None) -> int:
         print(f"ERROR: {src} not found", file=sys.stderr)
         return 1
     content = src.read_text(encoding="utf-8")
+
+    if args.add_row:
+        try:
+            updated = add_row(content, vars(args))
+        except RowRefused as exc:
+            print(f"REFUSED: {exc}. Nothing was written.", file=sys.stderr)
+            return 2
+        write_atomic(src, updated)
+        print(f"added the {args.date} row to {src}")
+        return 0
+    if args.missing:
+        print(json.dumps({"scored_without_row": scored_without_row(src.parent, content)}, indent=2))
+        return 0
 
     result = compute(content)
     n = result["sessions"]["scored_rows"]

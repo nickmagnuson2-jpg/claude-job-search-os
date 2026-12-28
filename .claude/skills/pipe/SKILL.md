@@ -191,7 +191,7 @@ Auto-generated action items when entering each stage:
 ### → Rejected
 - Note rejection reason if known (for pattern tracking)
 - Review what could be improved for similar roles
-- **Close linked networking threads (mandatory):** grep `data/networking.md` for contacts whose Company column matches this entry (or a recruiter/agency tied to it, e.g. a marketplace recruiter for a recruiter-sourced role). For each contact with an open follow-up on this thread, append a dated Interaction Log entry ending `**Follow-up:** — (closed)`. Without this, `networking_followup.py` keeps resurfacing a dead thread in every future `/standup` (origin: 2026-07-09 — a pipeline entry closed but a contact's networking follow-up kept surfacing as due for 2+ days after).
+- **Close linked networking threads (mandatory):** grep `data/networking.md` for contacts whose Company column matches this entry (or a recruiter/agency tied to it, e.g. a marketplace recruiter for a recruiter-sourced role). For each contact with an open follow-up on this thread, log an entry with `networking_write.py log` (command: `/networking` SKILL.md, step 9), `--direction none`, `--followup` holding only `—`, and `--no-todo`. Text after the dash makes `networking_followup.py` read the thread as open. Without this, `networking_followup.py` keeps resurfacing a dead thread in every future `/standup` (origin: a pipeline entry closed but a contact's networking follow-up kept surfacing as due).
 
 ### → Withdrawn
 - Note reason for withdrawing

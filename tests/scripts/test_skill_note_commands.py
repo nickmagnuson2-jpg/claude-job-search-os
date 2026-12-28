@@ -793,11 +793,8 @@ FIXED = [
     # the program's own fixed choice words
     ("act", "inbound email", "act_apply.py", "--context", "a fixed label for where the note came from"),
     ("scan-contacts", "possible outreach options, scan-contacts", "act_apply.py", "--context", "a fixed label for where the note came from"),
-    ("audit-pii", "{print $2}", "awk", "", "awk program that prints the second column of git status"),
     ("audit-pii", "$msgs", "scan_commit_messages.py", "--messages-out", "the shell variable the previous line set from mktemp"),
     ("audit-pii", 'msgs="$(mktemp -t audit-pii-messages)"', "", "", "a temp file made by mktemp for the scanner's output"),
-    ("audit-pii", "--diff-filter=AM", "git", "diff --name-only", "git's own filter letters"),
-    ("audit-pii", "origin/main...HEAD", "git", "diff --name-only --diff-filter=AM", "the two refs this skill compares"),
     ("audit-pii", "origin/main", "git", "ls-tree -r", "the remote's main branch, named the same on every run"),
     ("checkout", "$(PYTHONIOENCODING=utf-8 python3 tools/todo_read.py --logical-date)", "todo_daily_metrics.py", "--target-date", "the logical date printed by todo_read.py"),
     ("checkout", '[{"type":"accomplishment"}]', "remember_apply.py", "--destinations", "one fixed destination list"),
