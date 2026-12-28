@@ -7,6 +7,7 @@ Subcommands:
   log <name> --date DATE --type TYPE --summary SUMMARY --direction in|out|both|none
              [--followup TEXT] [--content TEXT] [--no-todo] [--capture ID --artifact CELL]
   mark-sent <name> --date DATE --type TYPE --summary SUMMARY [--undo]
+  correct-text <name> --capture ID   (an old entry that still quotes the draft gets the sent text)
   remove <name> [--role ROLE]
 
 A drafted message is logged PLAIN with `log --direction none --capture <id>` (the id that
@@ -1145,6 +1146,44 @@ def cmd_mark_sent(args, networking_path: Path, dry_run: bool) -> None:
            proof=res.get("proof"), dry_run=dry_run)
 
 
+def cmd_correct_text(args, networking_path: Path, dry_run: bool) -> None:
+    """Put the sent text into an entry that still quotes the draft (Q416 a, 2026-12-27: sends
+    confirmed as edited before confirm did this itself). Only the quoted block changes, and only
+    when it is exactly the stored draft; the capture, the heading and the markers stay."""
+    import draft_capture
+    try:
+        meta = draft_capture.read_meta(args.capture)
+        sent = draft_capture.body_of((draft_capture.store_dir() / args.capture
+                                      / draft_capture.SENT_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        out_error(f"capture {args.capture!r} does not exist or holds no sent text",
+                  "no_sent_text")
+    if meta.get("status") != "edited" or not meta.get("networking"):
+        out_error(f"capture {args.capture} is not an edited send that is linked to an entry",
+                  "not_an_edited_send")
+    content, lines = load_lines(networking_path)
+    try:
+        try:
+            i, _ = _find_entry(lines, args.name, {"capture": args.capture})
+        except ValueError as e:
+            if e.args[0] != "capture_has_no_entry":
+                raise
+            # An entry logged before the capture marker: the link holds its date, type, summary.
+            i, _ = _find_entry(lines, args.name, meta["networking"])
+    except ValueError as e:
+        out_error(e.args[1], e.args[0])
+    draft = draft_capture._body_of_capture(args.capture)
+    state, _ = swap_quoted_text(lines, i, {"new": sent, "known": [draft]})
+    if state == "left":
+        out_error(f"the quoted text of the entry at line {i + 1} is not exactly the draft of "
+                  f"capture {args.capture} (or the sent text holds a comment mark), so nothing "
+                  f"was changed", "text_not_draft")
+    if state == "replaced":
+        commit_lines(networking_path, lines, content, dry_run)
+    out_ok("correct-text", f"entry of {args.name} at line {i + 1}: {state}", name=args.name,
+           line=i + 1, entry_text=state, dry_run=dry_run)
+
+
 def cmd_audit_sent(networking_path: Path) -> None:
     """Read-only: outbound entries with no proof line (legacy, and any after the landing)."""
     content, lines = load_lines(networking_path)
@@ -1355,6 +1394,11 @@ def parse_args():
     mark_p.add_argument("--undo", action="store_true",
                         help="Put an outbound entry back to plain (a send re-confirmed as "
                              "not sent).")
+    cor_p = sub.add_parser("correct-text")
+    cor_p.add_argument("name")
+    cor_p.add_argument("--capture", required=True,
+                       help="A capture confirmed as edited. Refuses when the entry's quoted text "
+                            "is not exactly its draft.")
     sub.add_parser("audit-sent")
 
     rem_p = sub.add_parser("remove")
@@ -1420,6 +1464,9 @@ def main() -> None:
     elif args.command == "mark-sent":
         with networking_lock(networking_path, args.dry_run):
             cmd_mark_sent(args, networking_path, args.dry_run)
+    elif args.command == "correct-text":
+        with networking_lock(networking_path, args.dry_run):
+            cmd_correct_text(args, networking_path, args.dry_run)
     elif args.command == "audit-sent":
         cmd_audit_sent(networking_path)
     elif args.command == "remove":

@@ -11,7 +11,7 @@ import pytest
 
 from frozen_clock import today_at_local_noon  # noqa: F401  (autouse: no midnight inside a test)
 from sent_support import (FakeGmail, FakeTty, ROSTER_EMAIL, gmail_message, has_outbound,
-                          logged_entry, make_repo, networking_text, TOOLS_DIR)
+                          logged_entry, make_repo, networking_text, nw, TOOLS_DIR)
 
 sys.path.insert(0, str(TOOLS_DIR))
 import draft_capture as dc  # noqa: E402
@@ -240,6 +240,100 @@ def test_a_dry_run_changes_no_text(repo, cid):
     res = nwmod.record_sent("Jane Doe", {"capture": cid}, repo_root=repo, service=gmail(),
                             outcome="edited", dry_run=True, text={"new": SENT, "known": [DRAFT]})
     assert res["entry_text"] == "replaced" and networking_text(repo) == before
+
+
+# ---- correct-text: an old entry that still quotes the draft ----------------------------------------
+
+@pytest.fixture
+def old_entry(repo, cid):
+    """An edited send from before confirm swapped the text: sent, but the draft is quoted."""
+    edited(cid)
+    path = repo / "data" / "networking.md"
+    path.write_text(networking_text(repo).replace(QUOTED_SENT, QUOTED_DRAFT), encoding="utf-8")
+    return cid
+
+
+def correct(repo, cid, *flags, name="Jane Doe"):
+    return nw(repo, *flags, "correct-text", name, "--capture", cid)
+
+
+def capture_files(cid):
+    return {f.name: f.read_bytes() for f in (dc.store_dir() / cid).iterdir() if f.is_file()}
+
+
+def test_correct_text_changes_the_quote_and_nothing_else(repo, old_entry):
+    before, stored = networking_text(repo), capture_files(old_entry)
+    out, rc = correct(repo, old_entry)
+    assert rc == 0 and out["entry_text"] == "replaced"
+    assert networking_text(repo) == before.replace(QUOTED_DRAFT, QUOTED_SENT) != before
+    assert capture_files(old_entry) == stored
+    after = networking_text(repo)
+    out, rc = correct(repo, old_entry)
+    assert rc == 0 and out["entry_text"] == "already" and networking_text(repo) == after
+
+
+def test_correct_text_finds_an_entry_without_a_capture_marker(repo, old_entry):
+    path = repo / "data" / "networking.md"
+    kept = [ln for ln in networking_text(repo).split("\n") if not ln.startswith("<!-- ")]
+    path.write_text("\n".join(kept), encoding="utf-8")
+    out, rc = correct(repo, old_entry)
+    assert rc == 0 and out["entry_text"] == "replaced"
+    assert networking_text(repo) == "\n".join(kept).replace(QUOTED_DRAFT, QUOTED_SENT)
+
+
+def refused(repo, code, *args, **kw):
+    before = networking_text(repo)
+    out, rc = correct(repo, *args, **kw)
+    assert rc == 1 and out["code"] == code, out
+    assert networking_text(repo) == before
+
+
+def test_correct_text_refuses_a_quote_that_is_not_the_draft(repo, old_entry):
+    path = repo / "data" / "networking.md"
+    path.write_text(networking_text(repo).replace("alone.", "alone. (Asked about price.)"),
+                    encoding="utf-8")
+    refused(repo, "text_not_draft", old_entry)
+
+
+def test_correct_text_refuses_two_entries_with_the_same_marker(repo, old_entry):
+    path = repo / "data" / "networking.md"
+    text = networking_text(repo)
+    start, end = text.index("#### "), text.index("### Sam Roe")
+    path.write_text(text[:end] + text[start:end] + text[end:], encoding="utf-8")
+    refused(repo, "ambiguous_entry", old_entry)
+
+
+def test_correct_text_refuses_an_unknown_capture_and_another_contact(repo, old_entry):
+    refused(repo, "no_sent_text", "20260101-000000-abcdef")
+    refused(repo, "entry_not_found", old_entry, name="John Roe")
+
+
+def test_correct_text_refuses_a_capture_that_is_not_an_edited_send(repo, cid):
+    refused(repo, "no_sent_text", cid)                       # opened, nothing sent
+    (dc.store_dir() / cid / "sent.txt").write_text(SENT, encoding="utf-8")
+    refused(repo, "not_an_edited_send", cid)
+
+
+def test_correct_text_refuses_a_send_that_is_linked_to_no_entry(repo, old_entry):
+    path = dc.store_dir() / old_entry / "meta.json"
+    meta = dc.read_meta(old_entry)
+    del meta["networking"]
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    refused(repo, "not_an_edited_send", old_entry)
+
+
+def test_correct_text_dry_run_writes_nothing(repo, old_entry):
+    before = networking_text(repo)
+    out, rc = correct(repo, old_entry, "--dry-run")
+    assert rc == 0 and out["entry_text"] == "replaced" and out["dry_run"] is True
+    assert networking_text(repo) == before
+
+
+def test_correct_text_waits_for_the_lock_of_another_writer(repo, old_entry, monkeypatch):
+    import inbox_lock
+    monkeypatch.setenv("NETWORKING_LOCK_TIMEOUT", "0.3")
+    with inbox_lock.file_lock(repo / "data" / "networking.md", timeout=5):
+        refused(repo, "locked", old_entry)
 
 
 # ---- the pipeline row of the same company ---------------------------------------------------------
