@@ -9,6 +9,7 @@ LABELS (watch1127, watch1128, watch1129). The properties under test:
   * labels come from the brief's `### S<n>:` headings, and S1 never claims an S10 heading;
   * a live label past its threshold is STALE and exits 1; an idle one is not.
 """
+import fcntl
 import json
 import re
 import pytest
@@ -245,15 +246,16 @@ def test_main_text_output(monkeypatch, tmp_path, capsys):
     cap = tmp_path / "cap.tsv"
     cap.write_text("time\tmem\n2026-11-28 12:38:00\t44\n", encoding="utf-8")
     monkeypatch.setattr(sw, "suite_status", lambda root: {"rc": 1, "state": "held", "detail": {"status": "held"}})
+    monkeypatch.setattr(sw, "mutation_runs", lambda root: {"runs": [], "asked": 2, "unread": []})
     rc = sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
                   "--now", "2026-11-28 12:40", "--live", "S1", "--capacity", str(cap), "--all"])
     out = capsys.readouterr().out.splitlines()
     assert rc == 0
     assert out[0].split()[:5] == ["S1", "12:30", "10", "min", "ok"] and "S1: this run" in out[0]
     assert out[1].split() == ["S2", "NONE", "idle-none"]
-    assert out[3] == 'suite: rc 1 (held) {"status": "held"}'
-    assert out[4] == f"capacity: 2026-11-28 12:38:00\t44 ({sw.capacity_note(cap)})"
-    assert out[5].startswith("since 2026-11-28 12:00  now 2026-11-28 12:40")
+    assert out[3:5] == ["suite: going, has not named itself yet", "mutation: none going in 2 folders, 0 not read"]
+    assert out[5] == f"capacity: 2026-11-28 12:38:00\t44 ({sw.capacity_note(cap)})"
+    assert out[6].startswith("since 2026-11-28 12:00  now 2026-11-28 12:40")
 
 
 def test_main_text_without_suite_or_capacity(monkeypatch, tmp_path, capsys):
@@ -262,7 +264,7 @@ def test_main_text_without_suite_or_capacity(monkeypatch, tmp_path, capsys):
     sw.main(["--brief", str(_brief(tmp_path)), "--workstreams", str(d), "--since", "2026-11-28 12:00",
              "--now", "2026-11-28 12:40", "--no-suite"])
     out = capsys.readouterr().out
-    assert "suite:" not in out and "capacity:" not in out
+    assert "suite:" not in out and "mutation:" not in out and "capacity:" not in out
 
 
 def test_main_missing_capacity_file_says_so(tmp_path, capsys):
@@ -498,10 +500,10 @@ def test_processes_flag_prints_them_and_json_carries_them(tmp_path, capsys, monk
     monkeypatch.setattr(sw, "_ps_output", lambda: PS)
     sw.main(_hb_args(tmp_path, "--processes"))
     out = capsys.readouterr().out
-    assert "proc: 101 mutation_check 01:02:03  tools/mutation_check.py tools/facts.py" in out
+    assert "mutation_check" not in out and "suite_record" not in out     # their locks answer
     assert "proc: 107 codex_verify 02:21  tools/codex_verify.py --model fable" in out
     sw.main(_hb_args(tmp_path, "--processes", "--json"))
-    assert [r["pid"] for r in json.loads(capsys.readouterr().out)["processes"]] == [101, 102, 104, 107, 108]
+    assert [r["pid"] for r in json.loads(capsys.readouterr().out)["processes"]] == [104, 107]
 
 
 def test_without_processes_flag_ps_is_not_called(tmp_path, capsys, monkeypatch):
@@ -908,8 +910,8 @@ def test_failed_state_write_leaves_no_tmp_file(tmp_path, monkeypatch):
 def test_processes_says_none_only_when_there_are_none(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(sw, "_ps_output", lambda: "  1 00:01 /sbin/launchd\n")
     sw.main(_hb_args(tmp_path, "--processes"))
-    assert "proc: none of mutation_check, suite_record, codex_verify" in capsys.readouterr().out
-    monkeypatch.setattr(sw, "_ps_output", lambda: "  9 00:01 python3 tools/suite_record.py run\n")
+    assert "proc: none of codex_verify" in capsys.readouterr().out
+    monkeypatch.setattr(sw, "_ps_output", lambda: "  9 00:01 python3 tools/codex_verify.py --bar\n")
     sw.main(_hb_args(tmp_path, "--processes"))
     assert "proc: none of" not in capsys.readouterr().out
 
@@ -951,3 +953,130 @@ def test_cli_non_utf8_brief_is_a_usage_error(tmp_path):
     r = _run("--brief", str(brief), "--workstreams", str(d), "--no-suite", "--since", "2026-11-28 12:00")
     assert r.returncode == 2
     assert "cannot read brief" in r.stderr
+
+
+# --- the runs that go, read from their locks (design DP-122726-S1-1, 2026-12-27) ---------------
+# Each expected run is a lock the test itself holds, never a grant and never a process name.
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A repository with one commit and its own lock store: (folder, commit id)."""
+    monkeypatch.setattr(sw.mc, "backup_dir", lambda: tmp_path / "locks")
+    (tmp_path / "locks").mkdir()
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+         "--allow-empty", "-m", "first")
+    return root, _git(root, "rev-parse", "HEAD")
+
+
+def _git(root, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+@pytest.fixture
+def hold():
+    """hold(folder, text): take the mutation lock of that folder, as a run does."""
+    taken = []
+
+    def take(folder, text="pid=41 since=2026-12-27T20:08:34"):
+        f = open(sw.mc._run_lock_path(Path(folder).resolve()), "w", encoding="utf-8")
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        f.write(text)
+        f.flush()
+        taken.append(f)
+    yield take
+    for f in taken:
+        f.close()
+
+
+def test_every_held_mutation_lock_is_a_run(repo, hold, tmp_path):
+    root, sha = repo
+    _git(root, "worktree", "add", "-q", "-b", "part/one", str(tmp_path / "one"))
+    _git(root, "worktree", "add", "-q", "--detach", str(tmp_path / "copy"))
+    _git(root, "worktree", "add", "-q", "-b", "quiet", str(tmp_path / "quiet"))
+    hold(root)
+    hold(tmp_path / "one", "pid=42 since=2026-12-27T21:00:00")
+    hold(tmp_path / "copy", "")
+    got = sw.mutation_runs(root)
+    said = "lock file says pid 41 since 2026-12-27T20:08:34"
+    assert got["asked"] == 4 and got["unread"] == []
+    assert sw.mutation_lines(got) == [
+        f"mutation: going in {root.resolve()} (main), {said}",
+        f"mutation: going in {(tmp_path / 'copy').resolve()} (detached at {sha[:8]}), "
+        "lock file says nothing readable",
+        f"mutation: going in {(tmp_path / 'one').resolve()} (part/one), "
+        "lock file says pid 42 since 2026-12-27T21:00:00"]
+
+
+def test_expected_runs_come_from_locks_the_test_holds(repo, hold):
+    """The lock file of a run that has ended still holds its text; only the lock counts."""
+    root, _ = repo
+    lock = sw.mc._run_lock_path(root.resolve())
+    lock.write_text("pid=41 since=2026-12-27T20:08:34", encoding="utf-8")
+    assert sw.mutation_lines(sw.mutation_runs(root)) == ["mutation: none going in 1 folder, 0 not read"]
+    hold(root)
+    assert len(sw.mutation_runs(root)["runs"]) == 1
+
+
+def test_a_lock_that_cannot_be_read_is_named_and_not_counted(repo, hold, tmp_path):
+    root, _ = repo
+    _git(root, "worktree", "add", "-q", "-b", "one", str(tmp_path / "one"))
+    lock = sw.mc._run_lock_path((tmp_path / "one").resolve())
+    lock.mkdir()                                    # cannot be opened as a file
+    assert sw.mutation_lines(sw.mutation_runs(root)) == [
+        f"mutation: NOT READ: {lock}: Is a directory",
+        "mutation: none going in 1 folder, 1 not read"]
+    hold(root)
+    lines = sw.mutation_lines(sw.mutation_runs(root))
+    assert len(lines) == 2 and lines[0].startswith("mutation: going in ")
+    assert lines[1] == f"mutation: NOT READ: {lock}: Is a directory"
+
+
+def test_the_folders_come_from_the_root_and_not_from_git_variables(repo, hold, tmp_path, monkeypatch):
+    """A git hook sets GIT_DIR; the list then has to stay that of the asked repository."""
+    root, _ = repo
+    hold(root)
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert [r["folder"] for r in sw.mutation_runs(root)["runs"]] == [str(root.resolve())]
+
+
+def test_a_failing_worktree_list_is_not_read_and_never_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    (line,) = sw.mutation_lines(sw.mutation_runs(tmp_path))
+    assert line.startswith("mutation: NOT READ: git worktree list: fatal: not a git repository")
+
+
+@pytest.mark.parametrize("state,detail,lines", [
+    ("free", {"status": "free", "held": []}, ["suite: none recorded (a sweep holds no lock; --processes lists it)"]),
+    ("held", {"held": []}, ["suite: going, has not named itself yet"]),
+    ("held", {}, ["suite: going, has not named itself yet"]),
+    ("held", {"held": [{"branch": "part/one", "started_at": "2026-12-28T04:11:16+00:00", "pid": 7},
+                       {"branch": "a3bfb9004c43", "started_at": None, "pid": None}]},
+     ["suite: going for part/one, record says pid 7 since 2026-12-28T04:11:16+00:00",
+      "suite: going for a3bfb9004c43, record says pid None since None"]),
+    ("lock not found", {"message": "no lock"}, ['suite: NOT READ: lock not found {"message": "no lock"}']),
+    ("error", {"raw": ""}, ['suite: NOT READ: error {"raw": ""}'])])
+def test_a_suite_is_printed_as_its_record_names_it(state, detail, lines):
+    assert sw.suite_lines({"rc": 9, "state": state, "detail": detail}) == lines
+
+
+def test_no_line_speaks_of_slots_windows_or_memory(repo, hold, tmp_path, monkeypatch, capsys):
+    root, _ = repo
+    hold(root)
+    monkeypatch.setattr(sw, "main_checkout", lambda: root)
+    monkeypatch.setattr(sw, "suite_status", lambda r: {"rc": 0, "state": "free", "detail": {"held": []}})
+    args = [x for x in _hb_args(tmp_path) if x != "--no-suite"]
+    sw.main([*args, "--all"])
+    out = capsys.readouterr().out
+    assert "suite: none recorded (a sweep holds no lock; --processes lists it)" in out and f"mutation: going in {root.resolve()} (main)" in out
+    assert not re.search(r"\b(slot|grant|free|unused|idle|release|window|memory)\b", out)
+    sw.main([*args, "--json"])
+    assert [r["branch"] for r in json.loads(capsys.readouterr().out)["mutation"]["runs"]] == ["main"]
