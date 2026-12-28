@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -158,6 +159,51 @@ def test_note_is_recorded_when_given(tmp_path):
     _run("record", "--state-dir", str(d), "--note", "post schema_guard suite")
     assert json.loads((d / mt.TREND_NAME).read_text(encoding="utf-8").splitlines()[0]
                       )["note"] == "post schema_guard suite"
+
+
+def test_record_reports_the_row_it_wrote_and_a_repeat_is_no_failure(tmp_path, capsys):
+    d = _state(tmp_path, [row("a", 5, 10)])
+    argv = ["record", "--state-dir", str(d)]
+    assert mt.main(argv) == 0
+    said = json.loads(capsys.readouterr().out)
+    written = json.loads((d / mt.TREND_NAME).read_text(encoding="utf-8"))
+    assert said == {"status": "ok", "appended": written}
+    assert "note" not in written, "no note was given"
+    assert mt.main(argv) == 0
+
+
+def _show(tmp_path, capsys, *shares):
+    """What `show` prints for one recorded point per share; None is a sweep without a verdict."""
+    (tmp_path / mt.TREND_NAME).write_text("".join(json.dumps(
+        {"recorded": f"2026-09-0{i}", "survival_pct": pct, "survived": 5, "mutants": 10,
+         "tools_clean": 3, "tools_no_verdict": 4}) + "\n"
+        for i, pct in enumerate(shares, 1)), encoding="utf-8")
+    assert mt.main(["show", "--state-dir", str(tmp_path)]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def test_show_prints_every_point_and_measures_across_one_without_a_share(tmp_path, capsys):
+    head, rule, *points, blank, total = _show(tmp_path, capsys, 50.0, None, 20.0)
+    assert head.split() == ["date", "survival", "delta", "survived", "mutants", "clean",
+                            "no", "verdict"]
+    assert rule == "-" * 69
+    assert [p[:12].strip() for p in points] == ["2026-09-01", "2026-09-02", "2026-09-03"]
+    assert [p[22:31].strip() for p in points] == ["", "", "-30.00"]
+    assert points[2].split() == ["2026-09-03", "20.0%", "-30.00", "5", "10", "3", "4"]
+    assert (blank, total) == ("", "since 2026-09-01: -30.00 points")
+
+
+def test_show_gives_no_total_for_a_single_point(tmp_path, capsys):
+    assert len(_show(tmp_path, capsys, 50.0)) == 3
+    assert mt.main(["show", "--state-dir", str(tmp_path / "none")]) == 0
+
+
+def test_the_module_loads_as_part_of_the_tools_package():
+    """Imported as `tools.mutation_trend`, only its own path line finds its sibling modules."""
+    r = subprocess.run([sys.executable, "-c", "import tools.mutation_trend"], cwd=REPO_ROOT,
+                       env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
 
 
 # --- first-run ----------------------------------------------------------------
