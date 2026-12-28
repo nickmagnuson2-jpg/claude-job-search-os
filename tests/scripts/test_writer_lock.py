@@ -20,6 +20,7 @@ HEAD = "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes 
 PIPELINE = f"# Pipeline\n\n## Active\n\n{HEAD}| Acme | PM | Applied | 2026-01-02 | - | - | - | - |\n\n## Archived\n\n{HEAD}\n"
 PERSONAL = ("# Personal\n\n## Active\n\n| Task | Priority | Due | Status | Notes |\n| --- | --- | --- | --- | --- |\n"
             "| old task | Low | - | Pending | - |\n\n## Done\n\n| Task | Completed | Notes |\n| --- | --- | --- |\n\n")
+FINISHED = PERSONAL.replace("Pending", "Done")
 RULE = ("---\nname: feedback_sample\ndescription: a sample\nmetadata:\n  type: feedback\n  occurrences: 0\n"
         "  promoted: no\n  reopen_gate: \"3rd fire: build it\"\n  reopen_at: 3\n---\n\nbody\n")
 UNCOUNTED = "---\nname: feedback_sample\ndescription: a sample\nmetadata:\n  type: feedback\n---\n\nbody\n"
@@ -44,6 +45,7 @@ WRITERS = {
     "pipe note": (["pipe_write.py", "--repo-root", ".", "note", "Acme", "--append", "NEWTEXT"], PIPE, PIPELINE, "NEWTEXT"),
     "personal add": (["personal_todo_write.py", "--file", MINE, "add", "NEWTEXT"], MINE, PERSONAL, "NEWTEXT"),
     "personal done": (["personal_todo_write.py", "--file", MINE, "done", "old task"], MINE, PERSONAL, "| old task | 2"),
+    "personal clear": (["personal_todo_write.py", "--file", MINE, "clear"], MINE, FINISHED, "| old task | 2"),
     "memory bump": (memory("bump", "--fire", "sample 2026-01-02"), MEMORY, RULE, "- Fire 1 "),
     "memory set": (memory("set", "last_cited=2026-01-02"), MEMORY, RULE, "last_cited: '2026-01-02'"),
     "memory start-count": (memory("start-count", "--promoted", "no", "--reopen-gate", "3rd fire: build it",
@@ -130,6 +132,14 @@ def test_a_dry_run_does_not_wait_for_the_lock(tmp_path, start):
         out, err = p.communicate(timeout=20)
     assert p.returncode == 0, out + err
     assert f.read_text(encoding="utf-8") == PIPELINE
+
+
+def test_an_unknown_personal_command_is_an_error_and_changes_nothing(tmp_path, start):
+    f = seed(tmp_path, MINE, FINISHED)     # a finished row, which `clear` would move
+    p = start(["personal_todo_write.py", "--file", MINE, "tidy"])
+    out, err = p.communicate(timeout=20)
+    assert p.returncode == 1 and "Unknown command: tidy" in json.loads(out)["message"], out + err
+    assert f.read_text(encoding="utf-8") == FINISHED
 
 
 def test_a_past_gate_bump_writes_twice_under_one_lock(tmp_path, start):
