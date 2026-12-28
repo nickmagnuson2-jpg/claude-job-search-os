@@ -169,7 +169,7 @@ def main(argv=None) -> int:
     ap.add_argument("--repo-root", type=Path,
                     default=Path(__file__).resolve().parent.parent)
     ap.add_argument("--target-date")
-    ap.add_argument("--out", type=Path, help="write JSON here instead of stdout")
+    ap.add_argument("--out", type=Path, help="write JSON here instead of stdout (- is stdout)")
     args = ap.parse_args(argv)
 
     today = (datetime.strptime(args.target_date, "%Y-%m-%d").date()
@@ -187,7 +187,7 @@ def main(argv=None) -> int:
 
     result = compute(outreach, networking, pipeline, today)
     payload = json.dumps(result, indent=2)
-    if args.out:
+    if args.out and str(args.out) != "-":
         args.out.write_text(payload + "\n", encoding="utf-8")
         print(f"wrote {args.out} ({result['totals']['touches']} touches)")
     else:

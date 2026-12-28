@@ -3,7 +3,7 @@ name: draft-email
 description: Draft job-search emails — thank-you notes, status updates, intro requests, expressions of interest
 argument-hint: <recipient> <purpose> [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Draft Email — General-Purpose Job Search Emails
@@ -470,14 +470,11 @@ Archive file format:
 
 The entry `open_draft.py` wrote is dated today, so this step is not skipped as backdated.
 
-- Read `data/job-todos.md`, add:
-  - **Task:** `Follow up: [Name] — [action based on email type]`
-  - **Priority:** `Med`
-  - **Due:** Type-dependent (7 days for intro/interest/informational, 30 days for update)
-  - **Status:** `Pending`
-  - **Notes:** `From /draft-email on [date]`
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "$(cat -- <file:task>)" Med "$(cat -- <file:due>)" "$(cat -- <file:notes>)"
+```
 
-**If `data/job-todos.md` doesn't exist**, create it with the standard header before adding.
+Files for the command above: `task` holds `Follow up: [Name] — [action based on email type]`; `due` holds the date (YYYY-MM-DD), 7 days from today for intro, interest and informational, 30 days for update; `notes` holds `From /draft-email on [date]`. The writer changes only this row and creates the file when it is missing. Never write `data/job-todos.md` by hand: a row that another session adds in between would be lost.
 
 **The `data/outreach-log.md` row:** written once by `draft_capture.py confirm` when the send is confirmed, from the networking entry above and the contact's roster name and company (owner ruling Q280 a, 2026-12-17). Do not append a row here. The confirm output carries `outreach_row.pointer` (`data/outreach-log.md:<line>`); for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7). If confirm exits 1 saying the row was not written, run the `draft_capture.py outreach-row <capture-id>` line it prints.
 

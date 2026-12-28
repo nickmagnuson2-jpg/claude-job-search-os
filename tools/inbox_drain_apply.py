@@ -25,8 +25,10 @@ Three refusals, each with an incident behind it:
 
 Routing runs BEFORE removal. A block with a non-delete destination is written to
 its destination first and only then removed, so a failure between the two leaves
-the block in the inbox rather than losing it. A writer that exits 0 but stored nothing (the
-row is already there) counts as a failure.
+the block in the inbox rather than losing it. A writer's piece counts as stored only when its
+result says `stored: true`. A block with a piece that was not stored stays in the inbox; the
+other blocks go on, and in its own chain only further calls of the same command do. Each stored piece is recorded at once in the executed log, so a
+rerun does not write it a second time.
 
 Dry-run is the default. `--apply` is required to write.
 
@@ -62,6 +64,29 @@ def record_executed(root: Path, block_ids: list, note: str) -> None:
             "executed_at": _dt.datetime.now().isoformat(timespec="seconds"),
             "block_ids": sorted(block_ids), "count": len(block_ids), "note": note,
         }, ensure_ascii=False) + "\n")
+
+
+def record_routed(root: Path, block_id: str, piece: list) -> None:
+    """One stored piece of a block whose removal is still to come. `block_ids` stays empty:
+    load_executed reads it as "removed"."""
+    path = root / EXECUTED_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "executed_at": _dt.datetime.now().isoformat(timespec="seconds"), "block_ids": [],
+            "count": 0, "note": "piece stored", "routed": [block_id, piece],
+        }, ensure_ascii=False) + "\n")
+
+
+def load_routed(root: Path) -> list:
+    """The [block_id, piece] pairs that an earlier run stored."""
+    path = root / EXECUTED_REL
+    if not path.is_file():
+        return []
+    rows = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return [r["routed"] for r in rows if "routed" in r]
+
+
 from inbox_extract import extract  # noqa: E402
 
 INBOX_REL = "data/inbox.md"
@@ -74,7 +99,7 @@ INBOX_REL = "data/inbox.md"
 # writers. The writer list is the three the log uses (act_apply 91 rows, todo_write 25,
 # personal_todo_write 20, counted 2026-10-27) plus the three other atomic data writers.
 # `&&` is kept as a sequence: 32 of the 136 logged commands chain several writer calls, and
-# each piece is checked on its own and run in order, stopping at the first failure.
+# each piece is checked on its own and run in order; see run_invocation for a piece that fails.
 WRITERS = {"act_apply.py", "todo_write.py", "personal_todo_write.py",
            "networking_write.py", "person_write.py", "pipe_write.py"}
 ALLOWED_ENV = {"PYTHONIOENCODING"}          # the only assignment any logged command makes
@@ -138,32 +163,60 @@ def parse_invocation(command: str, root: Path) -> list[tuple[list[str], dict]]:
 def not_stored(stdout: str) -> str:
     """Why a writer that exited 0 does not count as having stored the text, or "".
 
-    Every writer prints one JSON line. Some exit 0 when they wrote nothing because the row is
-    already there, and the block would then be removed with its text stored nowhere (C0882).
+    Every writer prints one JSON line whose `stored` field says whether the text is in its
+    file. Only that field counts: a result without it is not stored (C0882, 3520.F5).
     """
     try:
         result = json.loads(stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return "the writer printed no JSON result"
-    if not isinstance(result, dict) or result.get("status") != "ok":
-        return "the writer did not report status ok"
-    if result.get("dry_run"):
-        return "the writer ran as a dry run"
-    if result.get("action") in ("duplicate_warning", "exists") and result.get("logged") is not True:
-        return f"the writer stored nothing ({result['action']}: {result.get('summary', '')})"
+    if not isinstance(result, dict) or result.get("stored") is not True:
+        said = result.get("message") or result.get("summary") if isinstance(result, dict) else None
+        return f"the writer did not say that the text is stored ({said or 'no summary'})"
     return ""
 
 
-def run_invocation(command: str, root: Path) -> subprocess.CompletedProcess:
-    """Run each checked piece in order without a shell; stop at the first one that failed or
-    stored nothing. The result returned is the last piece that ran."""
-    proc = None
+def command_of(piece: list) -> tuple:
+    """(writer, subcommand) of one piece; the options that may stand before it are skipped."""
+    words = iter(piece[1:])
+    for w in words:
+        if w == "--repo-root":
+            next(words, None)
+        elif not w.startswith("--"):
+            return piece[0], w
+    return piece[0], ""
+
+
+def run_invocation(command: str, root: Path, block_id: str, routed: list) -> list[dict]:
+    """Run each checked piece in order without a shell and record each one that is stored.
+    A piece in `routed` was stored by an earlier run and is not run again. One result per
+    piece that ran; `reason` is "" when it is stored.
+
+    After a failed piece only calls of that same command still run (ten target-adds do not
+    depend on each other). Another command may build on the failed one, as `add-entry` does on
+    `create`, and could write its text to the wrong person, so it is not run."""
+    results, failed = [], None
     for argv, env in parse_invocation(command, root):
+        piece = [Path(argv[1]).name, *argv[2:]]
+        if [block_id, piece] in routed:
+            continue
+        if failed and command_of(piece) != failed:
+            results.append({"block_id": block_id, "rc": None, "stdout": "", "stderr": "",
+                            "reason": f"{' '.join(command_of(piece))} was not run, because "
+                                      f"{' '.join(failed)} before it failed"})
+            continue
         proc = subprocess.run(argv, shell=False, cwd=str(root), capture_output=True,
                               text=True, timeout=60, env={**os.environ, **env})
-        if proc.returncode != 0 or not_stored(proc.stdout):
-            break
-    return proc
+        reason = not_stored(proc.stdout)
+        if proc.returncode != 0:
+            reason = f"the writer exited {proc.returncode}" + (f": {reason}" if reason else "")
+        if not reason:
+            record_routed(root, block_id, piece)
+        else:
+            failed = failed or command_of(piece)
+        results.append({"block_id": block_id, "rc": proc.returncode, "reason": reason,
+                        "stdout": proc.stdout.strip()[:200], "stderr": proc.stderr.strip()[:200]})
+    return results
 
 
 def signed_approvals(root: Path, allowed_signers: Path | None = None) -> tuple[dict, list]:
@@ -329,19 +382,14 @@ def main() -> None:
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return
 
-    # 1. Route first. A failure here leaves the inbox untouched.
+    # 1. Route first. A block with a piece that is not stored stays in the inbox.
+    routed_before = load_routed(root)
     route_results = []
     for t in routed:
-        cmd = t["writer_invocation"]
-        proc = run_invocation(cmd, root)
-        route_results.append({"block_id": t["block_id"], "rc": proc.returncode,
-                              "stdout": proc.stdout.strip()[:200],
-                              "stderr": proc.stderr.strip()[:200]})
-        reason = (f"the writer exited {proc.returncode}" if proc.returncode != 0
-                  else not_stored(proc.stdout))
-        if reason:
-            fail(f"routing failed for {t['block_id']}: {reason}. The inbox was NOT modified.",
-                 "routing_failed", reason=reason, command=cmd, results=route_results)
+        route_results += run_invocation(t["writer_invocation"], root, t["block_id"], routed_before)
+    failures = [r for r in route_results if r["reason"]]
+    kept = {r["block_id"] for r in failures}
+    to_remove = [t for t in to_remove if t["block_id"] not in kept]
 
     # 2. Remove, under the lock, keyed on content hash.
     doomed = {t["sha256"] for t in to_remove}
@@ -355,7 +403,7 @@ def main() -> None:
         return "".join(l for i, l in enumerate(lines, start=1) if i not in drop)
 
     res = inbox_lock.atomic_update(inbox, transform)
-    record_executed(root, [t["block_id"] for t in targets],
+    record_executed(root, [t["block_id"] for t in targets if t["block_id"] not in kept],
                     "rules: " + ",".join(sorted(tally)))
 
     after = census(inbox.read_text(encoding="utf-8"))
@@ -365,6 +413,12 @@ def main() -> None:
              f"{after['live_h2_headers']}. The splice removed the wrong amount.",
              "postcondition_failed", before=live["live_h2_headers"],
              after=after["live_h2_headers"], removed_requested=len(to_remove))
+
+    if failures:
+        fail(f"{len(kept)} block(s) have text that was not stored and stay in the inbox; "
+             f"{len(to_remove)} other block(s) were removed. First reason: "
+             f"{failures[0]['reason']}", "routing_failed", kept=sorted(kept),
+             removed=len(to_remove), results=failures)
 
     print(json.dumps({
         **plan,

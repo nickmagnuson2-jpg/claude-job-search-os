@@ -65,3 +65,20 @@ def test_the_contact_search_names_the_failure(monkeypatch, body):
 def test_the_contact_search_returns_a_real_list(monkeypatch, hits):
     _answer(monkeypatch, contact_finder, {"results": hits})
     assert contact_finder.exa_search("q", "test-key", 5) == (hits, None)
+
+
+@pytest.mark.parametrize("tool,limit", [("script", 300), ("contacts", 200)])
+@pytest.mark.parametrize("body,shown", [
+    ({"error": "quota exceeded"}, "quota exceeded"),
+    ({"error": "bad key test-key"}, "bad key [key]"),
+    ({"error": "x" * 900}, None),
+], ids=["reason", "echoed-key", "long"])
+def test_the_error_shows_the_start_of_the_answer(monkeypatch, capsys, tool, limit, body, shown):
+    if tool == "script":
+        text = _script(monkeypatch, capsys, body)[1]["error"]
+    else:
+        _answer(monkeypatch, contact_finder, body)
+        text = contact_finder.exa_search("q", "test-key", 5)[1]
+    assert "test-key" not in text and "x-api-key" not in text
+    assert text.split('"results": ', 1)[1] == json.dumps(body).replace("test-key", "[key]")[:limit]
+    assert shown is None or shown in text

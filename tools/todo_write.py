@@ -68,6 +68,7 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/todo_write.py list --grep "acme corp"
   PYTHONIOENCODING=utf-8 python3 tools/todo_write.py audit
 """
+import contextlib
 import json
 import re
 import sys
@@ -88,12 +89,16 @@ from stage_vocab import closed_todo_word, is_closed_todo_status, is_terminal_sta
 # ordinary prose -- was already solved for the PII denylist, so the classifier is imported
 # rather than reimplemented here (CLAUDE.md: consolidate duplicated domain logic).
 from gen_pii_denylist import is_distinctive_single, load_dictionary  # noqa: E402
+from inbox_lock import file_lock  # noqa: E402
 import todo_read  # noqa: E402  (row/header rule and the logical day: one source)
-from md_table import merge_notes, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic  # noqa: E402
+from md_table import file_holds, merge_notes, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic  # noqa: E402
 # Shared weekday/date parser (single source of truth with the outbound-draft hook).
 from check_draft_weekday import find_mismatches  # noqa: E402
 
 TODOS_FILE = "data/job-todos.md"
+# Every other command reads the whole file and replaces it, so it holds the file's lock.
+READ_ONLY = ("list", "audit")
+LOCK_TIMEOUT = 30.0   # seconds
 PIPELINE_FILE = "data/job-pipeline.md"
 COMPLETED_HEADER = "| Task | Priority | Completed | Notes |"
 COMPLETED_SEP = "| --- | --- | --- | --- |"
@@ -390,8 +395,8 @@ def save_lines(path: Path, lines: list[str], original_content: str) -> None:
 
 def cmd_add(args: list[str], todos_path: Path) -> None:
     """Append a new Pending row to the Active section."""
-    if not args:
-        out_error("Usage: add <task> [priority] [due] [notes]")
+    if not args or args[0].lstrip().startswith("-"):   # `add -h` stored a to-do named "-h"
+        out_error("Usage: add <task> [priority] [due] [notes]; a task does not start with '-'")
 
     task = args[0]
     priority = args[1] if len(args) > 1 and args[1] not in ("--", "-", "") else "Med"
@@ -427,13 +432,15 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
                 break
 
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
-    lines.insert(pos, fmt_active(task, priority, due, "Pending", notes))
+    row = fmt_active(task, priority, due, "Pending", notes)
+    lines.insert(pos, row)
     save_lines(todos_path, lines, content)   # write_atomic makes data/ (md_table.py:54)
 
     result: dict = {
         "status": "ok", "action": "added",
         "summary": f"Added: {task} [{priority}]" + (f" (created {TODOS_FILE})" if created else ""),
         "task": task, "priority": priority, "due": due, "created_file": created,
+        "stored": file_holds(todos_path, row),
     }
     if warning:
         result["warning"] = warning
@@ -1496,28 +1503,35 @@ def main() -> None:
     todos_path = repo_root / TODOS_FILE
     pipeline_path = repo_root / PIPELINE_FILE
 
-    if cmd == "add":
-        cmd_add(extra_args, todos_path)
-    elif cmd == "done":
-        cmd_done(extra_args, todos_path)
-    elif cmd == "rotate":
-        cmd_rotate(extra_args, todos_path)
-    elif cmd == "withdraw":
-        cmd_withdraw(extra_args, todos_path)
-    elif cmd == "update":
-        cmd_update(extra_args, todos_path)
-    elif cmd == "supersede":
-        cmd_supersede(extra_args, todos_path)
-    elif cmd == "clear":
-        cmd_clear(todos_path)
-    elif cmd == "sync":
-        cmd_sync(todos_path, pipeline_path, apply="--apply" in extra_args)
-    elif cmd == "list":
-        cmd_list(extra_args, todos_path)
-    elif cmd == "audit":
-        cmd_audit(todos_path)
-    else:
-        out_error(f"Unknown command: {cmd}. Use: add, update, done, rotate, withdraw, supersede, clear, sync, list, audit")
+    with contextlib.ExitStack() as held:
+        if cmd not in READ_ONLY:
+            try:
+                held.enter_context(file_lock(todos_path, timeout=LOCK_TIMEOUT))
+            except OSError as exc:   # LockTimeout is one
+                out_error(f"{todos_path} could not be locked, nothing was written ({exc})",
+                          reason="not_locked")
+        if cmd == "add":
+            cmd_add(extra_args, todos_path)
+        elif cmd == "done":
+            cmd_done(extra_args, todos_path)
+        elif cmd == "rotate":
+            cmd_rotate(extra_args, todos_path)
+        elif cmd == "withdraw":
+            cmd_withdraw(extra_args, todos_path)
+        elif cmd == "update":
+            cmd_update(extra_args, todos_path)
+        elif cmd == "supersede":
+            cmd_supersede(extra_args, todos_path)
+        elif cmd == "clear":
+            cmd_clear(todos_path)
+        elif cmd == "sync":
+            cmd_sync(todos_path, pipeline_path, apply="--apply" in extra_args)
+        elif cmd == "list":
+            cmd_list(extra_args, todos_path)
+        elif cmd == "audit":
+            cmd_audit(todos_path)
+        else:
+            out_error(f"Unknown command: {cmd}. Use: add, update, done, rotate, withdraw, supersede, clear, sync, list, audit")
 
 
 if __name__ == "__main__":

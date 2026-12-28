@@ -288,6 +288,22 @@ def test_due_and_mark_at_0130_use_the_previous_day(argv, monkeypatch, tmp_path):
     assert seen == [dt.date(2031, 3, 9)]
 
 
+def test_run_todo_hands_its_environment_on(repo: Path, monkeypatch):
+    """todo_write locks the to-do file; without JOBSEARCH_LOCK_DIR it would lock elsewhere than
+    a caller that has it set."""
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw["env"])
+        return sc.subprocess.CompletedProcess(cmd, 0, '{"status": "ok"}', "")
+
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(repo / "locks"))
+    monkeypatch.setattr(sc.subprocess, "run", run)
+    sc._run_todo(repo, ["audit"])
+    assert seen["JOBSEARCH_LOCK_DIR"] == str(repo / "locks")
+    assert seen["PYTHONIOENCODING"] == "utf-8"
+
+
 def test_run_todo_parses_json_from_last_stdout_line(repo: Path, monkeypatch):
     class P:
         stdout = 'noise\n{"status": "ok", "action": "add"}'

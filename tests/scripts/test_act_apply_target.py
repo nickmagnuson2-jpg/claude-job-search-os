@@ -341,7 +341,7 @@ def test_target_add_keeps_a_key_match_and_tags_it(tmp_path):
 
 def test_target_add_of_a_punctuation_variant_is_already_known(tmp_path):
     p = _write(tmp_path)
-    out, rc = _run(tmp_path, "target-add", "existing co.", "--outreach")
+    out, rc = _run(tmp_path, "target-add", "existing co.")
     assert rc == 0 and out.get("added") is False
     assert [c["name"] for c in _load(p)["companies"]] == ["Existing Co"]
 
