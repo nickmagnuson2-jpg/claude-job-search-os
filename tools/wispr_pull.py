@@ -168,12 +168,17 @@ def _name(note: dict, when: datetime) -> str:
 
 
 def archived_copy(inbox: Path, note: dict) -> Path | None:
-    """The file that already holds this note: the same words at the same second, whatever time
-    zone its name was written in. Not the wispr_id: the app stores some dictations twice."""
+    """The file that already holds this note: the same title and second, whatever time zone its
+    name was written in, and this note's id or all its words. The app stores some dictations
+    twice, and words added later are in one of the two only."""
     created = parse_wispr_ts(note["createdAt"])
+    words = " ".join(note["content"].split())
     stem = f"wispr-????-??-??-??????-{slugify(derive_title(note))}"
     for p in [*inbox.glob(f"{stem}.md"), *inbox.glob(f"{stem}-{note['id'][:8]}.md")]:
-        m = re.search(r"^created: (\S+)$", p.read_text(encoding="utf-8", errors="replace"), re.M)
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if f"\nwispr_id: {note['id']}\n" not in text and words not in " ".join(text.split()):
+            continue
+        m = re.search(r"^created: (\S+)$", text, re.M)
         if m is None:
             if p.name in (_name(note, created), filename_for(note)):
                 return p

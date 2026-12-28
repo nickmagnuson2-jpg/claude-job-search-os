@@ -66,6 +66,8 @@ def test_step_text(skill, heading, holds, lacks):
 GRANTS = [
     ("cover-letter", "tools/pipe_write.py", "Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*)",
      "Write(data/job-pipeline.md)"),
+    ("cover-letter", "tools/source_corrections.py",
+     "Bash(PYTHONIOENCODING=utf-8 python3 tools/source_corrections.py:*)", "Write(data/job-pipeline.md)"),
 ]
 
 

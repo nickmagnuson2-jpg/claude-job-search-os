@@ -99,6 +99,27 @@ def test_another_note_is_written_beside_the_archived_one(pull, other):
     assert len(files) == 2 and files[OLD] == OLD_TEXT
 
 
+@pytest.mark.parametrize("texts,held", [
+    ((TEXT, TEXT + " and then the fence"), 2),
+    ((TEXT + " and then the fence", TEXT), 1),
+    ((TEXT, TEXT.replace(" needs", "  needs")), 1),
+], ids=["the second one says more", "the second one says less", "only the spacing differs"])
+def test_two_copies_of_one_dictation_keep_every_word(pull, texts, held):
+    """The app stores some dictations twice; words are then added to one of the two only."""
+    notes = [(i, t, EVENING) for i, t in zip(("a1", "a2"), texts)]
+    _, files = pull(notes, "--all")
+    assert len(files) == held
+    assert all(any(" ".join(t.split()) in " ".join(f.split()) for f in files.values()) for t in texts)
+    out, again = pull(notes, "--all")
+    assert again == files and "Imported: 0" in out
+
+
+def test_a_note_edited_later_is_not_archived_again(pull):
+    _, first = pull([("a1", TEXT, EVENING)], "--all")
+    _, second = pull([("a1", TEXT + " and then the fence", EVENING)], "--all")
+    assert second == first
+
+
 def test_a_file_without_fields_from_another_moment_does_not_hide_a_note(pull):
     (pull.box / OLD).write_text(TEXT, encoding="utf-8")
     _, files = pull([("a2", TEXT, "2026-03-09 18:00:00.000 +00:00")], "--all")
