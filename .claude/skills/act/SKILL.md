@@ -220,7 +220,7 @@ Use `act_apply.py` for all three write types. All commands use `--repo-root .`.
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . pipeline-add "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --url "$(cat -- <file:url>)" --source-file "$(cat -- <file:source_file>)"
 ```
-Extract company name, role, and URL from the inbox item content. Leave out the option of any field not found (the parser refuses `--` as a value). Error code `not_stored` means the job is already in the pipeline and its row does not hold this link or these notes: leave the file, show the user the `message`, and ask whether to add it to the row.
+Extract company name, role, and URL from the inbox item content. Leave out the option of any field not found (the parser refuses `--` as a value). If the job is already in the pipeline (`action: duplicate_warning`), no row is added: its row gets the link, the notes and the file name that it does not hold, and keeps its own next action (`not_stored` names the default one that was not set). Tell the user the `summary`.
 
 **Contact capture → networking:**
 ```bash

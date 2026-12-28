@@ -22,7 +22,8 @@ skill body, gated on this script returning stored:true.
 Output: JSON to stdout
   Success: {"status": "ok", "action": "...", "summary": "..."}
            plus "stored": the text of the call is in its file now, read back from the file.
-           Only stored true allows a caller to delete the source.
+           Only stored true allows a caller to delete the source. pipeline-add on a known job
+           names in "not_stored" the default next action when the row keeps its own.
   Failure: {"status": "error", "message": "...", "code": "..."}
 
 Usage (--repo-root/--dry-run are top-level flags — they MUST come BEFORE the
@@ -60,6 +61,8 @@ COMPANY_NOTES_DIR  = "data/company-notes"
 
 PIPELINE_HEADER = "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |"
 PIPELINE_SEP    = "| --- | --- | --- | --- | --- | --- | --- | --- |"
+
+NEXT_ACTION = "Run /research-company, then /generate-cv"   # pipeline-add's default for a new row
 
 CONTACTS_HEADER = "| Name | Company | Role | Relationship | Added | Last Interaction | Email |"
 CONTACTS_SEP    = "| --- | --- | --- | --- | --- | --- | --- |"
@@ -135,29 +138,35 @@ def cmd_pipeline_add(args, pipeline_path: Path, dry_run: bool) -> None:
     # Separator is " - ", NOT " | ": a literal pipe is a column separator (2026-08-31).
     notes = f"{base_notes} - Added from inbox/{source}" if source else base_notes
     argv = ["add", args.company, role, "--notes", notes,
-            "--next-action", "Run /research-company, then /generate-cv"]
+            "--next-action", NEXT_ACTION]
     if args.url:
         argv += ["--url", args.url]
     result = _owner("pipe_write.py", argv, pipeline_path.parent.parent, dry_run)
     if result.get("status") != "ok":
         _relay_error(result)
     if result.get("action") == "duplicate_warning":
-        # No row was written. The known row gets the link and the notes that it does not hold.
-        lost = _not_in_row(pipeline_path, args.company, role, [args.url, args.notes])
+        # No row was written. The known row gets the link, the notes and the file mark that it does
+        # not hold. It keeps its own next action; the default one is named in not_stored.
+        mark = f"Added from inbox/{source}" if source else None
+        lost = _not_in_row(pipeline_path, args.company, role, [args.url, args.notes, mark])
+        unset = [v for v in result.get("not_stored") or [] if v == NEXT_ACTION]
+        kept = f"; the row keeps its next action, not set: {NEXT_ACTION}" if unset else ""
         if lost:
             note = ["note", args.company, "--role", role]
-            note += [f"--append={args.notes}"] if args.notes in lost else []
+            text = " - ".join(v for v in (args.notes, mark) if v in lost)
+            note += [f"--append={text}"] if text else []
             note += [f"--url={args.url}"] if args.url in lost else []
             added = _owner("pipe_write.py", note, pipeline_path.parent.parent, dry_run)
             if added.get("status") != "ok":
                 _relay_error(added)
             out_ok("duplicate_warning", f"{result.get('summary', '')}; "
-                   f"{'would add' if dry_run else 'added'} to its row: {'; '.join(lost)}",
-                   stored=added.get("stored") is True, existing_roles=result.get("existing_roles"),
+                   f"{'would add' if dry_run else 'added'} to its row: {'; '.join(lost)}{kept}",
+                   stored=added.get("stored") is True, not_stored=unset,
+                   existing_roles=result.get("existing_roles"),
                    **({"dry_run": True, "would_mutate": added.get("would_mutate")} if dry_run else {}))
             return
-        out_ok("duplicate_warning", result.get("summary", ""), stored=not dry_run,
-               existing_roles=result.get("existing_roles"))
+        out_ok("duplicate_warning", result.get("summary", "") + kept, stored=not dry_run,
+               not_stored=unset, existing_roles=result.get("existing_roles"))
         return
     if dry_run:
         out_ok("pipeline_add", f"Would add pipeline entry: {args.company}", dry_run=True, stored=False,

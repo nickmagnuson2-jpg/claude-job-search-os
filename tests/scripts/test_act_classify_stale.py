@@ -75,6 +75,7 @@ def test_transactional_notifications_are_detected(engaged, subject, sender, body
     "Your application was submitted.",
     "Your application to Acme has been received",
     "Your application for Chief of Staff was received by Acme",
+    "Application received",
     "Application received for Chief of Staff",
     "Application submitted!",
     "Invitation: Intro call @ Tue Jun 2",
