@@ -574,8 +574,9 @@ def jailed_argv(repo_root, policy_path, model=DEFAULT_MODEL_NAME,
     return ["sandbox-exec", "-f", str(policy_path), *argv]
 
 
-# A diff larger than this buries the signal it exists to surface. Truncation is LOUD:
-# a silently shortened diff produces a review of something other than the work.
+# A diff larger than this buries the signal it exists to surface. Nothing is cut: a diff of
+# several files over it is refused with groups that fit (refuse_long_diff), because the files
+# behind a cut were recorded as reviewed. One file alone over it is sent whole.
 MAX_DIFF_LINES = 800
 # The one header build_prompt writes above the diff. gate_prompt finds the diff block by
 # this exact text, never by any ```diff fence (a caller's question can carry one).
@@ -603,15 +604,6 @@ or any conclusions already reached: an agent that has seen the original anchors 
 even when told not to, and that contamination is silent -- the output looks independent
 while drifting toward what it saw. The DIVERGENCE between your answer and the existing
 one is the product. Convergence on everything would mean this run bought nothing."""
-
-
-def truncate_diff(diff: str, cap: int = MAX_DIFF_LINES) -> str:
-    lines = diff.splitlines()
-    if len(lines) <= cap:
-        return diff
-    kept = "\n".join(lines[:cap])
-    return (f"{kept}\n\n[DIFF TRUNCATED: showing {cap} of {len(lines)} lines. You are "
-            f"NOT seeing the whole change; say so if a conclusion needs the rest.]")
 
 
 def diff_base(repo_root: Path) -> str:
@@ -651,7 +643,7 @@ def diff_base(repo_root: Path) -> str:
         return "HEAD"
 
 
-def gather_diff(repo_root: Path, paths: list[str], cap: int = MAX_DIFF_LINES) -> str:
+def gather_diff(repo_root: Path, paths: list[str]) -> str:
     """The diff for exactly the named paths since the upstream, never the whole repo."""
     if not paths:
         return ""
@@ -663,11 +655,9 @@ def gather_diff(repo_root: Path, paths: list[str], cap: int = MAX_DIFF_LINES) ->
         return ""
     if not proc.stdout.strip():
         return ""
-    # Files under tests/ last: git sorts by path, so the cut took the changed tool and kept
-    # its tests (suite-stop-1223: 43 of the 800 lines shown were the tool under review).
+    # Files under tests/ last, so the changed tool comes before its tests.
     files = re.split(r"(?m)^(?=diff --git )", proc.stdout)
-    return truncate_diff("".join(sorted(files, key=lambda f: f.startswith("diff --git a/tests/"))),
-                         cap)
+    return "".join(sorted(files, key=lambda f: f.startswith("diff --git a/tests/")))
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess | None:
@@ -676,6 +666,11 @@ def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess | None:
                               cwd=str(repo_root), timeout=60)
     except (subprocess.SubprocessError, OSError):
         return None
+
+
+def is_ignored(repo_root: Path, path: str) -> bool:
+    proc = _git(repo_root, "check-ignore", "-q", "--", path)
+    return proc is not None and proc.returncode == 0
 
 
 def refuse_unknown_paths(repo_root: Path, paths: list[str]) -> str:
@@ -689,8 +684,8 @@ def refuse_unknown_paths(repo_root: Path, paths: list[str]) -> str:
       unchanged  -- tracked and identical to the diff base: there is no change to review.
     A path the change deletes has a diff, so it passes. So does a gitignored file on disk:
     it can never be pushed, so the gate never reads it as coverage, and the reviewer reads
-    it from disk. tools/reader_review.py sends only such files (output/), and refusing them
-    broke every reader review (2026-10-26).
+    it from disk (ignored_block names it and its hash in the prompt). tools/reader_review.py
+    sends only such files (output/), and refusing them broke every reader review (2026-10-26).
     """
     base = diff_base(repo_root)
     bad = []
@@ -701,8 +696,7 @@ def refuse_unknown_paths(repo_root: Path, paths: list[str]) -> str:
         if not (repo_root / p).exists():
             bad.append((p, "missing: neither on disk nor in the diff base"))
         else:
-            ignored = _git(repo_root, "check-ignore", "-q", "--", p)
-            if ignored is not None and ignored.returncode == 0:
+            if is_ignored(repo_root, p):
                 continue
             tracked = _git(repo_root, "ls-files", "--error-unmatch", "--", p)
             if tracked is None or tracked.returncode != 0:
@@ -719,6 +713,68 @@ def refuse_unknown_paths(repo_root: Path, paths: list[str]) -> str:
                      "argument. In zsh an unquoted $VAR is not word-split: use ${=VAR}, "
                      "a bash array (\"${ARR[@]}\"), or list the paths literally.")
     return "\n".join(lines)
+
+
+def refuse_long_diff(repo_root: Path, paths: list[str], model: str) -> str:
+    """Refusal text when the diff of several files is over MAX_DIFF_LINES, else "".
+
+    Until 2026-12-27 the diff was cut there and the row still named every path, so files of
+    which the reviewer was shown no line cleared the push gate. The text prints one command per
+    group of files that fits; the calls are one round, because they review one tree. A file that
+    alone is over the cap is its own group and is sent whole, so every file can be reviewed.
+    """
+    total = len(gather_diff(repo_root, paths).splitlines())
+    if total <= MAX_DIFF_LINES:
+        return ""
+    base = diff_base(repo_root)
+    # --no-renames names both sides of a rename, so a group never loses the deleted name.
+    names = _git(repo_root, "diff", "--no-renames", "--name-only", "-z", base, "--", *paths)
+    if names is None or names.returncode != 0:
+        return "REFUSING TO DISPATCH: git could not list the files of this diff; run it again."
+    files = [n for n in names.stdout.split("\0") if n]
+    if len(files) == 1:
+        return ""
+    groups, room = [], 0
+    for f in sorted(files, key=lambda n: n.startswith("tests/")):
+        size = len(gather_diff(repo_root, [f":(top,literal){f}"]).splitlines())
+        if not groups or size > room:
+            groups.append([])
+            room = MAX_DIFF_LINES
+        groups[-1].append(f)
+        room -= size
+    from outside_text import Raw, render_command
+    lines = [f"REFUSING TO DISPATCH: the diff of these paths has {total} lines in {len(files)} "
+             f"files, over the {MAX_DIFF_LINES} one review is shown. Send each group below, with "
+             "the other options of this call; on one commit they count as one round:"]
+    lines += ["  PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py "
+              f'--model {model} --target "$(cat -- <file:target>)" '
+              + render_command([Raw("--paths"), *(f"./{f}" if f.startswith("-") else f
+                                                  for f in g)])
+              for g in groups]
+    ignored = [p for p in paths if is_ignored(repo_root, p)]
+    if ignored:
+        lines.append(f"In no group, because git ignores them: {ignored}. Add each to a group.")
+    return "\n".join(lines)
+
+
+IGNORED_HEADER = """\
+FILES WITH NO DIFF, because git ignores them. They are part of the work under review: read each
+from disk at exactly this path, and say so in the report if its bytes have another sha256 or if
+you cannot open it. Another copy of the same file is not the one under review."""
+
+
+def ignored_block(repo_root: Path, paths: list[str]) -> str:
+    """The prompt's list of the named files that git ignores, each with its sha256; else "".
+
+    hooks.md 0390b1b15366: such a file reached the reviewer with no diff and no path, and on
+    2026-12-23 a review read an older copy and reported a P0 the named copy had fixed."""
+    lines = []
+    for p in paths:
+        f = repo_root / p
+        if f.exists() and is_ignored(repo_root, p):
+            lines.append(f"  {p}  (a folder: every file in it)" if f.is_dir() else
+                         f"  {p}  sha256 {hashlib.sha256(f.read_bytes()).hexdigest()}")
+    return "\n".join([IGNORED_HEADER, *lines]) if lines else ""
 
 
 def environment_blocks(repo_root: Path) -> list[str]:
@@ -766,9 +822,12 @@ def build_prompt(repo_root: Path, target: str, question: str, report: Path,
         parts.append(f"{CLAIMS_HEADER}\n{numbered}\n\n{CLAIM_RULES}")
     if known_errors:
         parts.append(f"{KNOWN_ERRORS_HEADER}\n{known_errors}")
-    diff = gather_diff(repo_root, paths, MAX_DIFF_LINES)
+    diff = gather_diff(repo_root, paths)
     if diff:
         parts.append(f"{DIFF_HEADER}{diff}\n```")
+    ignored = ignored_block(repo_root, paths)
+    if ignored:
+        parts.append(ignored)
     if prior:
         parts.append(
             f"Read {prior} FIRST -- that is your own prior review of this work. Check "
@@ -1697,6 +1756,12 @@ def run_sweep(repo_root: Path) -> int:
               "counts for nothing: /audit-pii on the branch first saves that.",
               file=sys.stderr, flush=True)
     tests = sweep_tests(repo_root)
+    # Last before the first test. A run in its baseline phase has changed no file yet, so the
+    # clean git status above does not show it (fddd3226bbe5).
+    refusal = refuse_under_active_mutation(repo_root, [])
+    if refusal:
+        print(f"codex_verify --sweep: BLOCKED, nothing run.\n{refusal}", file=sys.stderr)
+        return SWEEP_RC
     start = time.monotonic()
     row = {"recorded": datetime.now(timezone.utc).isoformat(timespec="seconds"),   # the start
            "branch": branch, "head": reviewed_head(repo_root), "tests": tests}
@@ -1962,7 +2027,8 @@ def run(repo_root: Path, target: str, paths: list[str], question: str,
         "target": target,
         "report": str(report.relative_to(repo_root)) if report.is_absolute()
                   and str(report).startswith(str(repo_root)) else str(report),
-        "paths": list(paths),
+        # What the reviewer was shown. A diverge run is shown no work, so it covers no path.
+        "paths": [] if mode == "diverge" else list(paths),
         "findings": findings,
         "waived": False,
         # WHICH model produced this. The gate counts DISTINCT models per path, so an
@@ -2093,7 +2159,8 @@ def refuse_under_active_mutation(repo_root: Path, paths: list[str]) -> str:
     except ImportError:
         return ""  # detector unavailable; do not invent a second one
     stranded = stranded_backups(repo_root)
-    if stranded and not _mutation_run_alive(repo_root):
+    alive = _mutation_run_alive(repo_root)
+    if stranded and not alive:
         # A backup byte-identical to its source with no run alive is left over from a
         # crashed run: the source is not a mutant, so reviewing it is safe. It blocked
         # every dispatch until deleted by hand (3 friction fires, 2026-09-23..09-29).
@@ -2102,9 +2169,12 @@ def refuse_under_active_mutation(repo_root: Path, paths: list[str]) -> str:
             print(f"codex_verify: note: stale mutation backup ignored (no run alive, "
                   f"identical to its source): {b}", file=sys.stderr)
         stranded = [b for b in stranded if b not in stale]
-    if not stranded:
+    if not stranded and not alive:
         return ""
-    names = "\n".join(f"    {p}" for p in stranded)
+    # Alive with no backup is the baseline phase: a review or sweep started now would read
+    # the mutants that come next.
+    names = "\n".join(f"    {p}" for p in stranded) or (
+        "    (none yet: a mutation run holds its lock and has not changed a file so far)")
     targets = ", ".join(paths) if paths else "(none named)"
     return (
         "REFUSING TO DISPATCH: a mutation run owns the source tree.\n\n"
@@ -2114,9 +2184,10 @@ def refuse_under_active_mutation(repo_root: Path, paths: list[str]) -> str:
         "result would be indistinguishable from a real verification and would land in\n"
         "tools/.cross-model-ledger.jsonl as one.\n\n"
         f"Paths this run covers: {targets}\n\n"
-        "Wait until conftest_guard.stranded_backups() returns [] (the backup is removed when\n"
-        "the run ends), then re-dispatch. Do not poll a process-name grep: it matches the\n"
-        "polling shell whenever its loop body names the tool, and never exits.\n"
+        "Wait until the run has ended: mutation_check.run_lock_held(root) is False and\n"
+        "conftest_guard.stranded_backups(root) returns []. Then re-dispatch. Do not poll\n"
+        "a process-name grep: it matches the polling shell whenever its loop body names the\n"
+        "tool, and never exits.\n"
         "Do NOT delete the backup: while a run is in flight it is the only unmutated copy."
     )
 
@@ -2297,6 +2368,12 @@ def main(argv=None) -> int:
         # prints nothing (test_main_prints_nothing_for_a_path_the_gate_ignores).
         print(requirement, file=sys.stderr)
         print(open_p0_line(args.repo_root, args.paths), file=sys.stderr)
+
+    if args.mode == "verify":     # under --print-only too: it previews what would be sent
+        refusal = refuse_long_diff(Path(args.repo_root).resolve(), args.paths, args.model)
+        if refusal:
+            print(refusal, file=sys.stderr)
+            return 5
 
     brief = None
     if not args.print_only:

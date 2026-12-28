@@ -13,9 +13,11 @@ Two failure modes have already cost real work and are pinned here.
    in, so the model never has to guess. If that injection breaks, the discount rule goes
    back to being something a human has to remember, which is where it failed before.
 """
+import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -257,7 +259,7 @@ def test_print_only_calls_nothing(tmp_path, monkeypatch):
 
 def test_verify_mode_attaches_the_diff(tmp_path, monkeypatch):
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
-    monkeypatch.setattr(cv, "gather_diff", lambda root, paths, cap: "--- a/x.py\n+added")
+    monkeypatch.setattr(cv, "gather_diff", lambda root, paths: "--- a/x.py\n+added")
     p = cv.build_prompt(tmp_path, "t", "", tmp_path / "r.md", None,
                         mode="verify", paths=["x.py"], claims=[], known_errors="")
     assert "+added" in p
@@ -265,7 +267,7 @@ def test_verify_mode_attaches_the_diff(tmp_path, monkeypatch):
 
 def test_verify_mode_numbers_the_claims(tmp_path, monkeypatch):
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
-    monkeypatch.setattr(cv, "gather_diff", lambda root, paths, cap: "")
+    monkeypatch.setattr(cv, "gather_diff", lambda root, paths: "")
     p = cv.build_prompt(tmp_path, "t", "", tmp_path / "r.md", None, mode="verify",
                         paths=[], claims=["the queue is a pending log",
                                           "no role can be lost"], known_errors="")
@@ -308,7 +310,7 @@ def test_verify_mode_carries_my_own_known_errors(tmp_path, monkeypatch):
     """The highest-value ingredient measured so far. Telling it what I already got
     wrong let it identify which surviving conclusions rested on bad evidence."""
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
-    monkeypatch.setattr(cv, "gather_diff", lambda root, paths, cap: "")
+    monkeypatch.setattr(cv, "gather_diff", lambda root, paths: "")
     p = cv.build_prompt(tmp_path, "t", "", tmp_path / "r.md", None, mode="verify",
                         paths=[], claims=[], known_errors="I ran with a stripped env")
     assert "stripped env" in p
@@ -320,7 +322,7 @@ def test_diverge_mode_REFUSES_the_diff_and_the_claims(tmp_path, monkeypatch):
     independent while drifting toward the original -- so this cannot be a reminder."""
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
     monkeypatch.setattr(cv, "gather_diff",
-                        lambda root, paths, cap: "SHOULD NOT APPEAR")
+                        lambda root, paths: "SHOULD NOT APPEAR")
     p = cv.build_prompt(tmp_path, "reach the goal", "", tmp_path / "r.md", None,
                         mode="diverge", paths=["x.py"],
                         claims=["my existing conclusion"], known_errors="")
@@ -335,21 +337,6 @@ def test_diverge_mode_still_gets_the_goal_and_the_sandbox_warning(tmp_path, monk
                         mode="diverge", paths=[], claims=[], known_errors="")
     assert "build a role drain" in p
     assert "make NO claims about live environment state" in p
-
-
-def test_an_oversized_diff_is_truncated_LOUDLY(tmp_path):
-    """A silently truncated diff is a review of something other than the work. Say so
-    in the prompt, or the model reports on half a change as though it were whole."""
-    big = "\n".join(f"+line {i}" for i in range(5000))
-    out = cv.truncate_diff(big, cap=100)
-    assert out.count("\n") < 200
-    assert "TRUNCATED" in out
-    assert "5000" in out or "4900" in out
-
-
-def test_a_diff_within_the_cap_is_untouched(tmp_path):
-    small = "\n".join(f"+line {i}" for i in range(10))
-    assert cv.truncate_diff(small, cap=100) == small
 
 
 def _tiny_repo(tmp_path):
@@ -372,13 +359,13 @@ def _tiny_repo(tmp_path):
 
 
 def test_gather_diff_returns_the_real_diff(tmp_path):
-    got = cv.gather_diff(_tiny_repo(tmp_path), ["a.py"], cap=400)
+    got = cv.gather_diff(_tiny_repo(tmp_path), ["a.py"])
     assert "CHANGED_A" in got, "the diff never reached the prompt"
 
 
 def test_gather_diff_is_scoped_to_the_named_paths(tmp_path):
     """Feeding the whole repo's diff buries the signal it is supposed to surface."""
-    got = cv.gather_diff(_tiny_repo(tmp_path), ["a.py"], cap=400)
+    got = cv.gather_diff(_tiny_repo(tmp_path), ["a.py"])
     assert "CHANGED_B" not in got, "an unnamed path leaked into the payload"
 
 
@@ -471,7 +458,7 @@ def test_a_reported_run_that_wrote_nothing_exits_nonzero(tmp_path, monkeypatch):
 
 def _p(tmp_path, monkeypatch, **kw):
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
-    monkeypatch.setattr(cv, "gather_diff", lambda root, paths, cap: kw.pop("diff", ""))
+    monkeypatch.setattr(cv, "gather_diff", lambda root, paths: kw.pop("diff", ""))
     base = dict(mode="verify", paths=[], claims=[], known_errors="")
     base.update(kw)
     return cv.build_prompt(tmp_path, "t", kw.pop("question", "") if False else
@@ -501,12 +488,12 @@ def test_no_empty_question_section(tmp_path, monkeypatch):
 
 
 def test_gather_diff_returns_empty_for_no_paths(tmp_path):
-    assert cv.gather_diff(tmp_path, [], cap=10) == ""
+    assert cv.gather_diff(tmp_path, []) == ""
 
 
 def test_gather_diff_survives_a_git_failure(tmp_path):
     """tmp_path is not a git repo; the wrapper must degrade, not abort the run."""
-    assert cv.gather_diff(tmp_path, ["x.py"], cap=10) == ""
+    assert cv.gather_diff(tmp_path, ["x.py"]) == ""
 
 
 def test_the_report_directory_is_created(tmp_path, monkeypatch):
@@ -1886,14 +1873,14 @@ def test_gather_diff_includes_committed_but_unpushed_work(tmp_path):
     """Cross-model 2026-09-23 (Grok F3, P1). `git diff HEAD` is empty once the work is
     committed, so a verify run made before a push attached NO diff while its row still
     recorded the paths as covered. The diff is taken from the upstream merge-base."""
-    got = cv.gather_diff(_repo_with_unpushed_commit(tmp_path), ["a.py"], cap=400)
+    got = cv.gather_diff(_repo_with_unpushed_commit(tmp_path), ["a.py"])
     assert "COMMITTED_UNPUSHED" in got
 
 
 def test_gather_diff_still_includes_uncommitted_work_on_top(tmp_path):
     work = _repo_with_unpushed_commit(tmp_path)
     (work / "a.py").write_text("AND_UNCOMMITTED\n", encoding="utf-8")
-    assert "AND_UNCOMMITTED" in cv.gather_diff(work, ["a.py"], cap=400)
+    assert "AND_UNCOMMITTED" in cv.gather_diff(work, ["a.py"])
 
 
 def test_diff_base_falls_back_to_HEAD_when_git_cannot_run(tmp_path, monkeypatch):
@@ -3751,4 +3738,230 @@ def test_the_prompt_shows_the_changed_tool_before_a_long_test_diff(tmp_path):
     got = cv.gather_diff(tmp_path, ["tests/test_a.py", "tools/z.py", "docs/d.md"])
     order = [x.split(" b/")[1] for x in got.splitlines() if x.startswith("diff --git")]
     assert order == ["docs/d.md", "tools/z.py", "tests/test_a.py"]
-    assert got.count("+tools/z.py") == 3 and "DIFF TRUNCATED" in got
+    assert got.count("+tools/z.py") == 3 and got.count("+tests/test_a.py") == 900
+
+
+# Every --paths entry on a ledger row reached the reviewer (review-truth-1227): a diff over the
+# cap was cut, and the files behind the cut still counted as reviewed at the push gate.
+def _sized_repo(tmp_path, sizes):
+    """Branch feat-x with one new file per (name, lines of its diff), and nothing else changed."""
+    git = _branch_repo(tmp_path)
+    git("update-ref", "refs/remotes/origin/main", "feat-x")
+    for name, lines in sizes:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x\n" * (lines - 6))      # a new file's diff has 6 more
+    git("add", ".")
+    git("commit", "-qm", "files of a known size")
+    return git
+
+
+CAP = cv.MAX_DIFF_LINES
+
+
+@pytest.mark.parametrize("sizes,groups", [
+    ([("a1.py", 100), ("b1.py", CAP - 100)], None),
+    ([("a1.py", 100), ("b1.py", CAP - 99)], [["a1.py"], ["b1.py"]]),
+    ([("a1.py", CAP + 1)], None),
+    ([("a1.py", CAP * 3), ("b1.py", 10), ("c1.py", 10)], [["a1.py"], ["b1.py", "c1.py"]]),
+    ([("a1.py", 500), ("b1.py", 300), ("c1.py", 300)], [["a1.py", "b1.py"], ["c1.py"]]),
+    ([("tests/t1.py", 500), ("tools/z1.py", 400)], [["tools/z1.py"], ["tests/t1.py"]]),
+    ([("with space.py", 500), ("z1.py", 400)], [["with space.py"], ["z1.py"]]),
+], ids=["at the cap", "one line over", "one long file alone", "a long file and two short",
+        "a full group", "tests last", "a name with a space"])
+def test_a_diff_over_the_cap_is_refused_with_groups_that_fit(tmp_path, sizes, groups):
+    _sized_repo(tmp_path, sizes)
+    names = [n for n, _ in sizes]
+    msg = cv.refuse_long_diff(tmp_path, names, "grok")
+    if groups is None:
+        assert msg == ""
+        got = cv.gather_diff(tmp_path, names)
+        assert len(got.splitlines()) == sum(n for _, n in sizes)
+        return
+    assert msg.startswith(f"REFUSING TO DISPATCH: the diff of these paths has "
+                          f"{sum(n for _, n in sizes)} lines in {len(sizes)} files, over the {CAP} ")
+    assert _groups(msg) == groups
+    assert msg.count("codex_verify.py --model grok --target ") == len(groups)
+    assert "git ignores them" not in msg
+    for g in groups:                                # every printed group is accepted as it is
+        assert cv.refuse_long_diff(tmp_path, g, "grok") == ""
+
+
+def _groups(msg):
+    return [shlex.split(x.split("--paths", 1)[1]) for x in msg.splitlines() if "--paths" in x]
+
+
+def test_a_folder_over_the_cap_is_split_and_an_ignored_path_is_named(tmp_path):
+    _sized_repo(tmp_path, [("lib/a1.py", 500), ("lib/b1.py", 500)])
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "n.md").write_text("x")
+    msg = cv.refuse_long_diff(tmp_path, ["lib", "output/n.md"], "codex")
+    assert _groups(msg) == [["lib/a1.py"], ["lib/b1.py"]]
+    assert "git ignores them: ['output/n.md']" in msg
+
+
+def test_a_name_that_starts_with_a_dash_is_printed_as_a_path(tmp_path):
+    _sized_repo(tmp_path, [("-a.py", 500), ("b1.py", 500)])
+    msg = cv.refuse_long_diff(tmp_path, ["./-a.py", "b1.py"], "codex")
+    assert _groups(msg) == [["./-a.py"], ["b1.py"]]
+
+
+# A change that is not plain text lines must stay reviewable, alone and in a group.
+def _rename(root, git):
+    git("mv", "old1.py", "new1.py")
+    return ["old1.py", "new1.py"]
+
+
+def _rename_and_edit(root, git):
+    git("mv", "old1.py", "new1.py")
+    (root / "new1.py").write_text("y\n" * 900)
+    git("add", ".")
+    return ["old1.py", "new1.py"]
+
+
+def _delete(root, git):
+    git("rm", "-q", "old1.py")
+    return ["old1.py"]
+
+
+def _binary(root, git):
+    (root / "pic.bin").write_bytes(bytes(range(256)) * 50)
+    git("add", ".")
+    return ["pic.bin"]
+
+
+def _mode(root, git):
+    (root / "old1.py").chmod(0o755)
+    git("add", ".")
+    return ["old1.py"]
+
+
+@pytest.mark.parametrize("change,shown", [
+    (_rename, "rename from old1.py"), (_rename_and_edit, "+y"), (_delete, "deleted file mode"),
+    (_binary, "Binary files"), (_mode, "new mode 100755"),
+], ids=["rename", "rename and rewrite", "deletion", "binary", "mode change"])
+def test_a_change_without_plain_lines_can_be_reviewed(tmp_path, change, shown):
+    git = _sized_repo(tmp_path, [("old1.py", 900), ("other1.py", 900)])
+    git("update-ref", "refs/remotes/origin/main", "feat-x")
+    names = change(tmp_path, git)
+    (tmp_path / "other1.py").write_text("z\n" * 700)
+    git("commit", "-qam", "the change")
+    msg = cv.refuse_long_diff(tmp_path, [*names, "other1.py"], "codex")
+    groups = _groups(msg)
+    assert sorted(sum(groups, [])) == sorted([*names, "other1.py"])
+    for g in groups:
+        assert cv.refuse_unknown_paths(tmp_path, g) == ""
+        assert cv.refuse_long_diff(tmp_path, g, "codex") == ""
+    assert shown in cv.gather_diff(tmp_path, names)
+
+
+def test_a_file_list_git_cannot_give_is_a_refusal(tmp_path, monkeypatch):
+    _sized_repo(tmp_path, [("a1.py", 500), ("b1.py", 500)])
+    for answer in (None, subprocess.CompletedProcess([], 128, "", "boom")):
+        monkeypatch.setattr(cv, "_git", lambda *a, answer=answer: answer)
+        assert "could not list" in cv.refuse_long_diff(tmp_path, ["a1.py", "b1.py"], "codex")
+
+
+@pytest.mark.parametrize("extra,rc", [([], 5), (["--print-only"], 5), (["--mode", "diverge"], 0)],
+                         ids=["send", "print only", "diverge shows no diff"])
+def test_main_refuses_a_long_diff_before_dispatch(tmp_path, sends, capsys, extra, rc):
+    _sized_repo(tmp_path, [("a1.py", 500), ("b1.py", 500)])
+    _write_rows(cv.sweep_ledger(tmp_path), [_sweep_row(tmp_path)])
+    assert cv.main(["--target", "t", "--repo-root", str(tmp_path), "--model", "fable", *extra,
+                    "--paths", "a1.py", "b1.py"]) == rc
+    err = capsys.readouterr().err
+    assert len(sends) == (0 if rc else 1)
+    assert ("--model fable" in err and "--paths a1.py" in err) is bool(rc)
+
+
+@pytest.mark.parametrize("sent,mode,blocked", [
+    ([["tools/a1.py"], ["tools/b1.py"]], "verify", False),
+    ([["tools/a1.py"]], "verify", True),
+    ([["tools/b1.py"], ["tools/b1.py"]], "verify", True),
+    ([["tools/a1.py", "tools/b1.py"]], "diverge", True),
+], ids=["both groups", "one group missing", "one group twice", "diverge covers nothing"])
+def test_the_groups_of_one_tree_are_one_round_and_clear_the_push(
+        tmp_path, monkeypatch, sent, mode, blocked):
+    """The real gate and land_branch's real round count, both unchanged."""
+    from tools import land_branch
+    git = _sized_repo(tmp_path, [("tools/a1.py", 500), ("tools/b1.py", 500)])
+    for i, group in enumerate(sent):
+        report = tmp_path / "output" / f"r{i}.md"
+        monkeypatch.setattr(cv.subprocess, "run", _model_only_fake(report, _REAL_RUN))
+        assert cv.run(tmp_path, "t", group, "", report, None, False, mode=mode)["status"] == "ok"
+    monkeypatch.setattr(cv.subprocess, "run", _REAL_RUN)
+    tip = git("rev-parse", "HEAD")
+    push = [("tools/a1.py", 494, 0), ("tools/b1.py", 494, 0)]
+    verdict = gate.check(tmp_path, push, since=0, tip=tip)
+    assert (verdict.qualified, verdict.need_models, verdict.blocked) == (True, 1, blocked)
+    rounds = land_branch.review_round_check(None, tmp_path, "feat-x", tip)
+    assert (rounds["ok"], rounds["rounds"]) == (True, 1)
+
+
+# hooks.md 0390b1b15366: a gitignored file has no diff, so the prompt names it and its bytes.
+def _ignored_repo(tmp_path):
+    _branch_repo(tmp_path)
+    (tmp_path / "output" / "sub").mkdir(parents=True)
+    (tmp_path / "output" / "new.py").write_bytes(b"the staged copy\n")
+    (tmp_path / "output" / "old.py").write_bytes(b"an older copy\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize("paths,named", [
+    (["output/new.py"], ["output/new.py"]),
+    (["output/new.py", "output/old.py"], ["output/new.py", "output/old.py"]),
+    (["a.py", "output/new.py"], ["output/new.py"]),
+    (["a.py"], []),
+    ([], []),
+    (["output/gone.py"], []),
+], ids=["one", "two", "beside a tracked file", "tracked only", "none", "not on disk"])
+def test_the_prompt_names_each_ignored_file_with_its_hash(tmp_path, capsys, paths, named):
+    root = _ignored_repo(tmp_path)
+    (root / "a.py").write_text("changed = 1\n")
+    assert cv.main(["--target", "t", "--repo-root", str(root), "--print-only",
+                    "--paths", *paths]) == 0
+    out = capsys.readouterr().out
+    assert (cv.IGNORED_HEADER in out) is bool(named)
+    listed = re.findall(r"(?m)^  (\S+)  sha256 ([0-9a-f]{64})$", out)
+    assert listed == [(n, hashlib.sha256((root / n).read_bytes()).hexdigest()) for n in named]
+
+
+def test_an_ignored_folder_is_named_without_a_hash(tmp_path):
+    root = _ignored_repo(tmp_path)
+    p = cv.build_prompt(root, "t", "", root / "r.md", None, paths=["output/sub"])
+    assert "  output/sub  (a folder" in p
+
+
+def test_diverge_mode_does_not_name_ignored_files(tmp_path):
+    root = _ignored_repo(tmp_path)
+    p = cv.build_prompt(root, "t", "", root / "r.md", None, mode="diverge", paths=["output/new.py"])
+    assert "output/new.py" not in p
+
+
+# fddd3226bbe5: a mutation run in its baseline phase has changed no file yet, so neither the
+# backup check nor a clean git status sees it. Its lock does.
+@pytest.mark.parametrize("alive", [True, False])
+def test_a_live_mutation_run_with_unchanged_files_stops_a_review_and_a_sweep(
+        sweeping, monkeypatch, capsys, alive):
+    root, _git_ = sweeping
+    ran = []
+    monkeypatch.setattr(cv, "_mutation_run_alive", lambda r: alive)
+    monkeypatch.setattr(cv, "_sweep_pytest", lambda r, tests: ran.append(tests) or
+                        {"rc": 1, "seconds": {}})
+    msg = cv.refuse_under_active_mutation(root, ["tools/widget.py"])
+    assert msg.startswith("REFUSING TO DISPATCH") is alive
+    assert _sweep(root) == (cv.SWEEP_RC if alive else 1)
+    assert bool(ran) is not alive
+    assert cv.sweep_ledger(root).exists() is not alive
+    assert ("mutation run" in capsys.readouterr().err) is alive
+
+
+def test_a_sweep_beside_a_real_held_run_lock_is_refused(sweeping, monkeypatch, tmp_path_factory):
+    import fcntl
+    import mutation_check as mc
+    root, _git_ = sweeping
+    lock = tmp_path_factory.mktemp("locks") / "run.lock"
+    monkeypatch.setattr(mc, "_run_lock_path", lambda r: lock)
+    monkeypatch.setattr(cv, "_sweep_pytest", lambda r, tests: pytest.fail("a test was started"))
+    with lock.open("w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        assert _sweep(root) == cv.SWEEP_RC
