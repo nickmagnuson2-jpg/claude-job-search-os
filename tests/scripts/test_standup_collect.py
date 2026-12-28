@@ -562,49 +562,18 @@ def test_a_todo_finds_the_prep_file_through_a_known_company_or_contact(tmp_path)
 LEE = "| Lee Sample | Echo | PM | peer | 2026-01-01 | 2026-01-06 | — |\n"
 
 
-@pytest.mark.parametrize("text, dropped", [
-    # a thing to do after a call: the date is that call's, and that call has a line of its own
-    ("Update Sam after the Fri 1/9 Lee call", True),
-    ("Thank Sam after the 1/9 Lee call with how it went", True),
-    ("Follow up with Lee after the call 1/9", True),
-    ("Sam replies after Echo screens end Fri 1/9", True),
-    ("Send the memo after our Echo interview on Fri 1/9", True),
-    ("Follow up after the call 1/9", False),              # whose call is not said
-    ("Update Sam after the Fri 1/9 Leeds call", False),   # another name
-    # a call to come
-    ("Follow up: Lee, Call Fri 1/9 1:30 PM", False),
-    ("Panel after the Echo screen Fri 1/9", False),       # its own call word is in front
-    ("Reply after the Echo screen, then call Fri 1/9", False),
-    ("Ask Lee after lunch Fri 1/9 about the call", False),   # "after" names no call
-    ("Slides after the Echo screen Fri 1/9 2:00 PM", False),  # a clock time is a call's
-    ("Send questions before the Lee call (Fri 1/9 1 PM PT)", False),
+@pytest.mark.parametrize("text", [
+    "Update Sam after the Fri 1/9 Lee call",
+    "Thank Lee after the call 1/9",
+    "Follow up after the call 1/9",
+    "Send the memo after our Echo interview on Fri 1/9",
+    "Panel after the Echo screen Fri 1/9",
 ])
-def test_a_call_after_the_word_after_goes_only_when_it_has_its_own_line(tmp_path, text, dropped):
-    for sub, own, extra in (("with", "1/9", dropped), ("other-day", "1/8", False), ("without", None, False)):
-        (tmp_path / sub).mkdir()
-        root = _calls_repo(tmp_path / sub, pipe=_pipe_row("Acme", action=text), contacts=LEE,
-                           todo=_todo_row(f"Echo panel {own} 11:00 AM") if own else "")
-        assert ("Acme" in [w for w, _, _ in _listed(root)]) is not extra, sub
-
-
-def test_two_references_to_one_call_without_a_line_of_its_own_are_one_line(tmp_path):
-    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Follow up after the call 1/9"),
-                       todo=_todo_row("Acme: thank Sam after the call 1/9"))
-    assert _listed(root) == [("Acme", "2026-01-09", None)]
-
-
-@pytest.mark.parametrize("text, own, listed", [
-    ("Thank Lee after the 1/9 Max call", "Echo", True),       # Max's call, and only Lee's has a line
-    ("Thank Lee after the 1/9 Max call", "Foxtrot", False),
-    ("Thank Max after the 1/9 Lee call", "Foxtrot", True),
-    ("Thank Max after the 1/9 call", "Foxtrot", False),       # no name after "after"
-    ("Ask Lee after lunch, thank Lee after the 1/9 Max call", "Echo", True),   # the last "after"
-])
-def test_the_name_after_the_word_after_says_whose_call_it_is(tmp_path, text, own, listed):
-    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text),
-                       contacts=LEE + LEE.replace("Lee Sample", "Max Example").replace("Echo", "Foxtrot"),
-                       todo=_todo_row(f"{own} panel 1/9 11:00 AM"))
-    assert ("Acme" in [w for w, _, _ in _listed(root)]) is listed
+def test_a_call_after_the_word_after_stays_listed(tmp_path, text):
+    """Whose call it is cannot be told from free text, and a wrong guess would hide a call."""
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action=text), contacts=LEE,
+                       todo=_todo_row("Echo panel 1/9 11:00 AM"))
+    assert "Acme" in [w for w, _, _ in _listed(root)]
 
 
 def test_a_timed_call_in_front_of_the_word_after_keeps_its_line(tmp_path):
