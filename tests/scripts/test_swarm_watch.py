@@ -1036,6 +1036,18 @@ def test_a_lock_that_cannot_be_read_is_named_and_not_counted(repo, hold, tmp_pat
     assert lines[1] == f"mutation: NOT READ: {lock}: Is a directory"
 
 
+def test_the_folders_come_from_the_root_and_not_from_git_variables(repo, hold, tmp_path, monkeypatch):
+    """A git hook sets GIT_DIR; the list then has to stay that of the asked repository."""
+    root, _ = repo
+    hold(root)
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert [r["folder"] for r in sw.mutation_runs(root)["runs"]] == [str(root.resolve())]
+
+
 def test_a_failing_worktree_list_is_not_read_and_never_none(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     (line,) = sw.mutation_lines(sw.mutation_runs(tmp_path))
