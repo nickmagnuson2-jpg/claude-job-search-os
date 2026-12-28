@@ -344,7 +344,7 @@ def test_standup_runs_the_line_in_the_weekly_step_outside_the_sweep_step():
     """Step 1c is skipped while the sweep job is not loaded, which is the normal state."""
     assert COMMAND in _step("Step 2w")
     assert COMMAND not in _step("Step 1c")
-    assert f"Bash({COMMAND}:*)" in SKILL.split("\n---", 1)[0]
+    assert f"Bash({COMMAND})" in SKILL.split("\n---", 1)[0]
 
 
 def test_the_sweep_step_does_not_forbid_the_weekly_line():
