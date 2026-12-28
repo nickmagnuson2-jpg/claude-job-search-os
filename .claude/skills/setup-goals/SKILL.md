@@ -3,7 +3,7 @@ name: setup-goals
 description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, non-negotiables, comp, stage, geography, phase, thesis) and writes data/goals.md and data/location.yaml
 argument-hint: (no arguments needed)
 user-invocable: true
-allowed-tools: Read(*), Write(data/goals.md), Bash(cp -n data/goals.md:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Write(data/goals.md), Bash(cp -nv data/goals.md:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Setup Goals — Identity-Aware Goals File Builder
@@ -97,10 +97,10 @@ Wait for responses before proceeding.
 **When `data/goals.md` already has real content, first keep a copy and tell the user its name:**
 
 ```bash
-cp -n data/goals.md data/goals-before-$(date +%Y%m%d-%H%M%S).md
+cp -nv data/goals.md data/goals-before-$(date +%Y%m%d-%H%M%S).md
 ```
 
-If the copy is not there afterwards, do not write. Then read the old file and build the new one from it: a field the candidate did not answer keeps its old value (never replace a filled value with TODO), and a section that the template does not have stays, word for word. Show what will change, name every section and value that would go, and write only after a yes.
+Go on only when it prints a line with `data/goals.md`, `->` and the new name. When it prints `not overwritten`, an error or nothing, no new copy was made, even if a file with that name is there: run it again, and do not write before that line appears. Then read the old file and build the new one from it: a field the candidate did not answer keeps its old value (never replace a filled value with TODO), and a section that the template does not have stays, word for word. Show what will change, name every section and value that would go, and write only after a yes.
 
 Using the template from `framework/templates/goals.md` as the structure, write `data/goals.md` with:
 

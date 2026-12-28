@@ -286,6 +286,8 @@ Compare Codex's steps (from Step 1) against Agent 6's independent plan step-by-s
 
 **Summary (counted on `My severity`, not the agents'):** N blockers · N warnings · N suggestions
 
+**Not checked:** [each dimension whose agent failed, stopped at its turn limit or returned a thin result; "none" only when all six agents returned a full result]
+
 ---
 
 ### Codex vs Claude Diff (Agent 6)
@@ -382,8 +384,8 @@ made it the source that rule kept firing against.
 - **No argument provided:** Display usage message and stop.
 - **File not found:** Error with `⚠️ Plan file not found: <path>` and stop.
 - **Plan has no explicit steps:** Work from the stated goal and any prose description. Note in the critique that the plan lacks structured steps — this is itself a BLOCKER (Agent 1 gap).
-- **Agent returns thin results:** Proceed with remaining agents' output. Note which dimension returned thin results in the critique report. Do not fail the full operation.
+- **Agent returns thin results:** Proceed with remaining agents' output. Name that dimension under **Not checked** in the critique report: it was not checked, and no finding from it is not a pass. The same holds for an agent that failed or stopped at its turn limit. Do not fail the full operation.
 - **Agent 6 returns very similar steps to Codex:** This is a good signal — mark everything `[both]` and note in the diff that both approaches converged (high confidence). The hybrid plan will closely resemble the Codex plan, with gaps and risks addressed.
 - **Agent 6 returns a radically different plan:** Surface all `[diverge]` entries clearly. Recommend the simpler or more codebase-aligned approach. Let the user decide.
-- **No blockers found:** Still produce the full output — a clean bill of health is useful signal. Note "No blockers found — plan is safe to execute."
+- **No blockers found:** Still produce the full output — it shows what was checked. Note "No blockers found — plan is safe to execute." only when all six agents returned a full result. Otherwise note "No blockers found by the agents that answered; not checked: [dimensions]" and do not call the plan safe.
 - **Plan is not in `.cursor/plans/`:** Accept any valid path — the plan could be anywhere. No restriction on location.

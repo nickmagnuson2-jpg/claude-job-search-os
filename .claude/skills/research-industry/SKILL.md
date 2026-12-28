@@ -3,10 +3,12 @@ name: research-industry
 description: Deep industry research with parallel agents — market overview, key players, talent demand, trends & regulation, entry strategy, Exa primary + web cross-check — with target companies and positioning advice
 argument-hint: <industry-name> [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Write(data/job-todos.md), Read(data/job-todos.md), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
 ---
 
 # Research Industry — Deep Landscape Analysis with Parallel Agents
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Research an industry in depth by launching six parallel agents, five each investigating a different dimension and a sixth running an independent web cross-check. Produces a comprehensive landscape analysis with target companies ranked by candidate fit, positioning advice, and actionable next steps.
 

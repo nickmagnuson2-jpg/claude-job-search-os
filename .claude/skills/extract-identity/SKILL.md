@@ -3,7 +3,7 @@ name: extract-identity
 description: Guided coaching conversation to discover your professional identity, strengths, values, and narrative patterns
 argument-hint: (no arguments — interactive session)
 user-invocable: true
-allowed-tools: Read(data/**), Glob(data/**), Write(data/professional-identity.md), Edit(data/professional-identity.md), Bash(cp -n data/professional-identity.md:*)
+allowed-tools: Read(data/**), Glob(data/**), Write(data/professional-identity.md), Edit(data/professional-identity.md), Bash(cp -nv data/professional-identity.md:*)
 ---
 
 # Extract Identity — Professional Self-Discovery Conversation
@@ -30,10 +30,10 @@ Also check if `data/professional-identity.md` already exists:
   - **Start fresh:** Proceed with the full conversation, write a new file at the end. Before that write, keep a copy of the old file and tell the user its name:
 
     ```bash
-    cp -n data/professional-identity.md data/professional-identity-before-$(date +%Y%m%d-%H%M%S).md
+    cp -nv data/professional-identity.md data/professional-identity-before-$(date +%Y%m%d-%H%M%S).md
     ```
 
-    If the copy is not there afterwards, do not write. Then list the headings of the old file that the new one does not cover and ask which to carry over.
+    Go on only when it prints a line with `data/professional-identity.md`, `->` and the new name. When it prints `not overwritten`, an error or nothing, no new copy was made, even if a file with that name is there: run it again, and do not write before that line appears. Then list the headings of the old file that the new one does not cover and ask which to carry over.
 - If it doesn't exist or is empty: proceed normally (first-time conversation).
 
 If no data files exist at all (user hasn't run `/import-cv` yet), proceed anyway but note: "I don't have your project history to reference, so the questions will be more abstract. For a grounded conversation, run `/import-cv` first."

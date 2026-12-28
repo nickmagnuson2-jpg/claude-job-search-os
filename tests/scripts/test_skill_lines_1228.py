@@ -39,10 +39,17 @@ STEPS = [
      ["`data/projects/*.md`", "`coaching/coached-answers/`", "the project file wins"], []),
     ("remember", "### Step 3: Write the Note",
      ["the body assembled in Step 1.5", "a new `note` file"], ["the same `note` file as Step 1:"]),
-    ("extract-identity", "### Step 1: Load Context", ["cp -n data/professional-identity.md"], []),
+    ("extract-identity", "### Step 1: Load Context", ["cp -nv data/professional-identity.md", "no new copy was made"],
+     ["If the copy is not there afterwards"]),
     ("extract-identity", "## Handling Edge Cases", ["never write the partial file over it"], []),
     ("setup-goals", "### Step 5: Write data/goals.md",
-     ["cp -n data/goals.md", "never replace a filled value with TODO", "name every section"], []),
+     ["cp -nv data/goals.md", "no new copy was made", "never replace a filled value with TODO", "name every section"],
+     ["If the copy is not there afterwards"]),
+    ("critique-plan", "## Edge Cases",
+     ["only when all six agents returned a full result", "No blockers found by the agents that answered",
+      "not checked"],
+     ['clean bill of health is useful signal. Note "No blockers found']),
+    ("critique-plan", "### Critique Report (Agents 1–5)", ["**Not checked:**"], []),
 ]
 
 
@@ -90,7 +97,7 @@ def test_the_copy_command_keeps_the_old_text_and_no_older_copy_is_lost(tmp_path,
         pytest.skip(f"{shell} not installed")
     text = _skill(skill)
     (cmd,) = [x.strip() for x in text.splitlines() if x.strip().startswith("cp ")]
-    assert f"Bash(cp -n data/{stem}.md:*)" in text
+    assert f"Bash(cp -nv data/{stem}.md:*)" in text
     data = tmp_path / "data"
     data.mkdir()
     live = data / f"{stem}.md"
@@ -99,13 +106,39 @@ def test_the_copy_command_keeps_the_old_text_and_no_older_copy_is_lost(tmp_path,
     clock = tmp_path / "bin"
     clock.mkdir()
     fake = clock / "date"
+    made = []
     for stamp, body in (("20270101-080000", "first"), ("20270101-080000", "second"), ("20270101-080001", "third")):
         fake.write_text(f"#!/bin/sh\n[ \"$1\" = '+%Y%m%d-%H%M%S' ] && echo {stamp}\n", encoding="utf-8")
         fake.chmod(0o755)
         live.write_text(body, encoding="utf-8")
-        subprocess.run([shell, "-c", f'PATH="{clock}:$PATH"; {cmd}'], cwd=tmp_path, timeout=30)
+        run = subprocess.run([shell, "-c", f'PATH="{clock}:$PATH"; {cmd}'], cwd=tmp_path, timeout=30,
+                             capture_output=True, text=True)
+        made.append("->" in run.stdout)
     kept = {p.name: p.read_text(encoding="utf-8") for p in data.iterdir() if p != live}
     assert kept == {f"{stem}-before-20270101-080000.md": "first", f"{stem}-before-20270101-080001.md": "third"}
+    # The step goes on only when this line is printed: a name that was already there prints none.
+    assert made == [True, False, True]
+
+
+# --- a value reaches a command by file: the sentence that says how -------------------------------
+
+SENTENCE = ("Values reach commands only by file: write each value to a file with the Write tool, at a path you "
+            "choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; "
+            "run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put "
+            "the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly "
+            "as written.")
+
+
+@pytest.mark.parametrize("path", sorted(SKILLS.glob("*/SKILL.md")), ids=lambda p: p.parent.name)
+def test_a_skill_that_shows_a_file_form_says_what_it_means(path):
+    text = path.read_text(encoding="utf-8")
+    if "<file:" in text.replace(SENTENCE, ""):
+        assert text.count(SENTENCE) == 1
+
+
+def test_research_industry_says_how_a_value_reaches_a_command():
+    text = _skill("research-industry")
+    assert text.index(SENTENCE) < text.index("### Step 7")
 
 
 # --- /learn: the quiz comes from the corrected briefing ------------------------------------------
