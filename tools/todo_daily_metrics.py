@@ -370,33 +370,33 @@ _ISO_DATE_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _MD_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})\b")
 
 
-# How a cell's dates are told apart: a date counts as any other, so the earliest wins as it
-# always did, unless the words directly before it (a weekday may stand between) give it to
-# something else. Wording that can be read both ways ("prep for the call 1/8") counts as the call's.
-_WEEKDAY = r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?"
-_NOT_THE_EVENT_RE = re.compile(
-    r"(?:(?<!\bto )(?<!\bfor )(?<!\babout )\bprep\w*|(?<!\S)/prep-interview|\b(?:by|before|dossier\s+done"
-    r"|(?:moved|rescheduled|changed|pushed)\s+from)|\([^()]*\bper\s+[a-z]+)\s+" + _WEEKDAY + "$",
-    re.IGNORECASE)
-# Something done on that date, when its own sentence names no call.
-_DONE_RE = re.compile(
-    r"\b(?:sent|filed|mailed|finished|ordered|submitted|review(?:ed)?)\s+" + _WEEKDAY + "$",
-    re.IGNORECASE)
-# "before the 1/8 call": the date is the call's, unless the call has its own ("prep 1/8, call 1/9").
-_EVENT_AFTER_RE = re.compile(
-    r"[\d/-]+\s+(?:(?!and\b|then\b)[a-z]+\s+)?" + SCHEDULED_EVENT_RE.pattern
-    + r"(?!\s+" + _WEEKDAY + r"\d)", re.IGNORECASE)
+# The dates of a cell that are not its call's: a closed list of exact forms, each with its
+# own test row. Any other wording keeps the earliest date. A general reading of the words
+# around a date was tried three times, and each version took the date from a call.
+_DAY = r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?"
+_DATE = r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2})\b"
+_CLOCK = r"(?:\s+\d{1,2}(?::\d{2})?(?:\s*[ap]m)?(?:\s+[pmce][sd]?t)?\b)?"
+_CLAUSE_START = r"(?:^|[;,(]|\.\s|\s[-\u2013\u2014]\s)\s*"
+# The clause ends after the date, or a comma or dash leads to a clause with its own date.
+_CLAUSE_END = (r"(?=\s*(?:$|[;()]|\.(?:\s|$)"
+               r"|(?:,|\s[-\u2013\u2014])\s(?:(?!\s-\s)[^;,.()\u2013\u2014])*" + _DATE + "))")
+_OTHER_DATE_RE = re.compile("|".join((
+    rf"{_CLAUSE_START}prep(?:\s+by)?\s+{_DAY}({_DATE}){_CLOCK}{_CLAUSE_END}",
+    rf"{_CLAUSE_START}(?:\w+\s+)?/prep-interview\s+by\s+{_DAY}({_DATE}){_CLAUSE_END}",
+    rf"{_CLAUSE_START}review\s+{_DAY}({_DATE})(?=,\s+run\s+/debrief\b)",
+    rf"\b(?:moved|rescheduled)\s+from\s+{_DAY}({_DATE}){_CLOCK}"
+    rf"(?:,\s+per\s+\w+\s+({_DATE})(?=\))|(?=\s+to\b)|{_CLAUSE_END})",
+    rf"\bdossier\s+done\s+{_DAY}({_DATE}){_CLAUSE_END}",
+    rf"\b(?:brief|email(?:\s+to(?:\s+\w+){{1,2}})?)\s+sent\s+{_DAY}({_DATE}){_CLOCK}"
+    rf"(?:(?=\s+to\b)|{_CLAUSE_END})",
+    rf"\bapplication\s+submitted\s+{_DAY}({_DATE}){_CLAUSE_END}",
+    rf"\bnudge\s+\w+\s+if\s+nothing\s+by\s+{_DAY}({_DATE}){_CLAUSE_END}",
+)), re.IGNORECASE)
 
 
-def _is_other_date(text: str, start: int) -> bool:
-    """The date at text[start] is a prep date, a deadline, the date a call was moved from, or
-    the date something else was done, and not the scheduled event's."""
-    if _EVENT_AFTER_RE.match(text, start):
-        return False
-    before = text[:start]
-    sentence = re.split(r";|\.\s", before)[-1]
-    return bool(_NOT_THE_EVENT_RE.search(before)
-                or (_DONE_RE.search(before) and not SCHEDULED_EVENT_RE.search(sentence)))
+def _other_dates(text: str) -> set:
+    """Where the dates of _OTHER_DATE_RE start in text."""
+    return {m.start(i) for m in _OTHER_DATE_RE.finditer(text) for i in range(1, m.re.groups + 1)}
 
 
 def _extract_dates(text: str, today: date) -> list:
@@ -455,7 +455,7 @@ def parse_upcoming_scheduled(pipeline_content: str, today: date,
     would displace the row's real upcoming Next-Action date.
 
     A cell can hold a prep date, a deadline or the old date of a moved call beside the
-    interview. Those lose to any other date (_is_other_date); of the others the earliest wins.
+    interview. Those lose to any other date (_OTHER_DATE_RE); of the others the earliest wins.
     When only such a date is in the window and another one is later, the row is a follow-up
     (is_event false), not the event.
 
@@ -492,7 +492,8 @@ def parse_upcoming_scheduled(pipeline_content: str, today: date,
                           and bool(SCHEDULED_EVENT_RE.search(stage)))
         candidates = []
         for text in (next_action, stage if stage_is_event else ""):
-            ranked = [(_is_other_date(text, pos), d) for d, pos in _dated_positions(text, today)
+            others = _other_dates(text)
+            ranked = [(pos in others, d) for d, pos in _dated_positions(text, today)
                       if d >= today]
             in_window = [(r, d) for r, d in ranked if d <= window_end]
             if in_window:

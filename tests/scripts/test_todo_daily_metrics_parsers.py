@@ -199,95 +199,95 @@ def _scheduled(next_action, stage="Interviewing", today=D):
 
 
 @pytest.mark.parametrize("next_action,want", [
-    # A prep date beside the interview, in both orders and with each separator.
+    # Prep, alone in its clause, in both orders and with each separator.
     ("Prep 1/8; interview 1/9", "2026-01-09"),
     ("Interview 1/9; prep 1/8", "2026-01-09"),
     ("Interview Fri 1/9, prep Thu 1/8", "2026-01-09"),
     ("Interview Fri 1/9 (prep 1/8)", "2026-01-09"),
     ("Interview Fri 1/9 2:00 PM. Prep 1/8", "2026-01-09"),
     ("Interview Fri 1/9 - prep Thu 1/8", "2026-01-09"),
-    ("Interview 1/9 prep 1/8", "2026-01-09"),
-    ("Interview prep 1/8; onsite 1/9", "2026-01-09"),
-    ("Prepare 1/8, panel 1/9", "2026-01-09"),
+    ("Prep 1/8 - interview with Casey 1/9", "2026-01-09"),
+    ("Prep by Thu, 1/8, final panel with Casey and Robin on 1/9", "2026-01-09"),
     ("Prep 2026-01-08; interview 2026-01-09", "2026-01-09"),
-    # The old date of a moved call, and a deadline.
-    ("Panel Fri 1/9 at 9 (moved from Thu 1/8 at 16)", "2026-01-09"),
+    ("Prep 1/8 2:30 PM PT; interview 1/9 2pm", "2026-01-09"),
+    ("Prep 1/8. Interview 1/9", "2026-01-09"),
+    ("Interview 1/9; prep Thu. 1/8.", "2026-01-09"),
+    # The other listed forms.
+    ("Coffee 1/9 at noon; start /prep-interview by 1/8", "2026-01-09"),
+    ("Review 1/8, run /debrief after the 1/9 screen", "2026-01-09"),
+    ("Panel Fri 1/9 at 9 (moved from Thu 1/8 4:00 PM PT, per Casey 1/8)", "2026-01-09"),
+    ("Panel Fri 1/9 (moved from Thu 1/8)", "2026-01-09"),
     ("Meeting rescheduled from 1/8. New day: 1/9", "2026-01-09"),
-    ("Coffee with Casey Fri 1/9; /prep-interview due by 1/8", "2026-01-09"),
-    ("Interview slides due before Thu 1/8; chat 1/9", "2026-01-09"),
-    # Another date in the cell is not the call's. An aside does not cut the call from its date.
-    ("Onsite with Casey (Robin joins) Fri 1/9. Badge ordered 1/8", "2026-01-09"),
-    ("Form filed 1/8. On 1/9 (Friday) panel with Casey", "2026-01-09"),
-    ("Phone screen Fri 1/9; portfolio mailed 1/8", "2026-01-09"),
-    ("Reading finished 1/8 (output/acme/acme.md); team interview 1/9", "2026-01-09"),
-    # The prep command is prep.
-    ("Run /prep-interview 1/8; screen 1/9", "2026-01-09"),
-    # A call that only mentions prep is a call (review round 1, a P0).
+    ("Call moved from 1/8 2pm to 1/9", "2026-01-09"),
+    ("Screen Fri 1/9. Dossier done 1/8 (output/acme/acme.md)", "2026-01-09"),
+    ("First email to Casey Example sent 1/8 (in a thread); call 1/9", "2026-01-09"),
+    ("Email sent 1/8 2pm to Casey; call 1/9", "2026-01-09"),
+    ("Call 1/9. Brief sent 1/8 to Casey", "2026-01-09"),
+    ("Application submitted 1/8; interview 1/9", "2026-01-09"),
+    ("Nudge Robin if nothing by 1/8; interview 1/9", "2026-01-09"),
+    # Prep that is a call, or that leads to one on the same date (review rounds 1 and 2).
     ("Prep call with Casey 1/8; update 1/9", "2026-01-08"),
-    ("Prep meeting 1/8; onsite 1/9", "2026-01-08"),
-    ("Interview prep call Thu 1/8; onsite 1/9", "2026-01-08"),
     ("Call with Casey to prep 1/8; onsite 1/9", "2026-01-08"),
-    ("Call to prepare for the onsite 1/8; onsite 1/9", "2026-01-08"),
-    ("Call for prep 1/8; onsite 1/9", "2026-01-08"),
-    ("Call Casey about prep Thu 1/8; onsite 1/9", "2026-01-08"),
-    ("Interview with the prep team 1/8; update 1/9", "2026-01-08"),
-    # "Prep for the call 1/8" can be the call's date, so it counts, as before.
-    ("Prep for the call 1/8; call 1/9", "2026-01-08"),
-    ("Prep for the interview on Thu 1/8; thank-you 1/9", "2026-01-08"),
-    ("Prep for interview Thu 1/8 at 2pm, follow up 1/9", "2026-01-08"),
-    # The event word directly after the date takes it back from prep, by and before.
     ("Prep 1/8 interview; update 1/9", "2026-01-08"),
-    ("Prep for Thu 1/8 interview; notes 1/9", "2026-01-08"),
-    ("Send slides before Thu 1/8 final panel; update 1/9", "2026-01-08"),
-    ("Finish the case by 2026-01-08 onsite; update 1/9", "2026-01-08"),
-    ("Prep 1/8 interview 1/9", "2026-01-09"),
-    ("Prep 1/8 call Fri 1/9", "2026-01-09"),
-    ("Prep 1/8 then interview Casey; onsite 1/9", "2026-01-09"),
-    ("Prep 1/8 and call Casey; onsite 1/9", "2026-01-09"),
-    # The call and its date stand apart; a later date with an event word does not win.
+    ("Prep 1/8 interview 2pm; update 1/9", "2026-01-08"),
+    ("Prep 1/8 2pm interview; update 1/9", "2026-01-08"),
+    ("Prep 1/8 14:00 interview, update 1/9", "2026-01-08"),
+    ("Prep 1/8, interview with Casey; update 1/9", "2026-01-08"),
+    ("Prep 1/8, interview with Casey - update 1/9", "2026-01-08"),
+    ("Prep 1/8, interview with Casey, update 1/9", "2026-01-08"),
+    ("Prep 1/8, interview with Casey. Update 1/9", "2026-01-08"),
+    ("Prep for the interview on Thu 1/8; notes 1/9", "2026-01-08"),
+    ("Prep 1/8 and call Casey; onsite 1/9", "2026-01-08"),
+    ("Interview prep 1/8; onsite 1/9", "2026-01-08"),
+    # A near miss of each other form.
+    ("Finish the case by 2026-01-08 2pm onsite; update 1/9", "2026-01-08"),
+    ("Call Casey by 1/8; update 1/9", "2026-01-08"),
+    ("Run /prep-interview before 1/8 call; update 1/9", "2026-01-08"),
+    ("Review 1/8, interview 1/9", "2026-01-08"),
+    ("Panel review 1/8, run /debrief 1/9", "2026-01-08"),
+    ("Meeting moved from Casey 1/8; update 1/9", "2026-01-08"),
+    ("Call moved from 1/9 to 1/8", "2026-01-08"),
+    ("Call moved from 1/8 10am to 1/8 2pm; update 1/9", "2026-01-08"),
+    ("Call (time per Casey 1/8); update 1/9", "2026-01-08"),
+    ("Interview invite sent 1/8; update 1/9", "2026-01-08"),
+    ("Onsite done 1/8; decision 1/9", "2026-01-08"),
+    ("Case submitted 1/8 interview; update 1/9", "2026-01-08"),
+    ("Interview if nothing by 1/8; update 1/9", "2026-01-08"),
+    ("Start /prep-interview by 1/8 for the call; update 1/9", "2026-01-08"),
+    ("Dossier done 1/8 before the call; update 1/9", "2026-01-08"),
+    ("Application submitted 1/8 after the call; update 1/9", "2026-01-08"),
+    ("Panel (moved from 1/7, per Casey 1/8 call); update 1/9", "2026-01-08"),
+    # The call and its date stand apart, or words are joined by a slash.
     ("Interview - Thu 1/8; call Casey 1/9", "2026-01-08"),
     ("Interview with Casey, 1/8 2pm; call recap 1/9", "2026-01-08"),
     ("Thu 1/8 - interview with Casey; call Robin 1/9", "2026-01-08"),
     ("Interview (1/8); follow-up call 1/9", "2026-01-08"),
-    ("Interview confirmed. 1/8 2pm with Casey; call recap 1/9", "2026-01-08"),
-    ("Final round 1/8; call Casey 1/9", "2026-01-08"),
-    # Something done on a date, unless its sentence names the call.
-    ("Notes sent 1/8; interview 1/9", "2026-01-09"),
-    ("Form filed 1/8; interview 1/9", "2026-01-09"),
-    ("Reading finished 1/8; interview 1/9", "2026-01-09"),
-    ("Badge ordered 1/8; interview 1/9", "2026-01-09"),
-    ("Case submitted 1/8; interview 1/9", "2026-01-09"),
-    ("Draft reviewed Thu 1/8; interview 1/9", "2026-01-09"),
-    ("Dossier done 1/8; interview 1/9", "2026-01-09"),
-    ("Casey writes. Review 1/8; interview 1/9", "2026-01-09"),
-    ("Interview invite sent 1/8; update 1/9", "2026-01-08"),
-    ("Onsite done 1/8; decision 1/9", "2026-01-08"),
-    # Who said it and when, in brackets.
-    ("Onsite 1/9 (moved, per Casey 1/8)", "2026-01-09"),
-    ("Onsite per Casey 1/8; update 1/9", "2026-01-08"),
-    # Each way a call is moved, and a weekday between.
-    ("Panel changed from Thu, 1/8 to 1/9", "2026-01-09"),
-    ("Panel pushed from Thu. 1/8 to 1/9", "2026-01-09"),
-    ("Finish the case before 1/8; interview 1/9", "2026-01-09"),
-    ("Call prep Thursday 1/8; call 1/9", "2026-01-09"),
-    # "by" and "from" before a name are not a deadline or an old date.
-    ("Interview led by Casey 1/8; update 1/9", "2026-01-08"),
-    ("Meeting moved from Casey 1/8; update 1/9", "2026-01-08"),
-    # Two words joined by a slash are words, not a path.
     ("Meet/greet 1/8; call 1/9", "2026-01-08"),
-    ("Screen/call 1/8; call 1/9", "2026-01-08"),
-    # Equal dates: the earliest, as before.
+    # Two calls: the earliest.
     ("Call 1/8; onsite 1/9", "2026-01-08"),
     ("Onsite 1/9; call 1/8", "2026-01-08"),
     ("Interview with Casey 1/9, interview with Robin 1/8; prep 1/7", "2026-01-08"),
-    ("Second call: wait for times 1/8. Update Casey 1/9", "2026-01-08"),
-    # "by" and "from" count only directly before the date.
-    ("Interview set by Casey for 1/8; update 1/9", "2026-01-08"),
-    ("Call from Casey 1/8; update 1/9", "2026-01-08"),
 ])
-def test_the_scheduled_date_is_the_one_beside_the_event(next_action, want):
-    """A prep date and an interview date in one cell pinned the interview on the earlier."""
+def test_only_a_listed_form_takes_a_date_from_the_call(next_action, want):
+    """A prep date and an interview date in one cell pinned the interview on the earlier. Only
+    the exact forms of _OTHER_DATE_RE lose; every other cell keeps its earliest date."""
     assert _scheduled(next_action) == [(want, True)]
+
+
+def test_any_other_wording_keeps_the_earliest_date():
+    """Generated cells with a call on 1/8 and a later date: none may show the later one."""
+    leads = ["", "Prep for ", "Prep ", "Prep by ", "Finish the case by ", "Review ", "Send notes before "]
+    events = ["interview", "call with Casey", "final panel", "/prep-interview, then onsite"]
+    clocks = ["", " 2pm", " 14:00", " 2:00 PM PT", " at 2pm", " 10-11 AM"]
+    ends = ["; update 1/9", ", update 1/9", ". Casey writes 1/9 9am", " - thank-you 1/9", "; decision 1/20"]
+    cells = [cell + end for day in ("1/8", "Thu 1/8", "2026-01-08") for clock in clocks
+             for event in events for end in ends
+             for cell in [f"{lead}{day}{clock} {event}" for lead in leads]
+             + [f"{lead}{day} {event}{clock}" for lead in leads]
+             + [f"{event} {day}{clock}", f"{event} - {day}{clock}", f"{event}, {day}{clock}",
+                f"{event} ({day}{clock})", f"{event} by {day}{clock}", f"{event} led by Casey {day}"]]
+    assert len(set(cells)) > 5000
+    assert [c for c in cells if _scheduled(c) != [("2026-01-08", True)]] == []
 
 
 @pytest.mark.parametrize("next_action,stage,want", [
