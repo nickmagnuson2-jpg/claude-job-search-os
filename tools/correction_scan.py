@@ -241,7 +241,11 @@ def ask(messages: list[dict], rules: list[dict], proposals: list[dict], call=cal
         by = {x["n"]: x for x in picks}
         for x in paid(MATCH_SYSTEM, {"corrections": [{**cut[n], "what": by[n]["what"]} for n in by],
                                      "rules": rules, "proposals": proposals}, set(by)):
-            by[x["n"]].update(rule=x.get("rule"), same_as=x.get("same_as"))
+            # Checked here, before scan writes the first row: no value or null means no match.
+            match = {k: "" if x.get(k) is None else x[k] for k in ("rule", "same_as")}
+            if not all(isinstance(v, str) for v in match.values()):
+                raise ScanFailed("an answer does not name a rule or a proposal as text")
+            by[x["n"]].update(match)
     return picks, cost
 
 

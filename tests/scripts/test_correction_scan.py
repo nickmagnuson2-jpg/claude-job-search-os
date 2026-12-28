@@ -206,6 +206,27 @@ def test_a_bad_answer_to_the_second_question_stores_no_proposal(box, match):
     assert not run["ok"] and rows == [run]
 
 
+@pytest.mark.parametrize("key", ["rule", "same_as"])
+@pytest.mark.parametrize("value,ok", [
+    (["P0"], False), ([], False), ({"id": "P0"}, False), (True, False), (False, False), (0, False),
+    ("some text", True), (None, True), ("left out", True),
+])
+def test_an_odd_value_in_the_second_answer_never_leaves_half_a_night(box, key, value, ok):
+    # Pick 0 gets a proper answer and raises the count of P0, pick 1 is new, pick 2 gets the odd value.
+    write(box / "a.jsonl", [line(i, f"Words {i}") for i in range(3)])
+    odd = {"n": 2, "rule": "", "same_as": "", key: value}
+    if value == "left out":
+        del odd[key]
+    rows = [_prop("2026-02-28", id="u-9")]
+    before = json.loads(json.dumps(rows))
+    run = scan(box, rows, Model(pick(0), pick(1), pick(2), match=json.dumps([pick(0, same_as="P0"), odd])))
+    assert run["ok"] is ok
+    if ok:
+        assert (run["repeats"], run["proposed"]) == (1, 2)
+    else:
+        assert rows == [*before, run] and run["scanned"] == [] and "rule or a proposal" in run["error"]
+
+
 def test_the_second_question_is_asked_only_with_something_to_compare(box):
     write(box / "a.jsonl", [line(1, "One")])
     m = Model(pick(0))
@@ -420,8 +441,8 @@ def test_a_failed_or_missing_night_is_said(tmp_path, rows, says):
     assert (says in problem) if says else problem is None
 
 
-def _at(day, hour, minute=0):
-    return dt.datetime(2026, 3, day, hour, minute).astimezone()    # local time, as the job and the page
+def _at(day, hour, minute=0, *seconds):
+    return dt.datetime(2026, 3, day, hour, minute, *seconds).astimezone()    # local time, as the job and the page
 
 
 @pytest.mark.parametrize("ran,read,missed", [
@@ -430,6 +451,8 @@ def _at(day, hour, minute=0):
     (_at(2, 4, 19), _at(2, 4, 20), True),
     (_at(2, 4, 20), _at(2, 7), False),
     (_at(2, 4, 20), _at(2, 19), False),
+    (_at(2, 4, 20), _at(2, 7, 0, 5), False),       # the clock of a real page is never at a full minute
+    (_at(2, 4, 20), _at(2, 7, 0, 0, 5), False),
     (_at(1, 4, 20), _at(2, 4, 19), False),   # tonight's run is not due yet
     (_at(1, 4, 19), _at(2, 4, 19), True),
 ])
