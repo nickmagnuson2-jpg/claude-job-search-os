@@ -14,7 +14,7 @@ COMMANDS
         --evidence  with --why: a sha, a ruling id or the place of a finding
 
 A removal takes two runs. The first archives the gitignored files and record.json under
-output/worktree-archive/ in the main checkout and refuses, because the archive is not in the
+_archive/worktrees/ in the main checkout and refuses, because the archive is not in the
 private backup yet. A run after the next pushed backup finds it there and removes the worktree.
 The branch is never deleted.
 
@@ -44,7 +44,8 @@ from vault_paths import main_checkout  # noqa: E402
 
 REASONS = ("superseded", "abandoned at round cap", "owner ruling", "blocked on dependency",
            "scratch only", "other")
-ARCHIVE = Path("output") / "worktree-archive"
+# In the private backup, and not under output/, where other tools would read a copy as a live file.
+ARCHIVE = Path("_archive") / "worktrees"
 CACHES = {"__pycache__", ".pytest_cache", ".mutation-cache"}
 # Name prefixes, never opened, copied or hashed. The OAuth stems are .gitignore's: a temp file or
 # a copy of a token holds the token too.
@@ -100,14 +101,15 @@ def ignored_files(wt: Path) -> tuple[list[str], list[str]]:
     r = _git(wt, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
     if r.returncode or r.stderr.strip():
         return [], [f"git could not list every ignored file: {r.stderr.strip()}"]
-    files = [f for f in r.stdout.split("\0") if f and not CACHES & set(Path(f).parts)]
+    files = [f for f in r.stdout.split("\0") if f]
     bad = []
     for f in files:
         if any(p.lower().startswith(SECRETS) for p in Path(f).parts):
             bad.append(f"it holds a secrets file, which is never copied: {f}")
         elif f.endswith("/") or ".git" in Path(f).parts:
-            bad.append(f"a nested git repo would stop the private backup: {f}")
-    return files, bad
+            bad.append(f"it holds a nested git repo, which cannot be archived: {f}")
+    # The caches go last: they are not archived, but a removal deletes what is in them.
+    return [f for f in files if not CACHES & set(Path(f).parts)], bad
 
 
 def check(main: Path, w: dict, windows: list[str]) -> dict:
@@ -120,7 +122,7 @@ def check(main: Path, w: dict, windows: list[str]) -> dict:
     if not wt.is_dir():
         refused.append("its folder is missing; `git worktree prune` clears the entry")
     else:
-        status = _git(wt, "status", "--porcelain")
+        status = _git(wt, "status", "--porcelain", "--untracked-files=all")
         if status.returncode or status.stdout:
             refused.append(f"it has uncommitted files: {(status.stdout or status.stderr)[:300]}")
         files, bad = ignored_files(wt)
@@ -152,8 +154,12 @@ def archive(main: Path, v: dict, a: argparse.Namespace) -> Path:
         copy = new / "files" / f
         copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(wt / f, copy, follow_symlinks=False)
-        hashes[f] = (f"link to {os.readlink(copy)}" if copy.is_symlink()
-                     else hashlib.sha256(copy.read_bytes()).hexdigest())
+        if copy.is_symlink():
+            hashes[f] = f"link to {os.readlink(copy)}"
+            continue
+        hashes[f] = hashlib.sha256(copy.read_bytes()).hexdigest()
+        if hashes[f] != hashlib.sha256((wt / f).read_bytes()).hexdigest():
+            raise OSError(f"the archived copy differs from its source: {f}")
     new.mkdir(parents=True, exist_ok=True)
     # No time in the record: a second run must write the same bytes, or it never matches the backup.
     (new / "record.json").write_text(json.dumps({
