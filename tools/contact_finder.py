@@ -127,6 +127,16 @@ def _spelled_by(parts: list, slug: str, need: int) -> bool:
                for at, full, long_, used in reached)
 
 
+def _first_then_last(slug: str, a: str, b: str) -> bool:
+    """True when the slug starts with both parts and goes on (janesmithmba), or ends with `b`
+    after another form of `a`: the same first three letters (katherinesample for Kathy Sample)
+    or two initials (jbsmith). A real address often holds a middle initial or the long form
+    of a short first name."""
+    head = slug[:-len(b)] if slug.endswith(b) else ""
+    same_start = len(a) > 2 and (slug.startswith(a + b) or head[:3] == a[:3])
+    return same_start or (len(head) == 2 and head[0] == a[0])
+
+
 def _slug_matches_name(words: list, slug: str) -> bool:
     """True when the slug shares a whole word with the name, or is the name written another
     way: joined (janesmith), shortened to an initial (jsmith, janes), or surname first.
@@ -145,19 +155,8 @@ def _slug_matches_name(words: list, slug: str) -> bool:
     if any(_spelled_by(order, f, need) for f, need in forms
            for order in (parts, parts[-1:] + parts[:-1])):
         return True
-    # Or two parts, the second in full with 3+ letters: extra text after them (janesmithmba),
-    # or another form of the first before the last (jbsmith, katherinesample for Kathy Sample).
-    # Another form is two initials or the same first three letters. A real address
-    # often holds a middle initial or the long form of a short first name.
-    for f, _ in forms:
-        for a, b in itertools.combinations(parts, 2):
-            if len(b) < 3:
-                continue
-            head = f[:-len(b)] if f.endswith(b) else ""
-            if (len(a) > 2 and (f.startswith(a + b) or head[:3] == a[:3])
-                    or len(head) == 2 and head[0] == a[0]):
-                return True
-    return False
+    return any(_first_then_last(f, a, b) for f, _ in forms
+               for a, b in itertools.combinations(parts, 2) if len(b) > 2)
 
 
 _NON_NAME = re.compile(r"[^\w .'-]", re.UNICODE)
