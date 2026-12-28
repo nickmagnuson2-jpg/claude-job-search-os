@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  correction-scan: once a night, propose the owner's corrections that no session wrote down.
+  The morning page shows them (tools/morning_page.py).
+
+  OPTIONAL, NOT DEFAULT: it reads the maintainer's transcripts and runs a headless `claude`,
+  which uses the subscription. Arm it with `bash tools/launchd/install.sh arm correction-scan`.
+
+  WRITES ONLY output/correction-scan/proposals.jsonl (gitignored), never a memory file.
+
+  LOG FILES: never create, touch, or truncate anything in tools/launchd/logs/ from a Claude
+  Code Bash call (com.apple.provenance xattr, EX_CONFIG 78). See
+  reference_launchd_ex_config_provenance_xattr.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.nickmagnuson.jobsearch.correction-scan</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-lc</string>
+        <string>cd "__REPO_ROOT__" &amp;&amp; PYTHONIOENCODING=utf-8 __PYTHON__ tools/correction_scan.py</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key><integer>4</integer>
+        <key>Minute</key><integer>20</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>__REPO_ROOT__/tools/launchd/logs/correction-scan.log</string>
+    <key>StandardErrorPath</key>
+    <string>__REPO_ROOT__/tools/launchd/logs/correction-scan.err</string>
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>

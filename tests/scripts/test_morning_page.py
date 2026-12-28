@@ -281,6 +281,11 @@ def test_the_demo_shift_keeps_times_and_offsets_and_leaves_other_sections_alone(
 
 # --- the CLI and the archive copy ------------------------------------------------------------
 
+def _without(path, ident):
+    page = path.read_text()
+    return page.replace(_section(page, ident), "")
+
+
 def test_every_live_render_writes_the_dated_record_and_the_last_one_wins(tmp_path, monkeypatch):
     # dash-1202: 12-01 had no record because the copy was written only at 19:00 or later,
     # and that day's last render ran before 19:00.
@@ -288,9 +293,9 @@ def test_every_live_render_writes_the_dated_record_and_the_last_one_wins(tmp_pat
     out = tmp_path / "index.html"
     rec = tmp_path / "2026-01-07.html"
     assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T07:00"]) == 0
-    assert rec.read_text() == out.read_text()
+    assert _without(rec, "corrections") == _without(out, "corrections")
     assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T16:55"]) == 0
-    assert rec.read_text() == out.read_text() and "4:55 PM" in rec.read_text()
+    assert _without(rec, "corrections") == _without(out, "corrections") and "4:55 PM" in rec.read_text()
     assert mp.LIVE_BAND in out.read_text()
 
 
@@ -417,7 +422,7 @@ def test_gather_live_uses_the_read_only_collector(tmp_path, monkeypatch):
     assert src["day"] == {"day": "2026-01-07"} and src["funnel"] == {"root": str(tmp_path)}
     assert set(src) == set(mp.SOURCES) == {"collector", "day", "calendar", "commonplace",
                                            "claude_read", "waiting_on_them", "funnel",
-                                           "decisions"}
+                                           "decisions", "corrections"}
 
 
 def test_event_day_parses_dates_and_datetimes():
@@ -966,3 +971,66 @@ def test_drift_lines_are_never_clamped_to_two_lines():
     # specificity, wherever it sits (Fable r1 F8: the old order assertion guarded nothing).
     rule = re.search(r"#drift li\{([^}]*)\}", mp.CSS)
     assert rule and "display:block" in rule.group(1)
+
+
+# --- corrections proposed by the nightly scan ---------------------------------------------
+
+def _corrections(items=(), problem=None, record=False):
+    src = {**mp.gather_demo(), "corrections": {"items": list(items), "problem": problem}}
+    return mp.render(mp.build_view(src, NOW), NOW, demo=False, record=record)
+
+
+def _item(text="His <words>", times=1):
+    return {"date": "2026-01-06", "text": text, "what": "Wrong & late", "times": times}
+
+
+def test_a_proposal_shows_his_words_the_date_and_how_often():
+    got = _section(_corrections([_item(), _item("Again", 3)]), "corrections")
+    assert "His &lt;words&gt;" in got and "2026-01-06, once: Wrong &amp; late" in got
+    assert "2026-01-06, 3 times" in got and "more in" not in got
+
+
+def test_a_long_quote_does_not_hide_the_date_and_the_count():
+    # As for #drift li above: the generic li rule shows two lines, and these stand after the quote.
+    rule = re.search(r"#corrections li\{([^}]*)\}", mp.CSS)
+    assert rule and "display:block" in rule.group(1)
+
+
+def test_no_proposals_and_no_problem_make_no_block():
+    assert 'id="corrections"' not in _corrections()
+    assert mp.render_corrections({"items": [], "problem": None}, words=True) == ""
+
+
+def test_a_failed_scan_is_said_with_and_without_proposals():
+    got = _section(_corrections(problem="scan failed <x>"), "corrections")
+    assert "scan failed &lt;x&gt;" in got and "<ul>" not in got
+    got = _section(_corrections([_item()], problem="scan failed"), "corrections")
+    assert "scan failed" in got and "His" in got
+
+
+def test_more_proposals_than_fit_are_counted():
+    got = _section(_corrections([_item(f"Words {i}") for i in range(mp.MAX_ITEMS + 2)]), "corrections")
+    assert got.count("<li>") == mp.MAX_ITEMS and "and 2 more in" in got and "output/correction-scan/" in got
+
+
+def test_a_long_proposal_is_cut():
+    assert "x" * (mp.QUESTION_CHARS + 1) not in _corrections([_item("x" * 900)])
+
+
+def test_the_dated_copy_holds_the_number_of_proposals_and_never_their_words(tmp_path, monkeypatch):
+    # A proposal can be withdrawn later; a dated copy would keep its text.
+    monkeypatch.setattr(mp, "gather_live", lambda root, now: {
+        **mp.gather_demo(), "corrections": {"items": [_item("Withdrawable")], "problem": None}})
+    out = tmp_path / "index.html"
+    assert mp.main(["--repo-root", str(tmp_path), "--out", str(out), "--now", "2026-01-07T07:00"]) == 0
+    record = (tmp_path / "2026-01-07.html").read_text()
+    assert "Withdrawable" in out.read_text()
+    assert "Withdrawable" not in record and "Wrong &amp; late" not in record and "1 proposed" in record
+
+
+def test_the_demo_never_opens_the_real_proposals(tmp_path, monkeypatch):
+    monkeypatch.setattr(mp.correction_scan, "load", lambda path: pytest.fail("opened the real file"))
+    out = tmp_path / "demo.html"
+    assert mp.main(["--demo", "--out", str(out), "--now", "2026-01-07T09:00"]) == 0
+    fixture = json.loads((FIX / "corrections.json").read_text())["items"]
+    assert fixture and all(html.escape(x["text"]) in out.read_text() for x in fixture)
