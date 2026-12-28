@@ -19,6 +19,7 @@ data/inbox.md while a parallel drain session holds it.
 import json
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -186,6 +187,8 @@ def _queue(name, tmp_path, payload, monkeypatch):
     monkeypatch.setattr(attention, "_run_json", lambda argv, cwd: (payload, None))
     if name == "promotion":
         return attention.queue_promotion(repo, repo / "memory")
+    if name == "pipeline":
+        return attention.queue_pipeline(repo, date(2026, 3, 1))
     return getattr(attention, f"queue_{name}")(repo)
 
 
@@ -215,3 +218,77 @@ def test_a_sibling_payload_without_a_count_is_an_unread_queue(name, payload, tmp
 def test_a_skipped_pipeline_names_the_best_reason_it_was_given(payload, reason, tmp_path, monkeypatch):
     q = _queue("pipeline", tmp_path, payload, monkeypatch)
     assert (q["status"], q["count"], q["reason"]) == ("SKIPPED", None, reason)
+
+
+@pytest.mark.parametrize("today", ["2026-01-31", "2026-03-01"])
+def test_the_pipeline_age_is_counted_from_the_report_day(tmp_path, today):
+    """The queue asked pipeline_staleness.py without a day, so it used the calendar day while
+    the report used its own; after midnight the two differ. The second row shows that the
+    oldest age is taken."""
+    repo = make_repo(tmp_path)
+    (repo / "data" / "job-pipeline.md").write_text(
+        "# Pipeline\n\n" + PIPELINE_HEADER + PIPELINE_ROW.replace("2026-01-01", "2026-01-11")
+        + PIPELINE_ROW.replace("Acme", "Example Co"), encoding="utf-8")
+    p = subprocess.run([sys.executable, str(SCRIPT), "--repo-root", str(repo), "--memory-dir",
+                        str(repo / "memory"), "--json", "--today", today],
+                       capture_output=True, text=True, check=True)
+    q = [q for q in json.loads(p.stdout)["queues"] if q["name"] == "pipeline"][0]
+    sibling = subprocess.run([sys.executable, str(SCRIPT.with_name("pipeline_staleness.py")),
+                              "--repo-root", str(repo), "--target-date", today],
+                             capture_output=True, text=True, check=True)
+    ages = [e["days_since_update"] for e in json.loads(sibling.stdout)["stalled_entries"]]
+    assert len(set(ages)) == 2 and q["count"] == 2
+    assert q["oldest_age_days"] == max(ages) == (date.fromisoformat(today) - date(2026, 1, 1)).days
+
+
+@pytest.mark.parametrize("stdout,code,payload,error", [
+    ('{"status": "ok", "n": 1}', 0, {"status": "ok", "n": 1}, None),
+    ('{"n": 1}', 0, {"n": 1}, None),
+    # A refusal that names itself reaches the queue, which reports its reason.
+    ('{"status": "error", "message": "m"}', 1, {"status": "error", "message": "m"}, None),
+    ('{"status": "LOW_COVERAGE"}', 3, {"status": "LOW_COVERAGE"}, None),
+    # A failed run that calls itself ok, or says nothing, is not a result.
+    ('{"status": "ok", "n": 1}', 1, None, "sib.py exited 1 without a reason"),
+    ('{"n": 1}', 2, None, "sib.py exited 2 without a reason"),
+    ("", 1, None, "sib.py produced no output (rc=1)"),
+    ("", 0, None, "sib.py produced no output (rc=0)"),
+    ("oops", 0, None, "sib.py output was not JSON (rc=0)"),
+    # JSON that is not an object crashed the whole report.
+    ("[1]", 0, None, "sib.py output was not a JSON object (rc=0)"),
+    ("null", 0, None, "sib.py output was not a JSON object (rc=0)"),
+    ("3", 1, None, "sib.py output was not a JSON object (rc=1)"),
+])
+def test_a_sibling_run_is_a_payload_or_a_reason(tmp_path, stdout, code, payload, error):
+    sys.path.insert(0, str(SCRIPT.parent))
+    import attention
+    sib = tmp_path / "sib.py"
+    sib.write_text(f"print({stdout!r})\nraise SystemExit({code})\n", encoding="utf-8")
+    assert attention._run_json([str(sib)], tmp_path) == (payload, error)
+
+
+def _report(*queues):
+    qs = [{"name": f"q{i}", "status": "ok", "count": c, "denominator": d,
+           "oldest_age_days": None, "detail": None} for i, (c, d) in enumerate(queues)]
+    return {"date": "2026-01-07", "complete": True, "skipped_count": 0, "queues": qs,
+            "total_open": sum(c for c, _ in queues) if queues else None}
+
+
+@pytest.mark.parametrize("queues,line", [
+    ([(2, 5), (1, 3)], "  total open: 3 (scope: entries of the 2 readable queues | population 8"
+                       " | included 3 | excluded: not open 5)"),
+    ([(2, 2)], "  total open: 2 (scope: entries of the 1 readable queues | population 2"
+               " | included 2 | excluded: not open 0)"),
+    # A queue without a usable population: the total stands alone, and the report goes on.
+    ([(2, None), (1, 3)], "  total open: 3 (population unknown)"),
+    ([(4, 3)], "  total open: 4 (population unknown)"),
+    ([], "  total open: UNKNOWN (no queue was readable)"),
+])
+def test_the_total_names_its_population(queues, line):
+    sys.path.insert(0, str(SCRIPT.parent))
+    import attention
+    assert attention.render(_report(*queues)).splitlines()[-1] == line
+
+
+def test_the_tool_has_no_count_report_exemption():
+    allow = json.loads((SCRIPT.parent / "count-report-allow.json").read_text(encoding="utf-8"))
+    assert "tools/attention.py" not in allow

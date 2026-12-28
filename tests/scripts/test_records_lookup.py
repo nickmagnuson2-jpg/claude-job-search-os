@@ -10,7 +10,9 @@ source that was missing.
 
 All fixtures use invented names. This file is public.
 """
+import csv
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -405,3 +407,125 @@ def test_cli_exit_2_on_unusable_term(tmp_path):
 def test_cli_deep_flag_reaches_search(tmp_path):
     proc = run_cli(make_repo(tmp_path), "Pemberton Vale", "--deep")
     assert proc.returncode == 0
+
+
+# --- the newest LinkedIn export is a source (next item ffececa88e3f, the lookup half) -----------
+CSV_HEAD = "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+CSV_ROWS = ('Robin,Tan,https://example.com/in/robin,robin@example.com,"Fernhill, Inc.",Chief of Staff,01 Dec 2026\n'
+            "Zoë,Marsh,https://example.com/in/zoe,,Tidewater Labs,Lead at Oakmere,02 Dec 2026\n")
+
+
+def add_export(root: Path, day: str = "2026-12-01", rows: str = CSV_ROWS, head: str = CSV_HEAD) -> str:
+    rel = f"data/linkedin-export/{day}/Connections.csv"
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("Notes:\nsome preamble\n\n" + head + rows, encoding="utf-8")
+    return rel
+
+
+def linkedin(report: dict) -> dict:
+    return next(s for s in report["scope"]["sources"] if s["source"] == rl.CONNECTIONS_SOURCE)
+
+
+@pytest.mark.parametrize("query,line", [
+    ("Robin Tan", 5), ("robintan", 5), ("Fernhill", 5), ("fern-hill inc", 5),
+    ("Zoe Marsh", 6), ("Tidewater", 6),
+    ("Oakmere", None),              # a word in Position is no tie to that company
+    ("robin@example.com", None),    # neither the address nor the profile link is matched
+    ("Tan Fernhill", None),         # name and company are two fields, never one text
+])
+def test_connections_match_on_name_and_company_only(tmp_path, query, line):
+    root = make_repo(tmp_path)
+    rel = add_export(root)
+    hits = [h for h in rl.search(root, [query])["terms"][0]["hits"] if h["file"] == rel]
+    assert [h["line"] for h in hits] == ([line] if line else [])
+    assert all(h["kind"] == "line" for h in hits)
+
+
+def test_connection_hit_shows_name_company_and_position_and_no_address(tmp_path):
+    root = make_repo(tmp_path)
+    add_export(root)
+    assert rl.search(root, ["Robin Tan"])["terms"][0]["hits"][0]["text"] == \
+        "Robin Tan | Fernhill, Inc. | Chief of Staff"
+
+
+def test_only_the_newest_export_is_read(tmp_path):
+    root = make_repo(tmp_path)
+    add_export(root, "2026-11-01", "Old,Person,,,Gonefirm,Lead,01 Nov 2026\n")
+    add_export(root, "2026-12-01")
+    report = rl.search(root, ["Gonefirm"])
+    assert report["terms"][0]["hit_count"] == 0
+    assert linkedin(report)["files"] == 1
+
+
+def test_claim_names_the_export_and_its_rows(tmp_path):
+    root = make_repo(tmp_path)
+    before = rl.search(root, ["Nobody Here"])
+    assert linkedin(before)["missing"] is True and linkedin(before)["files"] == 0
+    add_export(root)
+    after = rl.search(root, ["Nobody Here"])
+    assert after["scope"]["files_searched"] == before["scope"]["files_searched"] + 1
+    assert linkedin(after)["rows"] == 2 and linkedin(after)["missing"] is False
+    assert f"{rl.CONNECTIONS_SOURCE} (1)" in after["terms"][0]["citable_claim"]
+
+
+def _no_export(root):
+    pass
+
+
+def _no_header(root):
+    add_export(root, head="Vorname,Nachname\n")
+
+
+def _a_folder_in_its_place(root):
+    (root / add_export(root)).unlink()
+    (root / "data/linkedin-export/2026-12-01/Connections.csv").mkdir()
+
+
+def _unclosed_field_over_the_limit(root):
+    add_export(root, rows='Robin,Tan,,,"' + "x" * (csv.field_size_limit() + 10) + "\n")
+
+
+@pytest.mark.parametrize("arrange,why", [
+    (_no_export, "no export found"),
+    (_no_header, "no header row"),
+    (_a_folder_in_its_place, "IsADirectoryError"),
+    (_unclosed_field_over_the_limit, "Error"),
+])
+@pytest.mark.parametrize("query,found", [("Robin Tan", False), ("Northwind", True)])
+def test_an_export_that_was_not_read_is_named_never_a_no_hit(tmp_path, arrange, why, query, found):
+    root = make_repo(tmp_path)
+    arrange(root)
+    report = rl.search(root, [query])
+    src, term = linkedin(report), report["terms"][0]
+    assert (src["missing"], src["files"], src["rows"], src["not_read"]) == (True, 0, 0, why)
+    assert bool(term["hit_count"]) is found
+    assert f"NOT READ: {rl.CONNECTIONS_SOURCE} ({src['pattern']}: {why})" in term["citable_claim"]
+    assert f"{rl.CONNECTIONS_SOURCE} (0)" not in term["citable_claim"]
+
+
+def test_a_read_export_is_not_called_unread(tmp_path):
+    root = make_repo(tmp_path)
+    add_export(root)
+    report = rl.search(root, ["Nobody Here"])
+    assert linkedin(report)["not_read"] == "" and "NOT READ" not in report["terms"][0]["citable_claim"]
+
+
+def test_export_linked_from_the_sealed_folder_is_not_read(tmp_path):
+    root = make_repo(tmp_path)
+    sealed = root / "data" / "project-background" / "Connections.csv"
+    sealed.write_text(CSV_HEAD + CSV_ROWS, encoding="utf-8")
+    day = root / "data" / "linkedin-export" / "2026-12-01"
+    day.mkdir(parents=True)
+    (day / "Connections.csv").symlink_to(sealed)
+    report = rl.search(root, ["Robin Tan"])
+    assert report["terms"][0]["hit_count"] == 0 and linkedin(report)["missing"] is True
+    assert linkedin(report)["not_read"] == "the path leads outside the searched folders"
+
+
+def test_imports_as_part_of_the_tools_package():
+    """Without its own sys.path line, `import tools.records_lookup` cannot find warm_path."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run([sys.executable, "-c", "import tools.records_lookup"], cwd=REPO_ROOT,
+                          env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

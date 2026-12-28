@@ -43,7 +43,7 @@ from pathlib import Path
 # one-source-of-truth). contact_finder.py lives in tools/, so exa_search is an
 # importable sibling; it has no import-time side effects.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from exa_search import _load_dotenv, result_list  # noqa: E402
+from exa_search import _load_dotenv, no_list_error, result_list  # noqa: E402
 
 EXA_ENDPOINT = "https://api.exa.ai/search"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -366,7 +366,7 @@ def exa_search(query: str, api_key: str, num: int, timeout: int = 45):
                 payload = json.loads(resp.read().decode("utf-8"))
             hits = result_list(payload)
             if hits is None:
-                return [], "Exa answer has no list of objects under \"results\""
+                return [], no_list_error(payload, api_key, 200)
             return hits, None
         except urllib.error.HTTPError as e:
             if e.code == 429 and attempt == 0:

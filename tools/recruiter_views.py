@@ -66,7 +66,8 @@ LEDGER = Path(os.environ.get(
 STATUSES = ("new", "no-jobs", "roles-found", "pitched", "skip")
 AGENCY_INDUSTRIES = ("staffing and recruiting",)
 FILE_LABELS = {"job-pipeline.md": "pipeline", "networking.md": "networking",
-               "job-todos.md": "todos", "inbox.md": "inbox", "outreach-log.md": "outreach-log"}
+               "job-todos.md": "todos", "inbox.md": "inbox", "outreach-log.md": "outreach-log",
+               "Connections.csv": records_lookup.CONNECTIONS_SOURCE}
 COLUMNS = ("Viewed", "Company", "Kind", "Industry", "Records", "Status", "Note", "Logged")
 HEADER = "| " + " | ".join(COLUMNS) + " |\n|" + "---|" * len(COLUMNS)
 PREAMBLE = (
@@ -142,7 +143,8 @@ def records_for(company: str, root: Path) -> str:
         labels.append("dossier")
     if mentions:
         labels.append(f"named in {mentions} other dossier(s)")
-    return ", ".join(dict.fromkeys(labels)) or "none"
+    unread = any(s.get("not_read") for s in report["scope"]["sources"])
+    return ", ".join(dict.fromkeys(labels)) or ("none (LinkedIn export not read)" if unread else "none")
 
 
 def atomic_write(path: Path, content: str) -> None:

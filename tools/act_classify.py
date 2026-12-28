@@ -441,7 +441,11 @@ def detect_stale_routed(content: str, repo_root: Path) -> dict | None:
             sender_domain == d or sender_domain.endswith("." + d)
             for d in TRANSACTIONAL_SENDER_DOMAINS
         )
-        if domain_hit or NOTIFICATION_SUBJECT_RE.search(subject):
+        if not domain_hit and NOTIFICATION_SUBJECT_RE.search(subject):
+            # The subject alone is not proof: a person can write one too. Not stale by any rule,
+            # so the mail goes to the approval table and its file stays (3518.F4).
+            return None
+        if domain_hit:
             return {
                 "reason": "transactional_notification",
                 "detail": sender_domain or (subject[:50] or "automated notification"),
