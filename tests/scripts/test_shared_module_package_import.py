@@ -84,6 +84,7 @@ TOOLS = (
     "check_zsh_word_split",
     "check_zuora_principal_title",
     "context_file_audit",
+    "correction_scan",
     "daily_stoic",
     "design_write",
     "dossier_freshness",

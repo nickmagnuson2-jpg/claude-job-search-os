@@ -40,11 +40,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-import codex_verify  # resolve_binary
-import fact_candidates  # which messages are the owner's
-import memory_frontmatter
-import run_metrics  # which of them are private
-from hook_runtime import claude_project_dir
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codex_verify  # noqa: E402  (resolve_binary)
+import fact_candidates  # noqa: E402  (which messages are the owner's)
+import memory_frontmatter  # noqa: E402
+import run_metrics  # noqa: E402  (which of them are private)
+from hook_runtime import claude_project_dir  # noqa: E402
 
 STORE_REL = Path("output") / "correction-scan" / "proposals.jsonl"
 MODEL = "sonnet"
