@@ -237,12 +237,13 @@ def test_run_invocation_uses_no_shell_and_stops_at_the_first_failure(tmp_path):
     (tools / "todo_write.py").write_text(
         "import sys, pathlib\n"
         "pathlib.Path(sys.argv[1]).write_text(sys.argv[2])\n"
-        "print('{\"status\": \"ok\", \"action\": \"added\"}')\n")
+        "print('{\"status\": \"ok\", \"action\": \"added\", \"stored\": true}')\n")
     (tools / "act_apply.py").write_text("import sys; sys.exit(3)\n")
     cmd = ('python3 tools/todo_write.py first "x; touch pwned" && python3 tools/act_apply.py '
            '&& python3 tools/todo_write.py third y')
-    proc = apply.run_invocation(cmd, tmp_path)
-    assert proc.returncode == 3
+    results = apply.run_invocation(cmd, tmp_path, "b1", [])
+    assert [r["rc"] for r in results] == [0, 3, None]
+    assert [bool(r["reason"]) for r in results] == [False, True, True]
     assert (tmp_path / "first").read_text() == "x; touch pwned"
     assert not (tmp_path / "pwned").exists()
     assert not (tmp_path / "third").exists()
@@ -254,8 +255,8 @@ def test_run_invocation_passes_only_the_parsed_env(tmp_path, monkeypatch):
     (tools / "todo_write.py").write_text(
         "import os, pathlib\npathlib.Path('enc').write_text(os.environ.get('PYTHONIOENCODING',''))\n")
     monkeypatch.setenv("PYTHONIOENCODING", "latin-1")
-    proc = apply.run_invocation("PYTHONIOENCODING=utf-8 python3 tools/todo_write.py", tmp_path)
-    assert proc.returncode == 0
+    results = apply.run_invocation("PYTHONIOENCODING=utf-8 python3 tools/todo_write.py", tmp_path, "b1", [])
+    assert [r["rc"] for r in results] == [0]
     assert (tmp_path / "enc").read_text() == "utf-8"
 
 
