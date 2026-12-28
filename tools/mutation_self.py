@@ -350,8 +350,9 @@ def cmd_run(a) -> dict:
              "engine_sha256": _sha(engine_bytes), "target_tree": str(target_tree),
              "target_sha256_before": _sha(target_blob), "trees_dir": str(trees),
              "backup_dir": str(backup), "argv": argv[1:], "started": _now()}
-        engine_exit, stdout = _run_engine(argv, target_tree, _engine_env(target_tree, backup),
-                                          run_dir)
+        # The target tree is detached, so the engine cannot name the branch in its result row.
+        env = {**_engine_env(target_tree, backup), "MUTATION_RESULT_BRANCH": a.branch}
+        engine_exit, stdout = _run_engine(argv, target_tree, env, run_dir)
         after = (target_tree / TARGET_REL).read_bytes() if target.is_file() else b""
         stranded = sorted(str(p) for p in [*backup.rglob("*" + BACKUP_SUFFIX),
                                             *target_tree.rglob("*" + BACKUP_SUFFIX)])

@@ -2442,6 +2442,44 @@ def run_identity(target: Path, original: str, test_files: list,
     return commit, blobs
 
 
+# One row per finished run that tried a break, in the main checkout (output/ is gitignored and
+# backed up). What a FIRST run missed was kept nowhere: the records saved for landing are
+# written after the tests were repaired. Nothing reads a row to decide whether a run may start (swarm 122726 S10).
+RESULT_ROWS = Path("output") / "analysis" / "mutation-runs" / "results.jsonl"
+RESULT_ROWS_ENV = "MUTATION_RESULT_ROWS"        # tests/conftest.py: a throwaway file
+# The branch a run measures, from a starter whose copy of the tree is detached: run_in_worktree,
+# and the driver that tests this file. main() takes it out of the environment, so the tests
+# never inherit it.
+RESULT_BRANCH_ENV = "MUTATION_RESULT_BRANCH"
+
+
+def add_result_row(result: dict, branch: str | None) -> None:
+    """Append `result`'s counts as one JSON line, or nothing when the run tried no break: a
+    reader takes a file's first row as its first run. A row that cannot be written is said on
+    stderr and changes neither the result nor the exit code."""
+    missed, allowed, timed_out = result["survived"], result["allowlisted"], result["timed_out"]
+    tried = result["killed"] + missed + allowed + timed_out
+    if not tried:
+        return
+    row = {"started_at": result["started_at"],
+           "ended_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+           "branch": branch, "commit": result["run_commit"], "target": result["target"],
+           "scope": result["scope"]["mode"], "status": result["status"],
+           "tried": tried, "missed": missed,
+           "missed_list": [{"key": e["key"], "line": e["line"]} for e in result["survivors"]],
+           "allowlisted": allowed, "timed_out": timed_out, "unfinished": result["unfinished"]}
+    path = Path(os.environ.get(RESULT_ROWS_ENV)
+                or Path(vault_paths.main_checkout(REPO_ROOT)) / RESULT_ROWS)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # One unbuffered write in append mode, so two runs ending together keep both rows.
+        with path.open("ab", buffering=0) as f:
+            f.write((json.dumps(row) + "\n").encode("utf-8"))
+    except OSError as e:
+        print(f"mutation_check: no result row written to {path}: {e}", file=sys.stderr,
+              flush=True)
+
+
 def _env_without_git() -> dict[str, str]:
     """The environment minus GIT_*. An inherited GIT_DIR (a hook, a caller's override)
     would make `git worktree add HEAD` read another checkout's HEAD (Grok 214344b883 F2)."""
@@ -2528,7 +2566,7 @@ def _run_forwarding_signals(cmd: list[str], cwd: str, env: dict) -> int:
             signal.signal(s, handler)
 
 
-def run_in_worktree(argv: list[str], args) -> int:
+def run_in_worktree(argv: list[str], args, branch: str | None = None) -> int:
     """Run this tool in a throwaway linked worktree from HEAD, then remove it (2026-10-27:
     the refusal used to print these steps for the caller to do by hand)."""
     try:
@@ -2555,7 +2593,8 @@ def run_in_worktree(argv: list[str], args) -> int:
     try:
         # MUTATION_REPO_ROOT is pinned to the new worktree: inherited, it would point the
         # child back at the caller's tree and mutate it in place after all.
-        env = {**git_env, "MUTATION_REPO_ROOT": str(wt), IN_WORKTREE_CHILD_ENV: str(wt)}
+        env = {**git_env, "MUTATION_REPO_ROOT": str(wt), IN_WORKTREE_CHILD_ENV: str(wt),
+               RESULT_BRANCH_ENV: branch or ""}
         # The --cache store stays in the CALLER'S tree (S5, 2026-11-25): in the temp
         # worktree it was deleted at exit, so a second run of the same HEAD replayed
         # nothing (hits 0 on every --in-worktree record that day). cache_dir() returns
@@ -2920,8 +2959,9 @@ def main() -> int:
     # Imported here, not at the top: design_checklist imports this module as a library, and
     # a fake main checkout in test_land_branch carries only the files that import needs.
     import swarm_events
-    ended = swarm_events.end_refusal(REPO_ROOT, swarm_events.branch_of(REPO_ROOT),
-                                     "mutation_check")
+    here = swarm_events.branch_of(REPO_ROOT)
+    branch = os.environ.pop(RESULT_BRANCH_ENV, None) or here      # for the result row
+    ended = swarm_events.end_refusal(REPO_ROOT, here, "mutation_check")
     if ended:
         print(json.dumps({"status": "error", "code": "swarm_ended", "message": ended}))
         return 1
@@ -2941,7 +2981,7 @@ def main() -> int:
         if refusal:
             print(json.dumps({"status": "error", **refusal}))
             return 1
-        return run_in_worktree(sys.argv[1:], args)
+        return run_in_worktree(sys.argv[1:], args, branch)
 
     target = _under_root(args.target)
     if not target.exists():
@@ -3605,6 +3645,7 @@ def main() -> int:
         # "status": "ok" while exiting 2 (simplify.md #8, found 2026-10-28).
         if hard_fail and result["status"] == "ok":
             result["status"] = "strict_failed"
+    add_result_row(result, branch)
     print(json.dumps(result, indent=2))
     return 2 if hard_fail else 0
 

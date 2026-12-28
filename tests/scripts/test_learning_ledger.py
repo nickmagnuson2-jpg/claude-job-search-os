@@ -417,7 +417,7 @@ def test_summary_json_drops_the_records(tmp_path, capsys):
     mem.mkdir()
     assert _ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--json", "--summary"]) == 0
     out = _json.loads(capsys.readouterr().out)
-    assert set(out) == {"total", "lanes", "due_total", "absent"}   # S6 11-29b: absent lanes named
+    assert set(out) == {"total", "lanes", "due_total", "absent", "retired"}   # absent and retired lanes named
     assert _ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--json"]) == 0
     assert "records" in _json.loads(capsys.readouterr().out)
 
@@ -1061,43 +1061,47 @@ def test_the_snapshot_plist_runs_snapshot_and_is_optional():
     assert plistlib.loads(text.encode())["Label"] == "com.nickmagnuson.jobsearch.learning-snapshot"
 
 
-# --- L3 unit 9 (swarm 120226): the detector lane, read-only, from the newest dated file. ---
+# --- S5 (swarm 122726, Q250): the detector lane is retired, named as such and never read. ---
 
-def _detector_file(root, day, fires):
-    d = root / "output" / "detector-runs"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{day}.json").write_text(_json.dumps({"date": day, "fires": fires}), encoding="utf-8")
-
-
-def test_the_detector_lane_reads_the_newest_file_and_is_never_due(tmp_path):
+def _ledger_root(tmp_path, *, runs):
+    """A root with or without the folder the retired lane once read, holding one valid report."""
     mem = tmp_path / "mem"
     mem.mkdir()
-    fire = {"rule": "feedback_a.md", "session": "s1", "line": "x", "match": "x",
-            "occurrences_before": 1, "key": "k1"}
-    _detector_file(tmp_path, "2026-11-30", [fire])
-    _detector_file(tmp_path, "2026-12-01", [fire, dict(fire, key="k2")])
-    report = ll.collect(tmp_path, mem)
-    lane = report["lanes"]["detector"]
-    assert lane["records"] == 2 and lane["due"] == 0 and lane["open"] == 2
-    rec = [r for r in report["records"] if r["lane"] == "detector"][0]
-    assert rec["when"] == "2026-12-01" and "proposed" in rec["evidence"]
-    assert rec["ref"].startswith("feedback_a.md:")
+    if runs:
+        d = tmp_path / "output" / "detector-runs"
+        d.mkdir(parents=True)
+        (d / "2026-12-01.json").write_text(_json.dumps(
+            {"date": "2026-12-01", "fires": [{"rule": "feedback_a.md", "session": "s1",
+                                              "match": "x", "key": "k1"}]}), encoding="utf-8")
+    return mem
 
 
-def test_no_detector_folder_is_an_absent_lane(tmp_path):
-    mem = tmp_path / "mem"
-    mem.mkdir()
-    assert "detector" in ll.collect(tmp_path, mem)["absent"]
+@pytest.mark.parametrize("runs", [False, True], ids=["no-folder", "folder-with-a-report"])
+def test_the_retired_lane_is_neither_read_nor_absent(tmp_path, runs):
+    report = ll.collect(tmp_path, _ledger_root(tmp_path, runs=runs))
+    assert report["retired"] == ["detector"]
+    assert "detector" not in report["absent"]
+    assert "detector" not in report["lanes"]
+    assert report["total"] == 0 and report["records"] == []
 
 
-def test_an_unreadable_newest_detector_file_is_a_defect_record_not_a_crash(tmp_path):
-    mem = tmp_path / "mem"
-    mem.mkdir()
-    d = tmp_path / "output" / "detector-runs"
-    d.mkdir(parents=True)
-    (d / "2026-12-01.json").write_text("{not json", encoding="utf-8")
-    recs = [r for r in ll.collect(tmp_path, mem)["records"] if r["lane"] == "detector"]
-    assert len(recs) == 1 and "defect" in recs[0]["evidence"] and recs[0]["due"] is False
+@pytest.mark.parametrize("flags", [["--json", "--summary"], ["--json"]],
+                         ids=["summary", "full"])
+def test_the_json_output_names_the_retired_lane(tmp_path, capsys, flags):
+    mem = _ledger_root(tmp_path, runs=False)
+    assert ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), *flags]) == 0
+    assert _json.loads(capsys.readouterr().out)["retired"] == ["detector"]
+
+
+def test_the_text_output_names_the_retired_lane(tmp_path, capsys):
+    mem = _ledger_root(tmp_path, runs=False)
+    assert ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path)]) == 0
+    rows = [x.split() for x in capsys.readouterr().out.splitlines() if x.startswith("detector")]
+    assert rows == [["detector", "retired"]]
+
+
+def test_no_lane_is_both_live_and_retired():
+    assert not set(ll.ALL_LANES) & set(ll.RETIRED_LANES)
 
 
 # --- Fable 2260.F1 (P0, regression of 291092bb): the markdown dispose path writes the
@@ -1264,12 +1268,6 @@ def test_read_sidecar_skips_a_line_that_is_not_json(tmp_path):
     _sidecar(tmp_path).parent.mkdir(parents=True)
     _sidecar(tmp_path).write_text("not json\n" + _json.dumps(d) + "\n", encoding="utf-8")
     assert ll.read_sidecar(tmp_path) == {("swarm-lessons", "output/lessons-1129b/a.md#1", "abc"): d}
-
-
-def test_a_present_detector_dir_is_not_absent(tmp_path):
-    mem = tmp_path / "mem"; mem.mkdir()
-    (tmp_path / ll.DETECTOR_DIR_REL).mkdir(parents=True)
-    assert "detector" not in ll.absent_lanes(tmp_path, mem)
 
 
 # ---------------------------------------------------------------- the given roots, not the checkout

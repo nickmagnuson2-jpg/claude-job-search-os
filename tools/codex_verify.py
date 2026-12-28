@@ -265,7 +265,9 @@ MODELS: dict[str, Model] = {
     # neither codex nor grok reached from their own targets. Read-only like grok: --print
     # cannot write, so it reports on stdout and we write the file.
     "fable": Model(
-        argv=["claude", "-p", "--model", "claude-fable-5-1"],
+        # A review rarely pauses for over 5 minutes, and one-hour cache writes cost more.
+        argv=["claude", "-p", "--model", "claude-fable-5-1",
+              "--settings", '{"promptCacheTtl": "5m"}'],
         prompt_via="stdin", report_via="stdout", family="anthropic", image_via="path"),
 }
 

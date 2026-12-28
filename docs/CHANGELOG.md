@@ -12,6 +12,10 @@ Forked from raphaotten/claude-interview-coach (MIT / CC BY 4.0).
   themselves: `memory/promotion-backlog.md` is not renewed, no "Memory refresh" to-do is made, and
   no work item is opened when a repaired problem returns. `scan_promotion_candidates.py --mode cron`
   still does all three by hand.
+- **The nightly job `detector-scan` is retired**; its plist is in `tools/launchd/disarmed/`. Nothing
+  read its report. `learning_ledger.py` no longer reads a detector lane and lists it under `retired`
+  instead of `absent`. `detector_run.py` can still be run by hand, and `detector_probe.py` stays
+  because a promotion uses it to test a signature.
 - **`promotion_schema.py reach`** runs in the Monday step of `/standup`; `--memory-dir` is optional.
 - **Merged:** `outreach_monthly_series.py` is `outreach_reply_split.py --monthly`;
   `example_only_probe.py` is `finding_write.py example-only`; `learning_ledger.py dispose` has one

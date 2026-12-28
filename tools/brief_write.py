@@ -8,6 +8,16 @@ standing rule of 2026-11-28 is that every governed state gets a codified writer.
 
 WHAT IT DOES. Each subcommand builds a candidate brief from fields, runs brief_check on it,
 and writes it only when the check passes:
+  new FILE --input FILE          make a brief that does not exist yet (next item c2f49db09d4d,
+                                 2026-12-27: each planning session wrote its own script). The
+                                 input is markdown: the brief without the parts the template
+                                 owns. The command adds those from the template: the paragraph on
+                                 values by file under the title, 'Rules for every session' before
+                                 '## Sections', the Workarounds line of a section that has none,
+                                 and Org work and Close-out at the end. An input that brings its
+                                 own copy of one of them is refused. brief_check problems of the
+                                 text refuse the write; the review, lesson and retro gates belong
+                                 to the launch and are printed as launch_gates.
   set-field FILE FIELD VALUE     Organizer, Standby org, Needs Nick or Org address; the line
                                  must exist exactly once. Text after the value is kept.
                                  A new Organizer is a handover: refused while the outgoing
@@ -44,6 +54,12 @@ THE CHECKS, in order, each a refusal that leaves the file byte-identical:
     no function returning the covering families; that refactor is filed for its owner.
   * any unfilled '<...>' placeholder in a value.
 
+THE RECORD. Each write adds {at, command, sha256} of the whole text to brief-writes.jsonl beside
+the brief, before the text is written, so a crash can leave a row without a text and never a text
+without its row. recorded(brief) is the one reader. An edit of a text that is not recorded (made
+by hand, or older than this record) is written and not recorded: otherwise one small edit would
+turn a hand-made brief into a recorded one.
+
 WHICH LEDGER. Review coverage is read from the MAIN checkout's ledger
 (vault_paths.main_checkout of launch_swarm.LEDGER_ROOT), so a run from a linked worktree
 sees the same review rows as a run from main.
@@ -62,11 +78,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -95,6 +113,9 @@ SECTION_ID_RE = re.compile(r"[SL]\d+")
 PIPE_REASON = ("brief_check splits a backlog row on every '|', escaped ('\\|') or not, so a pipe "
                "breaks the row (the org 9f break); a section heading is split at '| moves:', so a pipe "
                "in a title or moves is refused too; write 'or' or '/' instead")
+RECORD = "brief-writes.jsonl"
+VALUES_LINE_START = "Values reach commands only by file:"
+TEMPLATE_BLOCKS = ("Rules for every session", "Org work", "Close-out: run metrics")
 MISSING_REVIEW_RE = re.compile(r"^no \w+ review \(family (\w+)\)")
 
 
@@ -262,6 +283,79 @@ def edit_section(text: str, a, replace: bool) -> str:
     return "\n".join(lines[:start] + new + lines[stop:])
 
 
+def compose(source: str, template: str) -> str:
+    """The brief text: the input plus the parts the template owns, copied and never retyped."""
+    template = _ls._strip_comments(template)
+    # A line in a code block is an example, as in parse_brief (Codex r1 F2).
+    masked = _ls._blank_fenced("\n".join(_masked_lines(source))).split("\n")
+    own = [f"## {h}" for h in TEMPLATE_BLOCKS if any(ln.rstrip() == f"## {h}" for ln in masked)]
+    own += [VALUES_LINE_START] if any(ln.startswith(VALUES_LINE_START) for ln in masked) else []
+    if own:
+        raise WriteError("template_part", f"the input holds {', '.join(repr(x) for x in own)}; the template "
+                         "owns these parts and this command adds them, so take them out of the input")
+    values = next((ln for ln in template.split("\n") if ln.startswith(VALUES_LINE_START)), None)
+    workarounds = _ls._field(template, "Workarounds")
+    blocks = {h: _ls._h2_block(template, h).strip() for h in TEMPLATE_BLOCKS}
+    if not values or not workarounds or not all(blocks.values()):
+        raise WriteError("bad_template", "the template lacks a part this command copies: the values "
+                         "paragraph, a Workarounds line, or one of " + ", ".join(TEMPLATE_BLOCKS))
+    lines = source.split("\n")
+    titles = [i for i, ln in enumerate(masked) if ln.startswith("# ")]
+    if len(titles) != 1:
+        raise WriteError("no_match" if not titles else "duplicate",
+                         "the input needs exactly one '# ' title line and has " + ("more than one" if titles else "none"))
+    s, end = _h2_span(masked, "Sections")
+    if titles[0] > s:
+        raise WriteError("no_match", "the '# ' title line must stand above '## Sections'")
+    heads = [i for i in range(s + 1, end) if _ls.SECTION_RE.match(masked[i])]
+    for start, stop in reversed(list(zip(heads, heads[1:] + [end]))):   # from the end: indices stay valid
+        if _ls._field("\n".join(masked[start:stop]), "Workarounds"):
+            continue
+        while not lines[stop - 1].strip():
+            stop -= 1
+        lines.insert(stop, f"- **Workarounds:** {workarounds}")
+    block = lambda h: ["## " + h, "", *blocks[h].split("\n"), ""]  # noqa: E731
+    lines[s:s] = block(TEMPLATE_BLOCKS[0])
+    lines[titles[0] + 1:titles[0] + 1] = ["", values]
+    text = "\n".join(lines).rstrip() + "\n\n" + "\n".join(block(TEMPLATE_BLOCKS[1]) + block(TEMPLATE_BLOCKS[2]))
+    return text.rstrip() + "\n"
+
+
+# ---- the record --------------------------------------------------------------------------
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def record(path: Path, text: str, command: str) -> None:
+    """One row for a text a writer is about to put at `path`. The caller holds the brief's lock."""
+    row = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "command": command,
+           "brief": path.name, "sha256": _sha(text)}
+    with open(path.parent / RECORD, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def _recorded_hashes(path: Path) -> list[str]:
+    """The hashes recorded for this brief, oldest first. A line that is no JSON object proves
+    nothing and is passed over."""
+    log, out = path.parent / RECORD, []
+    for line in log.read_text(encoding="utf-8").splitlines() if log.is_file() else []:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("brief") == path.name:
+            out.append(row.get("sha256"))
+    return out
+
+
+def recorded(path: Path) -> bool:
+    """True when the text now on disk is the last one a writer recorded for this brief. A hand edit
+    after that write is not recorded, also one that restores an older text."""
+    path = Path(path).resolve()
+    return path.is_file() and _recorded_hashes(path)[-1:] == [_sha(path.read_text(encoding="utf-8"))]
+
+
 # ---- checks ------------------------------------------------------------------------------
 
 def _org(text: str) -> str:
@@ -291,24 +385,34 @@ def _review_state(text: str, path: Path) -> tuple[set, list]:
     return missing, unknown
 
 
-def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
-    """Run brief_check on both texts; raise WriteError on a new problem or an unflagged
-    review void. Returns the old problems and the voided families."""
+@contextmanager
+def _candidate(path: Path, text: str):
+    """`text` as a temp file beside the brief, so brief_check sees the real folder."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".brief_write-", suffix=".md")
     cand = Path(tmp)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(new)
-        with tempfile.TemporaryDirectory() as empty:
-            root = Path(empty)
-            # The review lines an empty ledger produces are the same on both sides; drop them
-            # (review_check's own output, so no copy of its wording lives here).
-            old_rev, new_rev = review_check(old, root, path.resolve()), review_check(new, root, cand.resolve())
-            before = [p for p in brief_check(path, _org(old), ledger_root=root) if p not in old_rev]
-            after = [p.replace(str(cand.resolve()), str(path.resolve())).replace(str(cand), str(path))
-                     for p in brief_check(cand, _org(new), ledger_root=root) if p not in new_rev]
+            fh.write(text)
+        yield cand
     finally:
         cand.unlink(missing_ok=True)
+
+
+def _named(problems: list, cand: Path, path: Path) -> list:
+    return [p.replace(str(cand.resolve()), str(path)).replace(str(cand), str(path)) for p in problems]
+
+
+def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
+    """Run brief_check on both texts; raise WriteError on a new problem or an unflagged
+    review void. Returns the old problems and the voided families."""
+    with _candidate(path, new) as cand, tempfile.TemporaryDirectory() as empty:
+        root = Path(empty)
+        # The review lines an empty ledger produces are the same on both sides; drop them
+        # (review_check's own output, so no copy of its wording lives here).
+        old_rev, new_rev = review_check(old, root, path.resolve()), review_check(new, root, cand.resolve())
+        before = [p for p in brief_check(path, _org(old), ledger_root=root) if p not in old_rev]
+        after = _named([p for p in brief_check(cand, _org(new), ledger_root=root) if p not in new_rev],
+                       cand, path)
     fresh = [p for p in after if p not in set(before)]
     if fresh:
         raise WriteError("new_problems", "the edit adds the brief_check problem(s) in new_problems; nothing written",
@@ -330,18 +434,23 @@ def checked(path: Path, old: str, new: str, void_reviews: bool) -> dict:
     return {"old_problems": before, "voided_reviews": voided, "review_coverage_unknown": unknown}
 
 
-def apply(path: Path, edit, void_reviews: bool) -> dict:
+def apply(path: Path, edit, void_reviews: bool, command: str = "edit") -> dict:
     # Resolved first, so the current file and the candidate (mkstemp returns an absolute path)
     # name the same parent in brief_check's strings (Fable r2 F1).
     path = Path(path).resolve()
     if not path.is_file():
-        raise WriteError("not_found", f"{path} is not an existing file; this writer never creates a brief")
+        raise WriteError("not_found", f"{path} is not an existing file; make a brief with the new command")
     seen = {}
 
     def transform(text: str) -> str:
         new = edit(text)
         seen.update(checked(path, text, new, void_reviews) if new != text
                     else {"old_problems": [], "voided_reviews": [], "review_coverage_unknown": []})
+        # Any earlier row counts here, not only the last: a crash between the row and the text
+        # leaves the old text on disk, and the same edit must be able to run again.
+        seen["recorded"] = _sha(text) in _recorded_hashes(path)
+        if new != text and seen["recorded"]:
+            record(path, new, command)
         return new
 
     try:
@@ -352,6 +461,42 @@ def apply(path: Path, edit, void_reviews: bool) -> dict:
         raise WriteError("concurrent_modification", str(e)) from None
     return {"status": "ok", "file": str(path), "changed": res["changed"],
             "attempts": res["attempts"], **seen}
+
+
+def new_brief(path: Path, source: Path) -> dict:
+    path, source = Path(path).resolve(), Path(source)
+    if not source.is_file():
+        raise WriteError("not_found", f"the input {source} is not an existing file")
+    if not path.parent.is_dir():
+        raise WriteError("not_found", f"{path.parent} is not an existing folder; create it with its {_ls.NEEDS_FILE}")
+    text = compose(source.read_text(encoding="utf-8"), _ls.TEMPLATE.read_text(encoding="utf-8"))
+    seen = {}
+
+    def transform(current: str) -> str:
+        if current or path.exists():
+            raise WriteError("exists", f"{path} is there already; edit it with the other commands")
+        with _candidate(path, text) as cand:
+            root = _ls.repo_root_of(path, _ledger_root())
+            # A wrong Fixes lesson line is a fault of this text, not of the launch (Grok r1 F1).
+            lessons = [p for p in _ls.lesson_problems(cand, root)
+                       if not p.partition(": ")[2].startswith(f"'- **{_ls.FIXES_LESSON_FIELD}:**")]
+            gates = review_check(text, _ledger_root(), cand.resolve()) + lessons + _ls.retro_problems(cand, root)
+            problems = [p for p in brief_check(cand, _org(text), ledger_root=_ledger_root()) if p not in gates]
+            seen["launch_gates"] = _named(gates, cand, path)
+            problems = _named(problems, cand, path)
+        if problems:
+            raise WriteError("new_problems", "brief_check refuses this text; nothing written", new_problems=problems)
+        record(path, text, "new")
+        return text
+
+    try:
+        atomic_update(path, transform, timeout=LOCK_TIMEOUT_S)
+    except LockTimeout as e:
+        raise WriteError("lock_timeout", str(e)) from None
+    except ConcurrentModification as e:
+        raise WriteError("concurrent_modification", str(e)) from None
+    return {"status": "ok", "file": str(path), "sha256": _sha(text),
+            "sections": len(_ls.parse_brief(text).sections), "recorded": True, **seen}
 
 
 def _ref_exists(ref: str, root: Path) -> bool:
@@ -400,7 +545,7 @@ def amend(path: Path, section: str, field: str, new: str, ref: str) -> dict:
 # ---- CLI ---------------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Edit an overnight-swarm brief through brief_check.")
+    ap = argparse.ArgumentParser(description="Make or edit an overnight-swarm brief through brief_check.")
     sub = ap.add_subparsers(dest="command", required=True)
     sf = sub.add_parser("set-field")
     sf.add_argument("file")
@@ -425,6 +570,9 @@ def main(argv: list[str] | None = None) -> int:
     am.add_argument("file")
     for f in ("section", "field", "new", "ref"):
         am.add_argument(f"--{f}", required=True)
+    nb = sub.add_parser("new")
+    nb.add_argument("file")
+    nb.add_argument("--input", required=True)
     a = ap.parse_args(argv)
     edits = {
         "set-field": lambda t: (set_organizer(t, a.value, Path(a.file).resolve())
@@ -436,7 +584,8 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         result = (amend(Path(a.file), a.section, a.field, a.new, a.ref) if a.command == "amend"
-                  else apply(Path(a.file), edits[a.command], a.void_reviews))
+                  else new_brief(Path(a.file), Path(a.input)) if a.command == "new"
+                  else apply(Path(a.file), edits[a.command], a.void_reviews, a.command))
     except WriteError as e:
         print(json.dumps({"status": "error", "code": e.code, "message": str(e), **e.extra},
                          ensure_ascii=False))
