@@ -56,8 +56,9 @@ Override the directory with the `JOBSEARCH_LOCK_DIR` environment variable.
 
 These sidecars are never deleted -- deleting a lock file is itself a race (a
 second process can be mid-`open` on the inode you just unlinked). They are
-empty, bounded in number by the number of distinct files ever locked, and live
-in a cache dir, so they cost nothing. `flock` is released by the kernel when
+empty, and there is one per distinct path ever locked, so a caller that locks
+new temporary paths on every run fills the directory for good: tests/conftest.py
+gives test runs a directory of their own. `flock` is released by the kernel when
 the holding process exits or crashes, so there is no such thing as a stale lock
 here and no PID-file cleanup logic is needed.
 
