@@ -220,6 +220,11 @@ def test_extract_name_with_many_hyphenated_parts_ends_quickly(name, slug):
     ("https://www.linkedin.com/in/%E5%B0%8F%E6%98%8E", "小明"),
     ("https://www.linkedin.com/in/jane-smith%2D26920336", "jane smith"),
     ("https://www.linkedin.com/company/acme", ""),
+    # Every id at the end goes, an id-like word before the name stays.
+    ("https://www.linkedin.com/in/jane-smith-1a2b3c-26920336", "jane smith"),
+    ("https://www.linkedin.com/in/26920336-jane-smith", "26920336 jane smith"),
+    ("https://www.linkedin.com/in/jane-smith-abc", "jane smith abc"),
+    ("https://www.linkedin.com/in/26920336", ""),
 ])
 def test_slug_from_url_decodes_and_folds(url, slug):
     assert cf.slug_from_url(url) == slug

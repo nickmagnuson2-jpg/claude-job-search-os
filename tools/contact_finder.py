@@ -99,11 +99,9 @@ def slug_from_url(url: str) -> str:
     m = re.search(r"linkedin\.com/in/([^/?#]+)", (url or "").lower())
     if not m:
         return ""
-    # Trim trailing "-<hexish id>" segment (e.g. jane-doe-26920336).
-    parts = urllib.parse.unquote(m.group(1)).split("-")
-    while parts and re.fullmatch(r"[0-9a-f]{4,}", parts[-1]):
-        parts.pop()
-    return " ".join(_fold(p) for p in parts)
+    # Trim trailing "-<hexish id>" segments (e.g. jane-doe-26920336).
+    slug = re.sub(r"(?:(?:^|-)[0-9a-f]{4,})+\Z", "", urllib.parse.unquote(m.group(1)))
+    return " ".join(_fold(p) for p in slug.split("-"))
 
 
 # Words people put before their name in a joined slug (thejanesmith).
