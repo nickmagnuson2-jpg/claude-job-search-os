@@ -50,7 +50,7 @@ CACHES = {"__pycache__", ".pytest_cache", ".mutation-cache"}
 # Name prefixes, never opened, copied or hashed. The OAuth stems are .gitignore's: a temp file or
 # a copy of a token holds the token too.
 SECRETS = (".env", ".secrets", "gmail_token", "gmail_credentials", "calendar_token",
-           "calendar_write_token")
+           "calendar_write_token", "linkedin-scanner", "session_cookie")
 MAIN_REF = "refs/remotes/origin/main"
 BACKUP_REF = "refs/remotes/origin/master"
 

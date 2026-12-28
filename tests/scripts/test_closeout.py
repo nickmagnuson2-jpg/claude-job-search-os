@@ -285,6 +285,7 @@ def test_refuses_while_a_swarm_window_is_open(repo, capsys, ends, is_open):
     "tools/gmail_token.json", "tools/gmail_token.json.tmp", "tools/gmail_token 2.json",
     "tools/gmail_credentials.json", "tools/calendar_token.json",
     "tools/calendar_write_token.json", "output/saved/gmail_token.json",
+    "tools/linkedin-scanner/src/cache/login.png", "output/saved/session_cookie.pkl",
     # Caches are not archived, but the removal deletes what is in them.
     "__pycache__/.env.local", "output/.pytest_cache/.secrets",
     "tools/.mutation-cache/gmail_token.json"])
@@ -303,12 +304,24 @@ def test_refuses_a_secrets_file_and_never_reads_it(repo, capsys, name):
         p.chmod(0o600)
 
 
-def test_every_credential_name_in_gitignore_is_a_secrets_name():
-    rules = [r.rstrip("/").rpartition("/")[2] for r in (ROOT / ".gitignore").read_text().splitlines()
-             if r and not r.startswith("#")]
-    names = [r for r in rules if re.search("token|credential|secret|cookie|passw|key|env", r, re.I)]
-    assert {".env", "gmail_token*", "calendar_token*"} <= set(names)
-    assert [n for n in names if not n.lower().startswith(closeout.SECRETS)] == []
+def test_every_credential_rule_in_gitignore_is_a_secrets_name():
+    """A rule counts when its own name or the comment above it names a credential: a folder rule
+    such as a scanner's cache says only in its comment that it holds a session cookie."""
+    found, comment, previous = [], "", ""
+    for line in (ROOT / ".gitignore").read_text().splitlines():
+        if line.startswith("#"):
+            comment = (comment if previous.startswith("#") else "") + line
+        elif not line:
+            comment = ""
+        elif (re.search("token|credential|secret|cookie|passw|key|env", line, re.I)
+              or re.search("credential|cookie|oauth|passw|calendar.*token", comment, re.I)):
+            found.append(line)
+        previous = line
+    found.remove("tools/.gmail_state*")     # its comment says it: Gmail ids, not a credential
+    assert {".env", "tools/gmail_token*", "tools/calendar_token*",
+            "tools/linkedin-scanner/src/cache/"} <= set(found)
+    assert [f for f in found if not any(p.lower().startswith(closeout.SECRETS)
+                                        for p in Path(f).parts)] == []
 
 
 @pytest.mark.parametrize("target", ["folder", "file", "gone"])
