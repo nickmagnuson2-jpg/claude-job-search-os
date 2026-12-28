@@ -160,7 +160,7 @@ def test_a_slow_reading_does_not_make_a_finished_run_a_timeout(monkeypatch):
 
 
 @pytest.mark.parametrize("answer", [
-    OSError("no ps"), subprocess.TimeoutExpired("ps", 10), "", "garbage\n7 x y\n"])
+    OSError("no ps"), subprocess.TimeoutExpired("ps", 10), "", "garbage\n7 x\n"])
 def test_a_reading_without_an_answer_ends_nothing(monkeypatch, answer):
     def ps(cmd, **_):
         if isinstance(answer, Exception):
@@ -171,6 +171,27 @@ def test_a_reading_without_an_answer_ends_nothing(monkeypatch, answer):
 
 
 def test_the_memory_of_the_whole_group_is_added_up_and_no_other(monkeypatch):
+    """macOS compresses memory and ps then no longer counts it: 9 MB for a process that held 707
+    (2026-12-27). The larger of the two readings counts, for each process."""
     monkeypatch.setattr(mc.subprocess, "run", lambda cmd, **_: subprocess.CompletedProcess(
-        cmd, 0, "  7 2048\n  7 3072\n 77 9999999\n", ""))
+        cmd, 0, "  7 70 2048\n  7 71 3072\n 77 72 9999999\n", ""))
+    monkeypatch.setattr(mc, "_footprint_kb", {70: 0, 71: 0, 72: 0}.get)
     assert mc._group_memory_mb(7) == 5
+    monkeypatch.setattr(mc, "_footprint_kb", {70: 700 << 10, 71: 1024}.get)
+    assert mc._group_memory_mb(7) == 703
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is part of macOS")
+def test_the_footprint_is_the_memory_a_process_holds():
+    before = mc._footprint_kb(os.getpid())
+    held = bytearray(b"x") * (100 << 20)
+    assert 95 << 10 < mc._footprint_kb(os.getpid()) - before < 130 << 10, len(held)
+
+
+def test_a_process_without_a_footprint_reads_as_nothing(monkeypatch):
+    assert mc._footprint_kb(2 ** 31 - 1) == 0            # no such process
+
+    def no_library(name):
+        raise OSError(name)
+    monkeypatch.setattr(mc.ctypes, "CDLL", no_library)   # not macOS
+    assert mc._footprint_kb(os.getpid()) == 0

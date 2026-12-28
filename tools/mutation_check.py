@@ -69,6 +69,7 @@ import argparse
 import ast
 import atexit
 import contextlib
+import ctypes
 import fcntl
 import functools
 import hashlib
@@ -791,16 +792,29 @@ class _MemoryExceeded(Exception):
     """The process group held `args[0]` MB, more than its limit, and was ended."""
 
 
-def _group_memory_mb(pgid: int) -> int:
-    """Resident memory of a process group. 0 when ps gives no answer: the next reading or the
-    time limit decides then. A child that started its own session is not in the group."""
+def _footprint_kb(pid: int) -> int:
+    """The memory macOS charges to a process, compressed and swapped pages included. 0 for a
+    process that is gone and on a system without libproc."""
     try:
-        out = subprocess.run(["ps", "-axo", "pgid=,rss="], capture_output=True, text=True,
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    except OSError:
+        return 0
+    info = (ctypes.c_uint64 * 64)()      # struct rusage_info_v0; [9] is ri_phys_footprint
+    return info[9] // 1024 if lib.proc_pid_rusage(pid, 0, info) == 0 else 0
+
+
+def _group_memory_mb(pgid: int) -> int:
+    """Memory held by a process group. 0 when ps gives no answer: the next reading or the time
+    limit decides then. A child that started its own session is not in the group. The resident
+    size alone is not enough: it leaves out compressed pages (707 MB held read as 9 MB)."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pgid=,pid=,rss="], capture_output=True, text=True,
                              timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         return 0
     rows = (line.split() for line in out.splitlines())
-    return sum(int(row[1]) for row in rows if len(row) == 2 and row[0] == str(pgid)) // 1024
+    return sum(max(int(row[2]), _footprint_kb(int(row[1])))
+               for row in rows if len(row) == 3 and row[0] == str(pgid)) // 1024
 
 
 def _communicate(proc: subprocess.Popen, timeout: float, memory_limit_mb: int | None):
