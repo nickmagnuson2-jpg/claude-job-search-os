@@ -811,7 +811,9 @@ def _communicate(proc: subprocess.Popen, timeout: float, memory_limit_mb: int | 
     while True:
         left = deadline - time.monotonic()
         try:
-            return proc.communicate(timeout=max(0, min(MEMORY_READ_EVERY, left)))
+            # Never less than one interval: the reading may have used up the time, and a run
+            # that finished meanwhile is not a timeout. The limit can pass by one interval.
+            return proc.communicate(timeout=MEMORY_READ_EVERY)
         except subprocess.TimeoutExpired:
             if left <= MEMORY_READ_EVERY:
                 raise
@@ -3724,6 +3726,12 @@ def main() -> int:
         # "status": "ok" while exiting 2 (simplify.md #8, found 2026-10-28).
         if hard_fail and result["status"] == "ok":
             result["status"] = "strict_failed"
+    if timed_out:
+        causes = [f"signal {e['signal']}" if "signal" in e else e["ended_by"] for e in timed_out]
+        print("mutation_check: not measured, so not a pass (exit 2) until the code or the test "
+              "is changed; an allowlist entry does not cover it: "
+              + ", ".join(f"{e['key']} ({c})" for e, c in zip(timed_out, causes)),
+              file=sys.stderr, flush=True)
     add_result_row(result, branch)
     print(json.dumps(result, indent=2))
     return 2 if hard_fail else 0
