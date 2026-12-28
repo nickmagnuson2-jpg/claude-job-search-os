@@ -696,10 +696,13 @@ def test_the_lane_reads_the_jsonl_writer_file(tmp_path):
 
 
 def test_a_jsonl_line_that_does_not_parse_is_a_defect_record(tmp_path):
+    import os
     repo = tmp_path / "repo"
     d = repo / "output" / "lessons-1129b"
     d.mkdir(parents=True)
     (d / "lessons.jsonl").write_text("not json\n", encoding="utf-8")
+    t = 1795953600   # 2026-11-29T12:00 UTC: with the real clock this folder is a due one next November
+    os.utime(d / "lessons.jsonl", (t, t))
     recs = ll.read_swarm_lessons(repo, _mem_with(tmp_path))
     assert len(recs) == 1 and recs[0]["due"] is False
     assert "defect" in recs[0]["evidence"]
@@ -785,6 +788,29 @@ def test_F9_with_no_last_updated_line_the_fire_date_is_the_folder_date(tmp_path)
     t = 1764288000   # 2025-11-28 UTC: the year comes from the file's mtime
     os.utime(f, (t, t))
     assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == "2025-11-28"
+
+
+@pytest.mark.parametrize("folder,written,want", [
+    ("lessons-1231", "2026-12-31T20:00", "2026-12-31"),    # the same day
+    ("lessons-1231", "2027-01-01T00:30", "2026-12-31"),    # 16:30 on Dec 31, US Pacific time
+    ("lessons-1129b", "2027-01-02T12:00", "2026-11-29"),   # an old folder written again in January
+    ("lessons-1128", "2027-08-15T12:00", "2026-11-28"),    # and in August, nearer the next Nov 28
+    ("lessons-0102", "2027-01-02T00:30", "2027-01-02"),
+    ("lessons-0104", "2026-12-28T12:00", "2027-01-04"),    # a folder named 7 days ahead
+    ("lessons-0105", "2026-12-28T12:00", "2026-01-05"),    # 8 days ahead is last year's
+    ("lessons-0229", "2028-02-29T12:00", "2028-02-29"),
+    ("lessons-0229", "2030-06-01T12:00", "2028-02-29"),    # no Feb 29 in 2030 or 2029
+    ("lessons-0229", "2104-02-01T12:00", "2096-02-29"),    # 2100 is no leap year: the longest gap
+])
+def test_the_folder_year_is_the_newest_one_the_file_time_allows(tmp_path, folder, written, want):
+    """A folder name has no year. With the year of the file time alone, a December folder written
+    again in January was dated almost a year ahead."""
+    import datetime as dt
+    import os
+    repo = _swarm_repo(tmp_path, folder=folder, text="# Lessons\n\n1. **A lesson.** x\n")
+    t = dt.datetime.fromisoformat(written + "+00:00").timestamp()
+    os.utime(repo / "output" / folder / "S1-abc.md", (t, t))
+    assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == want
 
 
 def test_F9_a_folder_with_no_date_falls_back_to_empty(tmp_path):
