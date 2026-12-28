@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 
@@ -106,6 +107,8 @@ def row(root, company):
     (["target-add", "Acme", "--notes", "spring fair"], None),
     (["target-add", "Acme", "--lane", "lane-b", "--ats", "ashby", "--slug", "acme", "--outreach",
       "--role-filters", "ops, strategy"], None),
+    (["target-add", "Acme", "--role-filters", "strategy,ops"], None),
+    (["target-add", "Acme", "--ats", "ashby"], None),
     (["target-add", "Acme", "--notes", "Raised a round"], "Raised a round"),
     (["target-add", "Acme", "--notes", "spring fai"], "spring fai"),
     (["target-add", "Acme", "--lane", "lane"], "lane"),
@@ -132,6 +135,7 @@ def test_a_known_company_is_ok_only_when_its_row_holds_the_text(root, args, lost
         assert lost in out["message"] and out["stored"] is False
     else:
         assert code == 0 and out["status"] == "ok" and out["stored"] is (not dry), out
+        assert out["action"] == args[0]
 
 
 @pytest.mark.parametrize("outreach", [False, True])
@@ -140,6 +144,18 @@ def test_the_outreach_mark_counts_as_text_of_the_call(root, outreach):
     p.write_text(TARGETS.replace("outreach: true", "outreach: false"), encoding="utf-8")
     out, code = run(root, "act_apply.py", "target-add", "Acme", *(["--outreach"] if outreach else []))
     assert (code == 1) == outreach and (out.get("code") == "not_stored") == outreach
+
+
+@pytest.mark.parametrize("args,row", [
+    (["target-add", "Hooli"], {"name": "Hooli", "active": True, "outreach": False}),
+    (["target-reject", "Hooli"], {"name": "Hooli"}),
+], ids=["add", "reject"])
+def test_a_new_row_holds_only_the_given_fields(root, args, row):
+    assert run(root, "act_apply.py", *args)[1] == 0
+    doc = yaml.safe_load(data(root, "scan-targets.yaml"))
+    new = doc["companies" if args[0] == "target-add" else "rejected"][-1]
+    new.pop("date", None)
+    assert new == row
 
 
 # --- the stored field of each writer -------------------------------------------------------
@@ -224,6 +240,23 @@ def test_personal_todo_add_says_stored(tmp_path, monkeypatch, capsys):
                  "| --- | --- | --- |\n", encoding="utf-8")
     ptw.cmd_add(["water the plants"], p)
     assert json.loads(capsys.readouterr().out)["stored"] is True
+
+
+@pytest.mark.parametrize("script,name", [("todo_write.py", "job-todos.md"),
+                                         ("personal_todo_write.py", "personal-todos.md")])
+@pytest.mark.parametrize("task,refused", [("-h", True), ("-", True), (" -x", True),
+                                          ("call re-check", False)])
+def test_a_flag_is_not_stored_as_a_task(root, script, name, task, refused):
+    p = root / "data" / name
+    p.write_text(FILES["job-todos.md"], encoding="utf-8")
+    before = p.read_text(encoding="utf-8")
+    where = ["--repo-root", str(root)] if script == "todo_write.py" else ["--file", str(p)]
+    r = subprocess.run([sys.executable, str(TOOLS / script), *where, "add", task], cwd=root,
+                       capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    out = json.loads(r.stdout)
+    assert (out["status"] == "error" and r.returncode == 1 and "Usage" in out["message"]) is refused, out
+    assert (p.read_text(encoding="utf-8") == before) is refused
 
 
 @pytest.mark.parametrize("module,call", [

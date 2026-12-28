@@ -366,6 +366,11 @@ def test_a_contact_already_on_the_roster_with_the_real_writers(
     assert (code == 0) == stored and ("dentist" not in _inbox(repo)) == stored, out
 
 
+def test_the_first_stored_piece_makes_the_log_folder(tmp_path):
+    apply.record_routed(tmp_path, "b1", ["add", "one"])
+    assert apply.load_routed(tmp_path) == [["b1", ["add", "one"]]]
+
+
 def test_a_block_that_arrived_after_extraction_aborts(repo, monkeypatch, capsys):
     _decide(repo)
     _approve(repo)

@@ -390,8 +390,8 @@ def save_lines(path: Path, lines: list[str], original_content: str) -> None:
 
 def cmd_add(args: list[str], todos_path: Path) -> None:
     """Append a new Pending row to the Active section."""
-    if not args:
-        out_error("Usage: add <task> [priority] [due] [notes]")
+    if not args or args[0].lstrip().startswith("-"):   # `add -h` stored a to-do named "-h"
+        out_error("Usage: add <task> [priority] [due] [notes]; a task does not start with '-'")
 
     task = args[0]
     priority = args[1] if len(args) > 1 and args[1] not in ("--", "-", "") else "Med"
