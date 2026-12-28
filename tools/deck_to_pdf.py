@@ -250,6 +250,13 @@ def main(argv: list[str] | None = None) -> int:
     if not out.is_absolute():
         out = deck.parent / out
 
+    # The same file, not the same spelling: a symlink, a hard link or another letter case
+    # on this disk names the deck too, and the PDF would replace it.
+    if out.exists() and out.samefile(deck):
+        print("REFUSED: --out %s names the deck itself; the PDF would replace it. "
+              "Give the PDF another name." % out, file=sys.stderr)
+        return 2
+
     frame = Path(args.frame) if args.frame else None
     if frame is not None and not frame.is_file():
         print("cannot read --frame " + str(frame), file=sys.stderr)

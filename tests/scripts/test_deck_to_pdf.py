@@ -169,6 +169,44 @@ def test_relative_out_resolves_beside_the_deck(monkeypatch, tmp_path, stub_chrom
     assert stub_chrome == [deck.parent / "rel.pdf"]
 
 
+def _hard_link(deck):
+    os.link(deck, deck.with_name("copy.pdf"))
+    return "copy.pdf"
+
+
+def _symlink(deck):
+    deck.with_name("link.pdf").symlink_to(deck)
+    return "link.pdf"
+
+
+@pytest.mark.parametrize("name_out", [
+    lambda deck: str(deck),
+    lambda deck: "deck.html",
+    lambda deck: "../" + deck.parent.name + "/deck.html",
+    _symlink,
+    _hard_link,
+], ids=["absolute", "relative", "dotdot", "symlink", "hard-link"])
+@pytest.mark.parametrize("reason", [[], ["--override-reason", "ships anyway"]])
+def test_an_out_that_names_the_deck_is_refused(monkeypatch, deck, stub_chrome, capsys,
+                                              name_out, reason):
+    _craft(monkeypatch, 0, [])
+    before = deck.read_bytes()
+    out = name_out(deck)
+    assert deck_to_pdf.main([str(deck), "--out", out, *reason]) == 2
+    assert deck.read_bytes() == before
+    assert stub_chrome == []
+    seen = capsys.readouterr()
+    assert "names the deck itself" in seen.err and "wrote" not in seen.out
+
+
+def test_an_out_that_holds_another_file_is_still_replaced(monkeypatch, deck, stub_chrome):
+    _craft(monkeypatch, 0, [])
+    out = deck.with_name("old.pdf")
+    out.write_bytes(deck.read_bytes())     # the same bytes, another file
+    assert deck_to_pdf.main([str(deck), "--out", "old.pdf"]) == 0
+    assert stub_chrome == [out]
+
+
 def test_missing_deck_exits_4_before_craft(monkeypatch, tmp_path):
     monkeypatch.setattr(deck_to_pdf, "run_craft",
                         lambda d, frame=None: pytest.fail("craft must not run on a missing deck"))
