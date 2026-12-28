@@ -28,8 +28,10 @@ USAGE
     PYTHONIOENCODING=utf-8 python3 tools/records_lookup.py --repo-root . "northwind"
 
     Default sources: the roster, pipeline, to-dos, inbox, outreach log, per-person dossiers,
-    company and industry notes, each company dossier (output/<slug>/<slug>.md), and the names
-    of the folders under output/.
+    company and industry notes, each company dossier (output/<slug>/<slug>.md), the newest
+    LinkedIn Connections.csv (the person's name and the Company column, each on its own; a word
+    in Position is no tie to a company; `citable_claim` says NOT READ when the export is
+    missing or unreadable), and the names of the folders under output/.
     --deep adds every .md under output/, coaching/ and inbox/.
     The sealed folder is never searched, by name or through a symlink, and a symlink that
     points outside the repository is not followed.
@@ -43,11 +45,15 @@ EXIT CODES
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import re
 import sys
 import unicodedata
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import warm_path  # noqa: E402  (the one reader of the LinkedIn export)
 
 MIN_TERM_CHARS = 3
 EXCERPT_CHARS = 220
@@ -79,6 +85,7 @@ DEEP_SOURCES = [
     ("inbox files", "inbox/**/*.md", False),
 ]
 FOLDER_SOURCE = "output folder names"
+CONNECTIONS_SOURCE = "LinkedIn connections"
 
 
 def _fold_letter(ch: str) -> str:
@@ -138,24 +145,48 @@ def collect_sources(root: Path, deep: bool) -> tuple[list[dict], list[Path]]:
     return report, files
 
 
+def _connections(root: Path) -> tuple[dict, str, list]:
+    """(source report, repo-relative path, rows) of the newest LinkedIn export. One that could
+    not be read is a missing source with the reason in `not_read`, never a source with no hit."""
+    path, rows, why = warm_path.newest_export(root), None, ""
+    if path is None:
+        why = "no export found"
+    elif not _allowed(root, path):
+        why = "the path leads outside the searched folders"
+    else:
+        try:
+            rows = warm_path.connections(path)
+            why = "" if rows is not None else "no header row"
+        except (OSError, csv.Error) as exc:
+            why = f"{type(exc).__name__}"
+    found = int(rows is not None)
+    report = {"source": CONNECTIONS_SOURCE, "pattern": warm_path.EXPORT_GLOB, "files": found,
+              "matched": found, "core": False, "missing": not found, "rows": len(rows or []),
+              "not_read": why}
+    return report, str(path.relative_to(root)) if found else "", rows or []
+
+
 def _excerpt(line: str) -> str:
     line = line.strip()
     return line if len(line) <= EXCERPT_CHARS else line[:EXCERPT_CHARS] + "..."
 
 
-def _records(root: Path, files: list[Path]):
-    """Yield (kind, where, line_number, text) for every searchable record."""
+def _records(root: Path, files: list[Path], export: str, connections: list):
+    """Yield (kind, where, line_number, text, fields) for every searchable record. A term
+    matches a record when it is inside one of its fields."""
     for path in files:
         rel = str(path.relative_to(root))
         # An unreadable file raises: skipping it would shrink the scope without saying so.
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         for lineno, line in enumerate(lines, 1):
-            yield "line", rel, lineno, line
+            yield "line", rel, lineno, line, (line,)
+    for lineno, name, company, position in connections:
+        yield "line", export, lineno, f"{name} | {company} | {position}", (name, company)
     output_dir = root / "output"
     if output_dir.is_dir():
         for child in sorted(output_dir.iterdir()):
             if child.is_dir() and _allowed(root, child):
-                yield "folder", f"output/{child.name}/", 0, child.name
+                yield "folder", f"output/{child.name}/", 0, child.name, (child.name,)
 
 
 def search(root: Path, terms: list[str], deep: bool = False, max_hits: int = 20) -> dict:
@@ -171,22 +202,29 @@ def search(root: Path, terms: list[str], deep: bool = False, max_hits: int = 20)
             needles.append((term, norm))
 
     source_report, files = collect_sources(root, deep)
+    export_report, export, connections = _connections(root)
+    source_report.append(export_report)
+    n_files = len(files) + export_report["files"]
     hits: dict[str, list[dict]] = {norm: [] for _, norm in needles}
     folder_count = 0
-    for kind, where, lineno, text in _records(root, files):
+    for kind, where, lineno, text, fields in _records(root, files, export, connections):
         folder_count += kind == "folder"
-        norm_text = normalize(text)
+        norm_fields = [normalize(f) for f in fields]
         for _, norm in needles:
-            if norm in norm_text:
+            if any(norm in f for f in norm_fields):
                 hits[norm].append({"kind": kind, "file": where, "line": lineno,
                                    "text": where if kind == "folder" else _excerpt(text)})
 
     missing_core = [s["pattern"] for s in source_report if s["core"] and s["missing"]]
-    searched = ", ".join(f'{s["source"]} ({s["files"]})' for s in source_report)
-    scope_text = (f"searched exactly {len(files)} file(s) [{searched}] and {folder_count} "
+    searched = ", ".join(f'{s["source"]} ({s["files"]})' for s in source_report
+                         if not s.get("not_read"))
+    scope_text = (f"searched exactly {n_files} file(s) [{searched}] and {folder_count} "
                   f"{FOLDER_SOURCE}; nothing else was searched")
     if not deep:
         scope_text += "; --deep adds every .md under output/, coaching/ and inbox/"
+    if export_report["not_read"]:
+        scope_text += (f'; NOT READ: {CONNECTIONS_SOURCE} ({export_report["pattern"]}: '
+                       f'{export_report["not_read"]})')
     if missing_core:
         scope_text += f"; CORE SOURCE MISSING, scope is incomplete: {', '.join(missing_core)}"
 
@@ -215,7 +253,7 @@ def search(root: Path, terms: list[str], deep: bool = False, max_hits: int = 20)
     return {
         "status": "ok",
         "terms": term_reports,
-        "scope": {"files_searched": len(files), "output_folders_searched": folder_count,
+        "scope": {"files_searched": n_files, "output_folders_searched": folder_count,
                   "deep": deep, "sources": source_report, "missing_core_sources": missing_core},
     }
 
