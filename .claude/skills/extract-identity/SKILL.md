@@ -3,7 +3,7 @@ name: extract-identity
 description: Guided coaching conversation to discover your professional identity, strengths, values, and narrative patterns
 argument-hint: (no arguments — interactive session)
 user-invocable: true
-allowed-tools: Read(data/**), Glob(data/**), Write(data/professional-identity.md), Edit(data/professional-identity.md)
+allowed-tools: Read(data/**), Glob(data/**), Write(data/professional-identity.md), Edit(data/professional-identity.md), Bash(cp -nv data/professional-identity.md:*)
 ---
 
 # Extract Identity — Professional Self-Discovery Conversation
@@ -27,7 +27,13 @@ Also check if `data/professional-identity.md` already exists:
 - If it exists and has real content (not just TODOs): "You already have a professional identity file. Would you like to **go deeper** on what's there, **go wider** into new territory, or **start fresh**?"
   - **Go deeper:** Read the file carefully. For each theme already covered, ask questions that push past the surface — challenge assumptions, test whether stated values match actual behaviour, probe the edges of growth areas. Don't re-ask the same lead questions; instead start from what's written and ask "Is this still true?", "What's changed since this was written?", "You wrote X — can you give me a concrete example?"
   - **Go wider:** Read the file. Skip themes that are already well-covered (3+ bullet points with specific, grounded content). Focus on themes that are thin, missing, or have TODO markers. Also look for gaps between what the data files show (projects, skills) and what the identity file captures — if the data suggests significant leadership experience (founding companies, leading teams, managing contractors) but "Leadership Style" is thin, that's a gap to explore.
-  - **Start fresh:** Proceed with the full conversation, write a new file at the end.
+  - **Start fresh:** Proceed with the full conversation, write a new file at the end. Before that write, keep a copy of the old file and tell the user its name:
+
+    ```bash
+    cp -nv data/professional-identity.md data/professional-identity-before-$(date +%Y%m%d-%H%M%S).md
+    ```
+
+    Go on only when it prints a line with `data/professional-identity.md`, `->` and the new name. When it prints `not overwritten`, an error or nothing, no new copy was made, even if a file with that name is there: run it again, and do not write before that line appears. Then list the headings of the old file that the new one does not cover and ask which to carry over.
 - If it doesn't exist or is empty: proceed normally (first-time conversation).
 
 If no data files exist at all (user hasn't run `/import-cv` yet), proceed anyway but note: "I don't have your project history to reference, so the questions will be more abstract. For a grounded conversation, run `/import-cv` first."
@@ -274,4 +280,4 @@ Report:
 - **"I don't know":** Record as useful data. "That's worth noting — it might become clearer through practice."
 - **User disagrees with reflection:** Accept immediately. "Thank you for the correction." Never argue about someone's own identity.
 - **Contradictory answers:** Note the tension. "I notice you said X earlier and Y just now. Is that a real tension you live with, or did I misunderstand?"
-- **User wants to stop mid-session:** Save what's been discussed as a partial file with TODO markers for unfinished themes. They can resume with `/extract-identity` later (the "build on" path).
+- **User wants to stop mid-session:** Save what's been discussed as a partial file with TODO markers for unfinished themes. They can resume with `/extract-identity` later (the "build on" path). When `data/professional-identity.md` already has real content, never write the partial file over it: change only the sections of the finished themes and leave the rest as it is.

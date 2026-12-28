@@ -3,7 +3,7 @@ name: setup-goals
 description: Identity-aware goals setup — reads professional-identity.md, derives what it can, then asks only the fields it can't infer (target titles, what you don't want, non-negotiables, comp, stage, geography, phase, thesis) and writes data/goals.md and data/location.yaml
 argument-hint: (no arguments needed)
 user-invocable: true
-allowed-tools: Read(*), Write(data/goals.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Write(data/goals.md), Bash(cp -nv data/goals.md:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/career_scanner/company_scorer.py write-location:*), Bash(date:*), Bash(PYTHONIOENCODING=utf-8 python3 -c:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Setup Goals — Identity-Aware Goals File Builder
@@ -94,6 +94,14 @@ Wait for responses before proceeding.
 
 ### Step 5: Write data/goals.md
 
+**When `data/goals.md` already has real content, first keep a copy and tell the user its name:**
+
+```bash
+cp -nv data/goals.md data/goals-before-$(date +%Y%m%d-%H%M%S).md
+```
+
+Go on only when it prints a line with `data/goals.md`, `->` and the new name. When it prints `not overwritten`, an error or nothing, no new copy was made, even if a file with that name is there: run it again, and do not write before that line appears. Then read the old file and build the new one from it: a field the candidate did not answer keeps its old value (never replace a filled value with TODO), and a section that the template does not have stays, word for word. Show what will change, name every section and value that would go, and write only after a yes.
+
 Using the template from `framework/templates/goals.md` as the structure, write `data/goals.md` with:
 
 - **Search Thesis** — from the candidate's answer (or your suggested draft if accepted)
@@ -111,7 +119,7 @@ Using the template from `framework/templates/goals.md` as the structure, write `
 - **Not looking for** — answer 8 in the candidate's own words (grammar cleanup only), under a `## Not looking for` heading placed before `## Notes`. If identity already holds the hard filters and the candidate added nothing, write one line pointing there instead.
 - **Notes** — if `data/professional-identity.md` exists, add a line: `_Industries, priority stack, non-negotiables, and work style preferences are in data/professional-identity.md._` Without it, do not add that line: it would point at a file that does not exist.
 
-For any field the candidate didn't answer, leave as TODO rather than guessing.
+For any field that neither the candidate nor an earlier `data/goals.md` answers, leave as TODO rather than guessing.
 
 ### Step 5b: Write data/location.yaml (the scan's location filter)
 
@@ -175,5 +183,5 @@ If `data/profile.md` is still missing, note: "⚠️ `data/profile.md` is still 
 
 - **Identity file has good career direction but vague role titles:** Suggest 2–3 title options based on the direction and ask the candidate to rank them.
 - **Candidate provides a thesis that's vague:** Accept it but add a gentle note: "Your thesis works — you may want to tighten it once you've applied to a few roles and know what's resonating."
-- **data/goals.md already exists with real content:** Before writing, warn: "⚠️ `data/goals.md` already has content. Continuing will overwrite it. Proceed? (y/n)" — wait for confirmation.
+- **data/goals.md already exists with real content:** Follow the first part of Step 5: copy, carry over, show what would go, then wait for confirmation.
 - **No professional-identity.md:** Fall back to asking all fields including industries, priority stack, and non-negotiables. Note that running `/extract-identity` would make future updates much smoother.

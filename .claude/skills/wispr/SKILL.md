@@ -99,7 +99,7 @@ Before writing ANY file whose name encodes a date (`YYYY-MM-DD-*.md` in `data/re
 
 1. **Read the rumble's first 2 sentences.** Quote any explicit date/time anchor verbatim. Examples: "Reflections, May 26, 10:50", "yesterday morning", "May 27th, 7:12", "this morning". If no anchor exists, say so explicitly.
 
-2. **Resolve the anchor to an absolute date.**
+2. **Resolve the anchor to an absolute date.** The capture date is the local day in the printed header (`YYYY-MM-DD HH:MM` and the zone). A file archived before 2026-12-28 has the UTC day in its name and `date:`, so an evening note shows the next day there: take the day from its `created:` moment in local time.
    - Explicit calendar anchor in the rumble ("May 26") → that is the filename date. Authoritative.
    - Relative anchor ("yesterday", "this morning") → resolve against the Wispr capture date, BUT recognize the capture itself may lag the event by hours-to-days. If the relative anchor is ambiguous, ask.
    - No anchor at all → filename date = Wispr capture date, AND state that explicitly so the user can correct.

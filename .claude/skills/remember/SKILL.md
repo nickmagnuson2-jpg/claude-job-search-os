@@ -115,7 +115,7 @@ If `data/notes.md` doesn't exist, it will be created in Step 3.
 
 ### Step 3: Write the Note
 
-Write the destinations JSON from Step 1 (a JSON array) to the `destinations` file, then call `remember_apply.py` with it and the same `note` file as Step 1:
+Write the destinations JSON from Step 1 (a JSON array) to the `destinations` file, then call `remember_apply.py` with it and a `note` file. For a decision or an accomplishment that is the body assembled in Step 1.5, written to a new `note` file; the file of Step 1 holds only the raw sentence, and passing it loses the answers the user just gave. For every other type, and when the user took the escape hatch, it is the `note` file of Step 1. When the destinations need different texts, make one call per text:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py --note "$(cat -- <file:note>)" --destinations "$(cat -- <file:destinations>)" --repo-root .

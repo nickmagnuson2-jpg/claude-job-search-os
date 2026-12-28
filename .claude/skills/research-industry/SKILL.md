@@ -8,6 +8,8 @@ allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(outpu
 
 # Research Industry — Deep Landscape Analysis with Parallel Agents
 
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
+
 Research an industry in depth by launching six parallel agents, five each investigating a different dimension and a sixth running an independent web cross-check. Produces a comprehensive landscape analysis with target companies ranked by candidate fit, positioning advice, and actionable next steps.
 
 Use this when exploring a new industry, preparing for interviews in an unfamiliar sector, evaluating a career pivot, or building a systematic target list for your job search.
