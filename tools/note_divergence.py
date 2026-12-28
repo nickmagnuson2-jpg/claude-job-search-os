@@ -208,7 +208,7 @@ def main() -> int:
     print(json.dumps(result, indent=2) if args.json else render(result))
     # 0 whatever it found. This is a reporter, not a gate; a non-zero exit for a finding
     # would make it a blocking check nobody agreed to. Only a pipeline file that is missing,
-    # empty or unreadable exits 1 (md_table.require_text): nothing was compared then.
+    # empty, unreadable or without a table exits 1 (md_table.require_text): nothing was compared.
     return 0
 
 

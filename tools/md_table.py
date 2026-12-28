@@ -46,8 +46,9 @@ def read_file_narrow(path: Path) -> str:
 def require_text(root: Path, rel: str, *, optional: bool = False) -> str:
     """The text of the data file `rel` under `root`, for a reader that reports counts.
 
-    A file that is missing, empty or unreadable is reported by name through out_error, so it
-    is never shown as a count of zero. `optional` is for a second file that a new user does
+    A file that is missing, empty, unreadable or cut off before its table is reported by name
+    through out_error, so it is never shown as a count of zero. A table without rows is a real
+    zero. `optional` is for a second file that a new user does
     not have yet: only then a missing one reads as "", and the caller names it."""
     try:
         text = (Path(root) / rel).read_text(encoding="utf-8")
@@ -59,6 +60,8 @@ def require_text(root: Path, rel: str, *, optional: bool = False) -> str:
         out_error(f"{rel} cannot be read: {type(e).__name__}", "unreadable_file")
     if not text.strip():
         out_error(f"{rel} exists but is empty", "empty_file")
+    if not any(line.lstrip().startswith("|") for line in text.splitlines()):
+        out_error(f"{rel} exists but holds no table", "no_table")
     return text
 
 

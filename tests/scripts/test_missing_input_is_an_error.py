@@ -1,4 +1,4 @@
-"""A reader whose own data file is missing, empty or unreadable says so by name and exits 1.
+"""A reader whose own data file is missing, empty, unreadable or without a table says so by name and exits 1.
 
 Before, pipe_read, pipeline_staleness, networking_read, note_divergence and todos_summary read
 such a file as "", so a run from a folder without data (every linked worktree) reported zero
@@ -79,7 +79,11 @@ def _folder(root, rel):
     (root / rel).mkdir(parents=True)
 
 
-BROKEN = [(_empty, "empty_file"), (_blank, "empty_file"),
+def _title_only(root, rel):
+    write_fixture(root, rel, "# Title\n\n## Active\n\nA line of prose | with a bar.\n")
+
+
+BROKEN = [(_empty, "empty_file"), (_blank, "empty_file"), (_title_only, "no_table"),
           (_bad_bytes, "unreadable_file"), (_folder, "unreadable_file")]
 
 
@@ -131,6 +135,16 @@ def test_a_good_file_still_reads(tmp_path, tool, own, second):
     r = run(tool, tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "no file yet" not in r.stdout
+
+
+@pytest.mark.parametrize("tool,own,second", TOOLS)
+def test_a_table_without_rows_is_a_real_zero(tmp_path, tool, own, second):
+    """What a new user has right after the first entry is archived: header and separator only."""
+    path = write_fixture(tmp_path, own, GOOD[own])
+    path.write_text("\n".join(path.read_text(encoding="utf-8").splitlines()[:-1]) + "\n", encoding="utf-8")
+    r = run(tool, tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "no_table" not in r.stdout
 
 
 def test_standup_goes_on_and_names_the_missing_files(tmp_path, monkeypatch):

@@ -2,7 +2,7 @@
 """
 pipe_read.py — Pre-process job pipeline for /pipe show command.
 
-Reads: data/job-pipeline.md. Missing, empty or unreadable: {"status": "error", ...} and exit 1.
+Reads: data/job-pipeline.md. Missing, empty, unreadable or without a table: {"status": "error", ...} and exit 1.
 
 Per-entry output:
   days_since_update, stale (per-stage thresholds), missing_action (next_action is
