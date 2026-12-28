@@ -91,6 +91,8 @@ Usage:
   PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py output/overnight-<MMDDYY>/brief.md --org <name> [--dry-run] [SECTION ...]
   PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py --frame output/<slug>/frame.yaml --run output/swarm-<MMDDYY>/ \
       --log-file data/workstreams/<file>.md --org <name> (--dry-run | --owner-yes Q<n>)   # FRAME MODE, below
+Exit 0: every section asked for runs. 1: a session does not run (each section is named; frame mode does
+not wait). 2: refused, nothing opened.
 """
 from __future__ import annotations
 
@@ -120,7 +122,7 @@ from check_guard_edit_approval import is_guarded  # what a guard file is: one de
 import frame_sections  # the closable table and the derivation, one definition (frame mode)
 
 REQUIRED_HEADINGS = ("Ranked backlog", "Rules for every session", "Sections", "Close-out: run metrics")
-RULE_COUNT = 19
+RULE_COUNT = 20
 LOGGING_BLOCK_MARK = "LOGGING IS MANDATORY"
 SECTION_RE = re.compile(r"^### ([SL]\d+): (.*?)\s*$", re.M)
 PLACEHOLDER_RE = re.compile(r"<[^<>\n]+>")
@@ -1561,6 +1563,21 @@ def open_window(cmd: str) -> None:
                    check=True, capture_output=True)
 
 
+def windows_not_running(repo: Path, windows: dict) -> dict:
+    """Section -> why its session does not run, for `windows` (section -> (session, prompt)), after one
+    wait for all of them of at most open_successor.WAIT_S (next item 416bbb7a3c29: Terminal reports a
+    window as opened even when no session starts in it)."""
+    import open_successor   # it imports this module
+    began, left = time.monotonic(), dict(windows)
+    while True:
+        why = {x: w for x, (session, text) in left.items()
+               if (w := open_successor.running(repo, session, text))}
+        left = {x: left[x] for x in why}
+        if not left or time.monotonic() - began >= open_successor.WAIT_S:
+            return why
+        pause(open_successor.POLL_S)
+
+
 # ================================================================ FRAME MODE (swarm-121426 S5)
 # `--frame <frame.yaml> --run output/swarm-MMDDYY[x]/ --log-file <path>` opens sections derived
 # from the frame (tools/frame_sections.py) instead of from a brief. Owner rulings,
@@ -1851,6 +1868,7 @@ def main(argv=None) -> int:
         fh.write(a.brief.read_text())
     if not a.dry_run:
         archive_log(main_root)
+    asked, dead = {}, {}
     for x in wanted:
         session = sessions[x]
         p = prompts / f"{x}-{stamp}-{session[:8]}.txt"
@@ -1863,9 +1881,10 @@ def main(argv=None) -> int:
         try:
             open_window(cmd)
             opened = True
-            print(f"opened {x}")
+            asked[x] = (session, text)
         except Exception as exc:   # one window failing to open must not stop the others
             opened = False
+            dead[x] = "its window did not open"
             print(f"launch_swarm: {x} did not open: {exc}", file=sys.stderr)
         branch, rulings = fields[x]
         # The launch event swarm_retro.due reads, so a renamed or removed folder still owes a
@@ -1878,7 +1897,12 @@ def main(argv=None) -> int:
                             rulings=rulings, opened=opened,
                             **({"ends_at": ends_at} if ends_at else {}))
         pause(2)
-    return 0
+    # Every launch row is written by now, so a launcher killed in this wait loses none.
+    dead.update(windows_not_running(repo, asked) if asked else {})
+    if not a.dry_run:
+        for x in wanted:
+            print(f"{x}: NOT running: {dead[x]}" if x in dead else f"{x}: running")
+    return 1 if dead else 0
 
 
 def _rel(p: Path, repo: Path) -> str:

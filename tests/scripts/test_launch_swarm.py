@@ -157,9 +157,30 @@ def test_a_second_standby_does_not_change_the_parsed_standby():
     assert ls.parse_brief(filled_template()).standby == "proj-standby"
 
 
-def test_the_template_carries_rules_1_to_19():
+def test_the_template_carries_rules_1_to_20():
     body = TEMPLATE.read_text().split("## Rules for every session", 1)[1].split("\n## ", 1)[0]
-    assert [int(n) for n in re.findall(r"^(\d+)\. ", body, re.M)] == list(range(1, 20))
+    assert [int(n) for n in re.findall(r"^(\d+)\. ", body, re.M)] == list(range(1, 21))
+
+
+def test_every_step_reference_names_steps_that_exist():
+    """Next item 05f1fb264397: rule 5 sent a builder to a step 6 that rule 4 does not have."""
+    rules = ls._rule_lines(TEMPLATE.read_text())
+    steps = {n: [int(x) for x in re.findall(r"[ ;:]\((\d)\) ", line)] for n, line in rules.items()}
+    assert steps[4] == [1, 2, 3, 4, 5]
+    seen = 0
+    for n, line in rules.items():
+        for rule, first, last in re.findall(r"(?:rule (\d+) )?\bsteps? (\d+)(?: (?:to|and) (\d+))?", line):
+            seen += 1
+            for x in filter(None, (first, last)):
+                assert int(x) in steps[int(rule or n)], f"rule {n}: rule {rule or n} has no step {x}"
+    assert seen >= 5
+
+
+def test_the_audit_comes_before_the_sweep_and_mutation_runs_name_their_tests():
+    rule = ls._rule_lines(TEMPLATE.read_text())[4]
+    assert rule.index("(2) `/audit-pii`") < rule.index("(3) `PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py --sweep`")
+    runs = [c for c in re.findall(r"`([^`]+)`", rule) if "tools/mutation_check.py" in c]
+    assert len(runs) == 2 and all("--tests " in c for c in runs)
 
 
 def test_rule_19_context_handover_is_in_the_template():
@@ -601,7 +622,7 @@ def test_cli_reports_each_opened_window_and_paces_them(run_dir, monkeypatch, cap
     monkeypatch.setattr(ls, "pause", lambda s: sleeps.append(s))
     p = write_brief(run_dir, filled_template())
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(run_dir.parents[1])]) == 0
-    assert "opened S1" in capsys.readouterr().out
+    assert "S1: running" in capsys.readouterr().out
     assert sleeps == [2]
 
 
@@ -669,9 +690,11 @@ def test_the_backlog_header_and_separator_rows_are_not_checked_as_items(run_dir)
     (10, "No review, fix or test run happens in the morning."),
     (17, "Round 3 is the last"),
     (17, "register one design question with `tools/decision_write.py add` (rule 7)"),
-    (17, "so rule 4 step 3 runs again on the new tip"),
+    (17, "so rule 4 step 2 runs again on the new tip"),
     (4, "when round 3 is already used, do not commit"),
-    (5, "the builder runs rule 4 steps 2 to 6 on that installed tip"),
+    (5, "the builder runs rule 4 steps 2 to 5 on that installed tip"),
+    (10, "A section whose brief names an Outside check also needs a row that counts for that same tree"),
+    (20, "Values reach commands only by file: write each value to a file with the Write tool"),
 ])
 def test_a_brief_missing_a_rule_addition_is_refused(run_dir, n, sentence):
     t = filled_template()
@@ -1744,11 +1767,11 @@ def test_rule_4_puts_review_before_mutation_and_asks_for_no_branch_suite():
     rule = ls._rule_lines(TEMPLATE.read_text())[4]
     parts = re.split(r"\((\d)\) ", rule[rule.index("**Order of work"):])
     assert parts[1::2] == list("12345")
-    steps = ["with tests written as tables", "codex_verify.py --sweep", "`/audit-pii` on the branch",
+    steps = ["with tests written as tables", "`/audit-pii` on the branch", "codex_verify.py --sweep",
              "review that committed tip under rule 17", "mutation_check.py \"$(cat -- <file:file>)\" --isolation"]
     for n, (mark, text) in enumerate(zip(steps, parts[2::2]), 1):
         assert mark in text and rule.count(mark) == 1, (n, mark)
-    assert "before review round 1" in parts[2] and "--changed-lines-only`" in parts[2]
+    assert "before review round 1" in parts[2] and "--changed-lines-only --tests " in parts[2]
     assert "A section runs no full suite" in parts[-1]
     assert "suite_record.py run" not in "".join(ls._rule_lines(TEMPLATE.read_text())[n] for n in (4, 10, 16))
     assert [n for n, text in zip(parts[1::2], parts[2::2]) if "mutation_check.py" in text] == ["1", "5"]
