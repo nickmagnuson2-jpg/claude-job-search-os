@@ -10,6 +10,7 @@ import re
 
 import pytest
 
+from brief_write import VALUES_LINE_START
 from test_brief_write import ROW, brief, bw, call, sha  # noqa: F401  (the fixtures, one copy)
 from test_launch_swarm import TEMPLATE, filled_template, ls, no_retro_state  # noqa: F401
 
@@ -27,7 +28,7 @@ def source_text() -> str:
     t = filled_template()
     for h in OWNED:
         t = cut(t, h)
-    t = "\n".join(ln for ln in t.split("\n") if not ln.startswith(("Values reach commands", "- **Workarounds:**")))
+    t = "\n".join(ln for ln in t.split("\n") if not ln.startswith((*VALUES_LINE_START, "- **Workarounds:**")))
     return t
 
 
@@ -74,7 +75,7 @@ def test_the_template_parts_are_copied_word_for_word(bw, target, capsys):  # noq
     text, template = path.read_text(), ls._strip_comments(TEMPLATE.read_text())
     for h in OWNED:
         assert ls._h2_block(text, h).strip() == ls._h2_block(template, h).strip() != ""
-    values = [ln for ln in template.split("\n") if ln.startswith("Values reach commands only by file:")]
+    values = [ln for ln in template.split("\n") if ln.startswith(VALUES_LINE_START)]
     lines = text.split("\n")
     title = next(i for i, ln in enumerate(lines) if ln.startswith("# "))
     assert lines[title + 1:title + 3] == ["", values[0]]
@@ -124,6 +125,7 @@ REFUSED = [
     ("own org work", lambda t: t + "\n## Org work\n\nx\n", "template_part", "Org work"),
     ("own close-out", lambda t: t + "\n## Close-out: run metrics\n\nx\n", "template_part", "Close-out"),
     ("own values line", lambda t: t.replace("## Sections", "Values reach commands only by file: x\n\n## Sections"), "template_part", "Values reach"),
+    ("own pointer to the values rule", lambda t: t.replace("## Sections", "The rules below reach commands by file: x\n\n## Sections"), "template_part", "The rules below reach"),
     ("no title", lambda t: re.sub(r"^# .*$", "", t, count=1, flags=re.M), "no_match", "has none"),
     ("two titles", lambda t: "# one\n" + t, "duplicate", "more than one"),
     ("title below", lambda t: re.sub(r"^# .*$", "", t, count=1, flags=re.M) + "\n# late\n", "no_match", "above"),
@@ -167,11 +169,33 @@ def test_new_needs_its_input_and_its_folder(bw, target, capsys, tmp_path):  # no
 
 def test_a_template_without_a_part_is_refused(bw):  # noqa: F811
     template = TEMPLATE.read_text()
-    for gone in (cut(ls._strip_comments(template), "Org work"), re.sub(r"^Values reach.*$", "", template, flags=re.M),
+    for gone in (cut(ls._strip_comments(template), "Org work"), re.sub(r"^(Values reach|The rules below reach).*$", "", template, flags=re.M),
                  re.sub(r"^- \*\*Workarounds:.*$", "", template, flags=re.M)):
         with pytest.raises(bw.WriteError) as e:
             bw.compose(source_text(), gone)
         assert e.value.code == "bad_template"
+
+
+VALUES_WORDING = [
+    # (the template's line, does the command know it); typed here, not read from the tool
+    ("Values reach commands only by file: write each value to a file", True),
+    ("The rules below reach commands by file: rule 20 says how", True),
+    ("Values reach commands by file: write each value to a file", False),
+    ("The rules below reach commands: rule 20 says how", False),
+    ("See The rules below reach commands by file: rule 20 says how", False),
+]
+
+
+@pytest.mark.parametrize("line,known", VALUES_WORDING)
+def test_only_the_two_known_values_lines_are_copied(bw, line, known):  # noqa: F811
+    template, n = re.subn(r"^(Values reach|The rules below reach).*$", line, TEMPLATE.read_text(), flags=re.M)
+    assert n == 1
+    if known:
+        assert bw.compose(source_text(), template).split("\n").count(line) == 1
+        return
+    with pytest.raises(bw.WriteError) as e:
+        bw.compose(source_text(), template)
+    assert e.value.code == "bad_template"
 
 
 # ---- the record ------------------------------------------------------------------------------

@@ -2,10 +2,14 @@
 
 Currently one: refuse to run while a mutation run owns a source file.
 """
+import atexit
 import errno
 import itertools
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -24,6 +28,57 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 from conftest_guard import (  # noqa: E402
     CONFTEST_REFUSAL, orphan_backups, source_of, stranded_backups,
 )
+
+# No test process leaves a file in the shared lock folder (2026-12-27). inbox_lock.py makes one
+# permanent file per locked path and a test locks new temporary paths on every run, so the
+# folder's own entry had grown to 253 MB and a listing did not end. Three parts:
+#   1. at import, so before any test module loads inbox_lock, JOBSEARCH_LOCK_DIR points at a
+#      temporary folder; child processes inherit it and it is removed at exit;
+#   2. a child whose own environment would lead it to the shared folder gets the variable too;
+#   3. an open in the shared folder by this process is refused, and the test fails by name.
+# Not covered: a command that a CHILD starts with an emptied environment.
+LOCK_DIR_ENV = "JOBSEARCH_LOCK_DIR"
+_HOME = os.path.expanduser("~")
+SHARED_LOCK_DIR = os.path.join(_HOME, ".cache", "jobsearch-locks")
+
+
+def _leads_to_shared_locks(env) -> bool:
+    """True when inbox_lock, run with `env`, would use the owner's shared lock folder."""
+    chosen = env.get(LOCK_DIR_ENV) or os.path.join(env.get("HOME", _HOME), ".cache", "jobsearch-locks")
+    return os.path.realpath(chosen) == os.path.realpath(SHARED_LOCK_DIR)
+
+
+if _leads_to_shared_locks(os.environ):
+    os.environ[LOCK_DIR_ENV] = tempfile.mkdtemp(prefix="jobsearch-test-locks-")
+    atexit.register(shutil.rmtree, os.environ[LOCK_DIR_ENV], ignore_errors=True)
+TEST_LOCK_DIR = os.environ[LOCK_DIR_ENV]
+_shared_lock_opens = []
+
+
+def _refuse_shared_lock_open(event, args):
+    if event == "open" and isinstance(args[0], str) and args[0].startswith(SHARED_LOCK_DIR + os.sep):
+        _shared_lock_opens.append(args[0])
+        raise PermissionError(f"a test may not open a file in the shared lock folder: {args[0]}")
+
+
+def _keep_children_off_shared_locks():
+    """Wrap subprocess.Popen, which run, call and check_output all go through."""
+    real = subprocess.Popen.__init__
+
+    def init(self, *args, **kwargs):
+        # env is the 11th parameter of Popen.
+        given = args[10] if len(args) > 10 else kwargs.get("env")
+        env = os.environ if given is None else given
+        if _leads_to_shared_locks(env):
+            env = {**env, LOCK_DIR_ENV: TEST_LOCK_DIR}
+            if len(args) > 10:
+                args = (*args[:10], env, *args[11:])
+            else:
+                kwargs["env"] = env
+        real(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = init
+
 
 # Tests that check a tool against the owner's REAL data (the "verified on real data, not
 # fixtures" rule) declare the data they need: `@pytest.mark.live_data(<path>, ...)`, each
@@ -63,6 +118,16 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "live_data(*paths): reads the owner's gitignored data at these paths; "
                    "runs when they exist; see tests/conftest.py for skip and fail")
+    _keep_children_off_shared_locks()
+    sys.addaudithook(_refuse_shared_lock_open)
+
+
+def pytest_runtest_teardown(item):
+    if _shared_lock_opens:
+        opened = ", ".join(_shared_lock_opens)
+        _shared_lock_opens.clear()
+        pytest.fail(f"{item.name} opened a file in the shared lock folder: {opened}. Leave "
+                    f"{LOCK_DIR_ENV} set, or point it at tmp_path.", pytrace=False)
 
 
 def live_data_verdict(paths, root: Path, linked: bool, owner: bool) -> tuple[str, str]:

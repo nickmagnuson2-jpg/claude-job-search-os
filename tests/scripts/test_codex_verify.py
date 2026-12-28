@@ -257,7 +257,7 @@ def test_print_only_calls_nothing(tmp_path, monkeypatch):
 
 def test_verify_mode_attaches_the_diff(tmp_path, monkeypatch):
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
-    monkeypatch.setattr(cv, "gather_diff", lambda root, paths, cap: "--- a/x.py\n+added")
+    monkeypatch.setattr(cv, "gather_diff", lambda root, paths: "--- a/x.py\n+added")
     p = cv.build_prompt(tmp_path, "t", "", tmp_path / "r.md", None,
                         mode="verify", paths=["x.py"], claims=[], known_errors="")
     assert "+added" in p
@@ -265,7 +265,7 @@ def test_verify_mode_attaches_the_diff(tmp_path, monkeypatch):
 
 def test_verify_mode_numbers_the_claims(tmp_path, monkeypatch):
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
-    monkeypatch.setattr(cv, "gather_diff", lambda root, paths, cap: "")
+    monkeypatch.setattr(cv, "gather_diff", lambda root, paths: "")
     p = cv.build_prompt(tmp_path, "t", "", tmp_path / "r.md", None, mode="verify",
                         paths=[], claims=["the queue is a pending log",
                                           "no role can be lost"], known_errors="")
@@ -308,7 +308,7 @@ def test_verify_mode_carries_my_own_known_errors(tmp_path, monkeypatch):
     """The highest-value ingredient measured so far. Telling it what I already got
     wrong let it identify which surviving conclusions rested on bad evidence."""
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
-    monkeypatch.setattr(cv, "gather_diff", lambda root, paths, cap: "")
+    monkeypatch.setattr(cv, "gather_diff", lambda root, paths: "")
     p = cv.build_prompt(tmp_path, "t", "", tmp_path / "r.md", None, mode="verify",
                         paths=[], claims=[], known_errors="I ran with a stripped env")
     assert "stripped env" in p
@@ -320,7 +320,7 @@ def test_diverge_mode_REFUSES_the_diff_and_the_claims(tmp_path, monkeypatch):
     independent while drifting toward the original -- so this cannot be a reminder."""
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
     monkeypatch.setattr(cv, "gather_diff",
-                        lambda root, paths, cap: "SHOULD NOT APPEAR")
+                        lambda root, paths: "SHOULD NOT APPEAR")
     p = cv.build_prompt(tmp_path, "reach the goal", "", tmp_path / "r.md", None,
                         mode="diverge", paths=["x.py"],
                         claims=["my existing conclusion"], known_errors="")
@@ -335,21 +335,6 @@ def test_diverge_mode_still_gets_the_goal_and_the_sandbox_warning(tmp_path, monk
                         mode="diverge", paths=[], claims=[], known_errors="")
     assert "build a role drain" in p
     assert "make NO claims about live environment state" in p
-
-
-def test_an_oversized_diff_is_truncated_LOUDLY(tmp_path):
-    """A silently truncated diff is a review of something other than the work. Say so
-    in the prompt, or the model reports on half a change as though it were whole."""
-    big = "\n".join(f"+line {i}" for i in range(5000))
-    out = cv.truncate_diff(big, cap=100)
-    assert out.count("\n") < 200
-    assert "TRUNCATED" in out
-    assert "5000" in out or "4900" in out
-
-
-def test_a_diff_within_the_cap_is_untouched(tmp_path):
-    small = "\n".join(f"+line {i}" for i in range(10))
-    assert cv.truncate_diff(small, cap=100) == small
 
 
 def _tiny_repo(tmp_path):
@@ -372,13 +357,13 @@ def _tiny_repo(tmp_path):
 
 
 def test_gather_diff_returns_the_real_diff(tmp_path):
-    got = cv.gather_diff(_tiny_repo(tmp_path), ["a.py"], cap=400)
+    got = cv.gather_diff(_tiny_repo(tmp_path), ["a.py"])
     assert "CHANGED_A" in got, "the diff never reached the prompt"
 
 
 def test_gather_diff_is_scoped_to_the_named_paths(tmp_path):
     """Feeding the whole repo's diff buries the signal it is supposed to surface."""
-    got = cv.gather_diff(_tiny_repo(tmp_path), ["a.py"], cap=400)
+    got = cv.gather_diff(_tiny_repo(tmp_path), ["a.py"])
     assert "CHANGED_B" not in got, "an unnamed path leaked into the payload"
 
 
@@ -471,7 +456,7 @@ def test_a_reported_run_that_wrote_nothing_exits_nonzero(tmp_path, monkeypatch):
 
 def _p(tmp_path, monkeypatch, **kw):
     monkeypatch.setattr(cv, "gather_env_facts", lambda root: "FACTS")
-    monkeypatch.setattr(cv, "gather_diff", lambda root, paths, cap: kw.pop("diff", ""))
+    monkeypatch.setattr(cv, "gather_diff", lambda root, paths: kw.pop("diff", ""))
     base = dict(mode="verify", paths=[], claims=[], known_errors="")
     base.update(kw)
     return cv.build_prompt(tmp_path, "t", kw.pop("question", "") if False else
@@ -501,12 +486,12 @@ def test_no_empty_question_section(tmp_path, monkeypatch):
 
 
 def test_gather_diff_returns_empty_for_no_paths(tmp_path):
-    assert cv.gather_diff(tmp_path, [], cap=10) == ""
+    assert cv.gather_diff(tmp_path, []) == ""
 
 
 def test_gather_diff_survives_a_git_failure(tmp_path):
     """tmp_path is not a git repo; the wrapper must degrade, not abort the run."""
-    assert cv.gather_diff(tmp_path, ["x.py"], cap=10) == ""
+    assert cv.gather_diff(tmp_path, ["x.py"]) == ""
 
 
 def test_the_report_directory_is_created(tmp_path, monkeypatch):
@@ -1886,14 +1871,14 @@ def test_gather_diff_includes_committed_but_unpushed_work(tmp_path):
     """Cross-model 2026-09-23 (Grok F3, P1). `git diff HEAD` is empty once the work is
     committed, so a verify run made before a push attached NO diff while its row still
     recorded the paths as covered. The diff is taken from the upstream merge-base."""
-    got = cv.gather_diff(_repo_with_unpushed_commit(tmp_path), ["a.py"], cap=400)
+    got = cv.gather_diff(_repo_with_unpushed_commit(tmp_path), ["a.py"])
     assert "COMMITTED_UNPUSHED" in got
 
 
 def test_gather_diff_still_includes_uncommitted_work_on_top(tmp_path):
     work = _repo_with_unpushed_commit(tmp_path)
     (work / "a.py").write_text("AND_UNCOMMITTED\n", encoding="utf-8")
-    assert "AND_UNCOMMITTED" in cv.gather_diff(work, ["a.py"], cap=400)
+    assert "AND_UNCOMMITTED" in cv.gather_diff(work, ["a.py"])
 
 
 def test_diff_base_falls_back_to_HEAD_when_git_cannot_run(tmp_path, monkeypatch):
@@ -3738,17 +3723,3 @@ def test_a_missing_audit_is_printed_before_the_first_test_and_the_sweep_runs(
     assert "quick group" not in err                         # no file is quick: not announced
     if said:
         assert err.index(said) < err.index("/audit-pii") < err.index("rest group, 1 of 1")
-
-
-def test_the_prompt_shows_the_changed_tool_before_a_long_test_diff(tmp_path):
-    git = _branch_repo(tmp_path)
-    for name, lines in (("tests/test_a.py", 900), ("tools/z.py", 3), ("docs/d.md", 3)):
-        (tmp_path / name).parent.mkdir(exist_ok=True)
-        (tmp_path / name).write_text(f"{name}\n" * lines)
-    git("add", ".")
-    git("commit", "-qm", "a tool and its tests")
-    git("update-ref", "refs/remotes/origin/main", "main")
-    got = cv.gather_diff(tmp_path, ["tests/test_a.py", "tools/z.py", "docs/d.md"])
-    order = [x.split(" b/")[1] for x in got.splitlines() if x.startswith("diff --git")]
-    assert order == ["docs/d.md", "tools/z.py", "tests/test_a.py"]
-    assert got.count("+tools/z.py") == 3 and "DIFF TRUNCATED" in got

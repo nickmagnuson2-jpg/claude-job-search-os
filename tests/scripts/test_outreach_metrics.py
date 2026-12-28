@@ -335,3 +335,24 @@ def test_delivered_row_with_a_later_interaction_counts_as_replied():
            "recipient": "Sam Carter", "company": "Harbor Bikes"}
     assert om.replied(row, idx(date(2026, 4, 14), "Sam Carter", "Harbor Bikes")) is True
     assert om.replied(row, idx(date(2026, 4, 1), "Sam Carter", "Harbor Bikes")) is False
+
+
+@pytest.mark.parametrize("extra, written", [
+    ([], None),
+    (["--out", "-"], None),
+    (["--out=-"], None),
+    (["--out=-.json"], "-.json"),
+])
+def test_a_dash_is_standard_output_and_leaves_no_file(tmp_path, monkeypatch, capsys, extra, written):
+    """`--out -` wrote a file named "-" with private totals into the folder it ran in."""
+    import json
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "outreach-log.md").write_text(log(touch()), encoding="utf-8")
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    assert om.main(["--repo-root", str(tmp_path), *extra]) == 0
+    out = capsys.readouterr().out
+    assert [f.name for f in cwd.iterdir()] == ([written] if written else [])
+    payload = (cwd / written).read_text(encoding="utf-8") if written else out
+    assert json.loads(payload)["totals"]["touches"] == 1

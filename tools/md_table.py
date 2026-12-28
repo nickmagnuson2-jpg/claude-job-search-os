@@ -119,6 +119,12 @@ def out_ok(action: str, summary: str, **extra) -> None:
     print(json.dumps(d, ensure_ascii=False))
 
 
+def file_holds(path: Path, text: str) -> bool:
+    """Whether `text` is in the file as whole lines, read from disk after a write. A writer's
+    `stored` field comes from here, so it never says stored because the write call returned."""
+    return f"\n{text.strip(chr(10))}\n" in f"\n{read_file(path)}\n"
+
+
 def out_error(message: str, code: str = "error", **extra) -> None:
     d = {"status": "error", "message": message, "code": code}
     d.update(extra)
