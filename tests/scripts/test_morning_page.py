@@ -992,6 +992,7 @@ def test_a_proposal_shows_his_words_the_date_and_how_often():
 
 def test_no_proposals_and_no_problem_make_no_block():
     assert 'id="corrections"' not in _corrections()
+    assert mp.render_corrections({"items": [], "problem": None}, words=True) == ""
 
 
 def test_a_failed_scan_is_said_with_and_without_proposals():
