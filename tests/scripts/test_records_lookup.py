@@ -12,6 +12,7 @@ All fixtures use invented names. This file is public.
 """
 import csv
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -520,3 +521,11 @@ def test_export_linked_from_the_sealed_folder_is_not_read(tmp_path):
     report = rl.search(root, ["Robin Tan"])
     assert report["terms"][0]["hit_count"] == 0 and linkedin(report)["missing"] is True
     assert linkedin(report)["not_read"] == "the path leads outside the searched folders"
+
+
+def test_imports_as_part_of_the_tools_package():
+    """Without its own sys.path line, `import tools.records_lookup` cannot find warm_path."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run([sys.executable, "-c", "import tools.records_lookup"], cwd=REPO_ROOT,
+                          env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
