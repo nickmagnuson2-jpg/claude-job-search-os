@@ -255,3 +255,26 @@ def test_a_sweep_beside_a_real_held_run_lock_is_refused(sweeping, monkeypatch, t
     with lock.open("w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         assert _sweep(root) == cv.SWEEP_RC
+
+
+def test_a_live_run_names_its_backup_even_when_the_source_is_restored(monkeypatch, tmp_path, capsys):
+    """Between two mutants the source equals its backup; the backup is still a live run's."""
+    import conftest_guard
+    monkeypatch.setenv("MUTATION_BACKUP_DIR", str(tmp_path / "store"))
+    src = tmp_path / "repo" / "tools" / "x.py"
+    src.parent.mkdir(parents=True)
+    src.write_text("original\n")
+    backup = conftest_guard.backup_path(src)
+    backup.parent.mkdir(parents=True)
+    backup.write_text("original\n")
+    monkeypatch.setattr(cv, "_mutation_run_alive", lambda root: True)
+    msg = cv.refuse_under_active_mutation(tmp_path / "repo", ["tools/x.py"])
+    assert backup.name in msg and "none yet" not in msg
+    assert "stale" not in capsys.readouterr().err
+
+
+def test_a_prompt_without_ignored_files_has_no_empty_part(tmp_path):
+    root = _ignored_repo(tmp_path)
+    (root / "a.py").write_text("changed = 1\n")
+    p = cv.build_prompt(root, "t", "", root / "r.md", None, paths=["a.py"])
+    assert cv.DIFF_HEADER in p and "\n\n\n" not in p
