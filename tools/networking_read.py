@@ -18,7 +18,8 @@ Output JSON (stdout):
     "stale_contacts": [...],
     "pipeline_connections": [...],
     "metrics": { "total_contacts", "active_count", "stale_count" },
-    "target_date": "YYYY-MM-DD"
+    "target_date": "YYYY-MM-DD",
+    "missing_inputs": []   (["data/job-pipeline.md"] when it does not exist yet)
   }
 
 Usage:
@@ -36,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage  # noqa: E402
 from company_key import same_company  # noqa: E402  (the one company matcher; a blank company matches nothing)
-from md_table import read_file  # noqa: E402
+from md_table import require_text  # noqa: E402
 
 STALE_THRESHOLD_DAYS = 14
 
@@ -216,8 +217,8 @@ def main():
 
     repo_root = Path(args.repo_root) if args.repo_root else Path.cwd()
 
-    networking_content = read_file(repo_root / "data" / "networking.md")
-    pipeline_content   = read_file(repo_root / "data" / "job-pipeline.md")
+    networking_content = require_text(repo_root, "data/networking.md")
+    pipeline_content   = require_text(repo_root, "data/job-pipeline.md", optional=True)
 
     contacts          = parse_contacts(networking_content)
     interaction_counts = build_interaction_counts(networking_content)
@@ -238,6 +239,7 @@ def main():
             "stale_count":    len(stale_contacts),
         },
         "target_date": today.strftime("%Y-%m-%d"),
+        "missing_inputs": [] if pipeline_content else ["data/job-pipeline.md"],
     }
 
     print(json.dumps(result, indent=2, ensure_ascii=False))

@@ -36,7 +36,7 @@ PIPELINE_EXPECTED_COLUMNS = [
 # Staleness thresholds by stage (days): one table shared with /pipe, so /standup
 # and /pipe cannot disagree about what is stale.
 from pipe_read import STAGE_THRESHOLDS, DEFAULT_THRESHOLD, parse_all_rows  # noqa: E402
-from md_table import read_file_narrow as read_file  # noqa: E402
+from md_table import require_text  # noqa: E402
 
 
 def parse_args():
@@ -116,7 +116,7 @@ def main():
              if args.target_date else date.today())
 
     repo_root = Path(args.repo_root) if args.repo_root else Path.cwd()
-    content = read_file(repo_root / "data" / "job-pipeline.md")
+    content = require_text(repo_root, "data/job-pipeline.md")
 
     try:
         result = parse_pipeline(content, today, args.days_threshold)
