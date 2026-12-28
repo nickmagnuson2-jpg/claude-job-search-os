@@ -13,6 +13,8 @@ End-to-end job search OS. See [README.md](README.md) for description, `docs/usag
 
 - **Remove all mannered prose.** Metaphor and flourish substituted for direct statement: "a dial worth turning" for *a parameter worth varying*, "earns its keep" for *still matters*. It displays the writer instead of conveying the idea. **When a literal phrase is available, use it.** Applies to chat, briefs, drafts, docs, commits. Nick's definition and full rationale: `~/.claude/CLAUDE.md` Hard Rules. **Enforced for LISTED PHRASES ONLY** by `tools/check_banned_phrase.py` reading `tools/mannered-phrases.txt` (shipped, empty), the owner's private rows in `data/mannered-phrases.txt`, and the user's corrected phrases in `data/user-phrases.txt`, written by `tools/user_phrases_write.py` (PreToolUse, Write/Edit). Chat and Bash-written content are ungated, so a clean run is not evidence the prose is good.
 
+- **Harness design: remove the cause, keep it simple.** For every guard, test, script, skill and process: (1) **Root cause first.** Find and measure the cause before fixing; a fix at the source comes before another check or test. (2) **Simplicity without losing functionality.** Fewest files, options and mechanisms; for each one name what breaks without it, and leave it out if nothing real does. (3) **Judge the result, not the wording.** Check where harm becomes real (push, send, upload, delete), not how a command is written. (4) **Each new guard names the harm it prevents and replaces something.** The harms: private information gets out, something goes out before the owner says it is ready, a wrong fact about the owner is sent, a record is lost for good. (5) **Use what exists, then codify.** Look for an existing tool or skill before building one; turn repeated work into a script or workflow, run in one process, and keep judgment for what has no single right answer. Prose tier today: no gate reads this yet. Origin: Nick, 2026-12-23.
+
 - **Profile guard.** Before any generative or research skill, verify `data/profile.md` and `data/goals.md` exist with real content (not TODOs). If either is missing or all TODOs, stop and tell the user to run `/import-cv` (profile) or fill `data/goals.md` from `framework/templates/goals.md`. Never fall back to generic candidate context.
 - **No em dashes** (—) in any output Nick will send. Use commas, periods, or hyphens.
 - **Never draft email bodies inline in chat.** Any outgoing email — subject + greeting + body + signoff, or any subset that constitutes a draftable message — MUST go through `/draft-email`, `/cold-outreach`, or `/follow-up`. The hook stack (`check_email_via_skill.py` + `check_draft_voice.py` + `.pending-draft.source` marker) gates the *tool-call* surface (Write/Edit/Bash on draft files); inline chat drafts bypass that surface entirely. Skill-tier voice anchoring (matched exemplar from `framework/voice-reference.md`) cannot fire when no skill runs. If Nick says "draft something quickly" or "send a quick note," the answer is to invoke the skill — not to skip it. Origin: 2026-05-20 inline-draft incident; tier escalation per `memory/feedback_llm_self_policing_fails.md`.
@@ -148,13 +150,7 @@ output/            Generated outputs — company-first hierarchy
 
 ### Per-Person Relationship Dossiers (`data/people/<slug>.md`)
 
-The judgment layer for an active relationship, distinct from the flat roster. Sharp boundary:
-
-- **`data/networking.md`** = the roster + raw interaction log. Every contact, full message content, append-only, transactional. Mutated via `networking_write.py`.
-- **`data/people/<slug>.md`** = the synthesized dossier for the ~active relationships only: Where This Stands, Pressure Points, Commitments (what they committed to), What I Owe, Touchpoints (pointers, not pastes), Next Move. NOT a duplicate of the interaction log; it is the "where does this relationship stand and what's my play."
-- **`data/when-i-land.md`** = contact once an offer is signed, with news not an ask. Append-only.
-
-slug = person name lowercased, accents folded, spaces→hyphens (matches the `output/<slug>` convention, e.g. `first-last`). Created on demand via `/networking promote` (or `person_write.py create`), never auto-created for every contact: anti-sprawl by recruitment. The structured sections (Commitments / What I Owe / Touchpoints) are atomic dated appends via `person_write.py add-entry`; the freeform sections are edited via re-read + Write. Read-consumers: `/networking`, `/follow-up`, `/cold-outreach`, `/draft-email`, `/prep-interview` load `data/people/<slug>.md` when present. Template: `framework/templates/person.md`. Exemplar: `data/people/<slug>.md`. Origin: comparison against an external personal-OS system, E2 (built 2026-06-01).
+> Moved 2026-12-23 → `docs/data-file-conventions.md` (private, local only). **Read it before** creating or editing a file in `data/people/`, or deciding between `data/networking.md`, `data/people/` and `data/when-i-land.md`.
 
 ## Data Files
 
@@ -200,27 +196,13 @@ PostToolUse hook warns when Edit hits an affected file.
 
 ### Resume Bullets vs Spoken STAR Stories — Different Artifacts
 
-Same underlying experience, different forms. Do not conflate.
-
-- **Resume bullets** → `data/projects/<name>.md` → `Key Achievements`. Written, scannable. Used by `/generate-cv`, `/apply`, `/cover-letter`. Optimized for the 6-second resume scan.
-- **Spoken STAR stories** → `coaching/coached-answers/<question-type>.md`. Conversational, practiced. Used by `/prep-interview`, `/voice-export`, `/debrief`. Optimized for spoken delivery — pacing, hedging-removal, emotional arc.
-
 Never use a CV bullet as an interview answer or a spoken story as a CV bullet.
+
+> Moved 2026-12-23 → `docs/data-file-conventions.md`. **Read it before** writing either one: it names the file each lives in.
 
 ## Research Dossiers
 
-**Two-speed reading design:**
-1. **Executive Summary** — thesis, opportunity rating, top reasons/risks, next action. Scan in 2 min.
-2. **Full dossier** — every section opens with bold **BLUF** sentence. Scan all BLUFs in 60 sec.
-
-**Evidence rules:**
-- Source tiers: A (primary/official), B (reputable secondary), C (aggregator/crowd — flag).
-- High-impact claims tagged `[Confidence: High|Med|Low, as of YYYY-MM]`.
-- Contradictions: show both sources, mark `[Needs verification]`.
-- Self-reported metrics: always qualify ("they report" / "self-reported"). Never present as independently verified.
-- Both `/research-company` and `/research-industry` include Evidence Summary Table and contradiction audit.
-
-**Refresh:** Fresh dossier (<14 days) — offer "view existing" or "refresh." On refresh, include `## What Changed`. Flow: `/research-industry` → `/research-company` → `/cold-outreach` or `/follow-up`.
+> Moved 2026-12-23 → `docs/data-file-conventions.md`. **Read it before** writing or refreshing a company or industry dossier: two-speed reading design, evidence rules and source tiers, refresh flow.
 
 ## Frameworks, Resume Standards & Interview Workflow
 
@@ -247,19 +229,9 @@ Never use a CV bullet as an interview answer or a spoken story as a CV bullet.
 - **Never create, truncate, or `touch` a file in `tools/launchd/logs/` from a Claude Code Bash call.** Files created that way inherit a `com.apple.provenance` xattr that launchd cannot open, so the job dies at setup with `EX_CONFIG` (78) **before the script runs** — nothing is logged to explain it. All 8 jobs sat dead for ~18 hours this way on 2026-08-11. Fix: `rm` the log and let launchd recreate it; `xattr -d` reports success without removing the tag, and `ls -l@` is the only reliable check. Log rotation must delete, never truncate. Diagnose with `launchctl print gui/$(id -u)/<label> | grep -i "last exit code"` — a `runs` count far below what `StartInterval` implies is the tell. Full trace: `memory/reference_launchd_ex_config_provenance_xattr.md`.
 ## Memory Hygiene
 
-**MEMORY.md is loaded every conversation and is the ONLY channel measured to reach the model.** Its bytes are the scarce resource: **admission requires eviction.** It holds two things only — Critical Context, and `exit2` principles (Loop Step 3).
+**MEMORY.md is loaded every conversation: admission requires eviction.** It holds Critical Context and `exit2` principles only.
 
-**Keep in MEMORY.md's Critical Context block (small, always-visible, never depend on recall):** employment status, family contacts, active hard-rule-DUE items. Plus `exit2` principles, each carrying a `detector_signature` and a probation review date. Nothing else belongs here: active search context, architectural patterns, unfixed bugs, and user preferences live in their own rule file in the live tier and are found by `grep`, not by an index.
-
-**Archive to `memory/archive-YYYY-MM.md`** (from whichever shard the entry lives in) when:
-- Skill change / bug fix / migration is completed and merged (codebase is source of truth)
-- Search lead resolved (move with outcome)
-- "New feature" note has been stable >2 weeks
-- Session-specific reminders past their date
-
-**Check CLASS before archiving, not just the ARCHIVE flag.** A file flagged `canonical` is safe to archive ONLY if it is pure MACHINERY (canon target `-`). If it is HYBRID or PRINCIPLE, the flag means only the *machinery half* shipped — the portable kernel is still in the file and archiving strands it. Join each candidate against `output/analysis/061226-memory-sort-results.md` (`FILE | CLASS | CANON | ARCHIVE`); route HYBRID/PRINCIPLE to "hold for principles promotion." **A file absent from that dataset HOLDS** — it classified 330 files on 2026-06-12 and the corpus is larger now, so a lookup miss means *unclassified*, never *safe*. Promotion and archival are separate decisions: never flip `promoted:` and archive in the same breath, which is the coupling that caused this. Fail-safe direction: an un-archived file costs shard bytes, a wrongly-archived hybrid costs the kernel. This guard lives here because archiving happens in any hygiene pass. Full rule: `memory/feedback_dont_archive_hybrid_before_kernel_promoted.md`.
-
-**Before deleting the source file on archive, update citing artifacts.** `grep -rl <entry-slug> .claude/skills/ CLAUDE.md docs/` — if anything still cites it, either repoint the citation to the archive rollup or leave a one-line stub file that points to `[[archive-YYYY-MM]]`. A deleted memory file with live citations is a recall dead-end (fable-audit 2026-07-07 #1: 6 skill citations stranded this way).
+> Moved 2026-12-23 → `docs/data-file-conventions.md`. **Read it before** adding to, archiving from or deleting anything in the memory tier: what may stay, when to archive, the CLASS check, citing artifacts.
 
 ## Style
 

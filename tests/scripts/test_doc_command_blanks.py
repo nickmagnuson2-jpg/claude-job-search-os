@@ -36,7 +36,6 @@ ALLOW_DOCS = [
     ("CLAUDE.md", "<label>", "", "launchd job label"),
     ("CLAUDE.md", "TERM_FILE", "grep", "path of a file the session chose; grep reads the term from it"),
     ("CLAUDE.md", "TERM_FILE", "xargs", "path of a file the session chose; grep reads the term from it"),
-    ("CLAUDE.md", "<entry-slug>", "grep", "file name of a memory entry the owner or session made"),
     ("CLAUDE.md", "BLOCKS", "promotion_schema.py", NOT_A_COMMAND),
     ("CLAUDE.md", "PDF", "", NOT_A_COMMAND),
     ("README.md", "PDF", "", NOT_A_COMMAND),
