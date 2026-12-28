@@ -46,7 +46,7 @@ class Repo:
             git(self.main, "config", k, v)
         git(self.main, "remote", "add", "origin", str(tmp / "origin.git"))
         (self.main / ".gitignore").write_text(
-            "/output/\n/_archive/\n/tools/\n__pycache__/\n.env*\n.secrets*\n/link\n/nested/\n")
+            "/output/\n/_archive/\n/tools/\n__pycache__/\n.env*\n.secrets*\n/.claude/\n/link\n/nested/\n")
         git(self.main, "add", ".gitignore")
         commit(self.main, "base")
         git(self.main, "push", "-q", "origin", "main")
@@ -286,6 +286,7 @@ def test_refuses_while_a_swarm_window_is_open(repo, capsys, ends, is_open):
     "tools/gmail_credentials.json", "tools/calendar_token.json",
     "tools/calendar_write_token.json", "output/saved/gmail_token.json",
     "tools/linkedin-scanner/src/cache/login.png", "output/saved/session_cookie.pkl",
+    ".claude/settings.local.json",
     # Caches are not archived, but the removal deletes what is in them.
     "__pycache__/.env.local", "output/.pytest_cache/.secrets",
     "tools/.mutation-cache/gmail_token.json"])
@@ -304,24 +305,50 @@ def test_refuses_a_secrets_file_and_never_reads_it(repo, capsys, name):
         p.chmod(0o600)
 
 
-def test_every_credential_rule_in_gitignore_is_a_secrets_name():
-    """A rule counts when its own name or the comment above it names a credential: a folder rule
+# Rules a credential word points at, read and found to hold none.
+NO_CREDENTIAL = {
+    "tools/.gmail_state*",      # Gmail ids
+    # Lists of names and words that the privacy checks read.
+    "tools/.pii-denylist-retired.txt", "tools/.pii-denylist-targetwords.txt",
+    "tools/.sealed-meetings*", "tools/.*-classifier.txt",
+    "/.mutation-cache/",        # test verdicts, keyed by content
+}
+
+
+def credential_rules(text):
+    """The rules whose own name or the comment above them has a credential word: a folder rule
     such as a scanner's cache says only in its comment that it holds a session cookie."""
     found, comment, previous = [], "", ""
-    for line in (ROOT / ".gitignore").read_text().splitlines():
+    for line in text.splitlines():
         if line.startswith("#"):
             comment = (comment if previous.startswith("#") else "") + line
         elif not line:
             comment = ""
-        elif (re.search("token|credential|secret|cookie|passw|key|env", line, re.I)
-              or re.search("credential|cookie|oauth|passw|calendar.*token", comment, re.I)):
+        elif re.search(r"token|credential|secret|cookie|passw|key|env|oauth|\bpin\b",
+                       line + comment, re.I):
             found.append(line)
         previous = line
-    found.remove("tools/.gmail_state*")     # its comment says it: Gmail ids, not a credential
-    assert {".env", "tools/gmail_token*", "tools/calendar_token*",
+    return found
+
+
+def test_every_credential_rule_in_gitignore_is_a_secrets_name():
+    found = credential_rules((ROOT / ".gitignore").read_text())
+    assert {".env", "tools/gmail_token*", "tools/calendar_token*", ".claude/settings.local.json",
             "tools/linkedin-scanner/src/cache/"} <= set(found)
-    assert [f for f in found if not any(p.lower().startswith(closeout.SECRETS)
-                                        for p in Path(f).parts)] == []
+    assert NO_CREDENTIAL <= set(found), "a reviewed rule is gone from .gitignore"
+    assert [f for f in found if f not in NO_CREDENTIAL and not any(
+        p.lower().startswith(closeout.SECRETS) for p in Path(f).parts)] == []
+
+
+@pytest.mark.parametrize("text,found", [
+    ("# session token\ntools/new/\n", ["tools/new/"]),
+    ("# the PIN\n# of a phone\ntools/new/\ntools/other/\n", ["tools/new/", "tools/other/"]),
+    ("tools/api_key.txt\n", ["tools/api_key.txt"]),
+    ("# session token\n\ntools/new/\n", []),
+    ("# session token\na.key\n# reports\ntools/new/\n", ["a.key"]),
+])
+def test_a_credential_word_in_the_name_or_the_comment_marks_a_rule(text, found):
+    assert credential_rules(text) == found
 
 
 @pytest.mark.parametrize("target", ["folder", "file", "gone"])
@@ -383,6 +410,139 @@ def test_a_failed_git_removal_is_reported(repo, capsys):
     refused(repo, capsys, repo.wt, *LESSON)
     repo.push_backup()
     only(refused(repo, capsys, repo.wt, *LESSON), "git worktree remove")
+
+
+# --- the second look, right before the removal ------------------------------------------
+
+def between(monkeypatch, act):
+    """Run `act` after the archive is found in the backup and before the second look."""
+    real = closeout.backed_up
+
+    def backed_up(*a):
+        found = real(*a)
+        act()
+        return found
+    monkeypatch.setattr(closeout, "backed_up", backed_up)
+
+
+@pytest.fixture
+def ready(repo, capsys):
+    """Archived and backed up: the next run removes the worktree."""
+    only(refused(repo, capsys, repo.wt, *LESSON), NOT_BACKED_UP)
+    repo.push_backup()
+    return repo
+
+
+CHANGED = "changed after it was archived: "
+
+
+@pytest.mark.parametrize("act,text", [
+    (lambda r: (r.wt / "output").mkdir() or (r.wt / "output" / "new.md").write_text("x"),
+     CHANGED + "output/new.md"),
+    (lambda r: (r.wt / LEDGER).write_text("vt"), CHANGED + LEDGER),         # the same size
+    (lambda r: (r.wt / LEDGER).unlink(), CHANGED + LEDGER),
+    (lambda r: (r.wt / LEDGER).unlink() or (r.wt / LEDGER).symlink_to("wt"), CHANGED + LEDGER),
+    (lambda r: (r.wt / "new.txt").write_text("x"), "uncommitted files: ?? new.txt"),
+    (lambda r: (r.wt / "base").write_text("x"), "uncommitted files:  M base"),
+    (lambda r: commit(r.wt, "work"), "not on GitHub"),
+    (lambda r: commit(r.wt, "work") and git(r.wt, "push", "-q", "origin", "wt"),
+     CHANGED + "its tip or branch"),
+    (lambda r: git(r.wt, "switch", "-qc", "other"), CHANGED + "its tip or branch"),
+    (lambda r: (r.wt / ".env").write_text("x"), "secrets file, which is never copied: .env"),
+    (lambda r: r.window(("122326", at(days=1))), "window"),
+], ids=["new ignored file", "ignored file rewritten", "ignored file gone", "ignored file a link",
+        "new file", "tracked file", "commit", "pushed commit", "other branch", "secrets file",
+        "swarm window"])
+def test_refuses_a_worktree_that_changed_since_its_archive(ready, capsys, monkeypatch, act, text):
+    between(monkeypatch, lambda: act(ready))
+    only(refused(ready, capsys, ready.wt, *LESSON), text)
+
+
+def test_a_worktree_removed_by_someone_else_is_not_reported_as_removed(ready, capsys, monkeypatch):
+    between(monkeypatch, lambda: git(ready.main, "worktree", "remove", str(ready.wt)))
+    code, out = run(ready, capsys, "remove", ready.wt, *LESSON)
+    assert code == 1 and out["removed"] is False
+    only(out["refused"], "no longer a linked worktree")
+
+
+@pytest.fixture
+def live():
+    """Start a process that holds a folder or files until the test ends."""
+    started = []
+
+    def start(cwd, *opened):
+        code = ("import sys\nf = [open(a) for a in sys.argv[1:]]\n"
+                "print(1, flush=True)\nsys.stdin.read()")
+        p = subprocess.Popen([sys.executable, "-c", code, *map(str, opened)], cwd=cwd,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        started.append(p)
+        assert p.stdout.readline() == b"1\n"
+    yield start
+    for p in started:
+        p.communicate()
+
+
+HOLDS = {
+    "working folder": lambda r: (r.wt,),
+    "working folder below": lambda r: (r.wt / "tools",),
+    "open file": lambda r: (r.tmp, r.wt / LEDGER),
+}
+
+
+@pytest.mark.parametrize("hold", HOLDS)
+@pytest.mark.parametrize("when", ["before the archive", "after the archive"])
+def test_refuses_a_worktree_a_live_process_uses_and_removes_the_next(ready, capsys, monkeypatch,
+                                                                     live, hold, when):
+    other = ready.add("wt-2")           # its name begins with the name of the one in use
+    only(refused(ready, capsys, other, *LESSON), NOT_BACKED_UP)
+    ready.push_backup()
+    with monkeypatch.context() as m:
+        if when == "after the archive":
+            between(m, lambda: live(*HOLDS[hold](ready)))
+        else:
+            live(*HOLDS[hold](ready))
+        only(refused(ready, capsys, ready.wt, *LESSON), f"live process uses it: {ready.wt}")
+    assert run(ready, capsys, "remove", other, *LESSON)[0] == 0 and not other.exists()
+
+
+def test_a_path_typed_in_another_case_is_still_found_in_use(repo, capsys, live):
+    """git keeps the path as it was typed, lsof prints it as it is on the disk."""
+    (repo.tmp / "Dir").mkdir()
+    (repo.tmp / "dir").mkdir(exist_ok=True)
+    wt = repo.add("dir/a b", "--detach")
+    live(wt)
+    only(refused(repo, capsys, wt, *LESSON), "live process")
+
+
+@pytest.mark.parametrize("script", [
+    None,                       # not found
+    "exit 1",                   # an error and no output
+    "echo p1; echo n/",         # an answer without closeout.py itself
+    '"$REAL" "$@"; exit 1',     # an answer that lsof itself calls incomplete
+])
+def test_refuses_when_lsof_gives_no_whole_answer(repo, capsys, monkeypatch, script):
+    monkeypatch.setenv("REAL", shutil.which("lsof"))
+    only_here = repo.tmp / "bin"
+    only_here.mkdir()
+    for tool in ("git", "bash"):
+        (only_here / tool).symlink_to(shutil.which(tool))
+    if script:
+        (only_here / "lsof").write_text(f"#!/bin/sh\n{script}\n")
+        (only_here / "lsof").chmod(0o755)
+    monkeypatch.setenv("PATH", str(only_here))
+    only(refused(repo, capsys, repo.wt, *LESSON), "lsof")
+    assert records(repo) == []
+
+
+def test_the_dry_run_names_a_worktree_in_use_and_asks_lsof_once(repo, capsys, monkeypatch, live):
+    repo.add("free")
+    live(repo.wt)
+    calls, real = [], closeout.open_paths
+    monkeypatch.setattr(closeout, "open_paths", lambda: calls.append(1) or real())
+    out = run(repo, capsys)[1]
+    got = {Path(v["path"]).name: v["refused"] for v in out["worktrees"]}
+    only(got["wt"], "live process")
+    assert got["free"] == [] and calls == [1]
 
 
 @pytest.mark.parametrize("which", ["main", "tmp"])

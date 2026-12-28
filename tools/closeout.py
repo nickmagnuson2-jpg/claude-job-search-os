@@ -16,9 +16,12 @@ COMMANDS
 A removal takes two runs. The first archives the gitignored files and record.json under
 _archive/worktrees/ in the main checkout and refuses, because the archive is not in the
 private backup yet. A run after the next pushed backup finds it there and removes the worktree.
-The branch is never deleted.
+The branch is never deleted. Right before the removal everything is looked at again, and a
+worktree that changed since its archive or that a live process uses is refused.
 
-LIMIT. "No swarm window is open" is read from the swarm launch records. It does not cover a
+LIMITS. The second look does not see a file written in the moment between it and git's delete, a
+process of another user, or a session that has no process, folder or file open in the worktree.
+"No swarm window is open" is read from the swarm launch records. It does not cover a
 session outside a swarm's section list (a lane), or one that works on after its swarm's ends_at.
 
 Exit 0 removed, or a dry run; 1 refused; 2 usage error. Output is one JSON object; the dry run's
@@ -50,7 +53,7 @@ CACHES = {"__pycache__", ".pytest_cache", ".mutation-cache"}
 # Name prefixes, never opened, copied or hashed. The OAuth stems are .gitignore's: a temp file or
 # a copy of a token holds the token too.
 SECRETS = (".env", ".secrets", "gmail_token", "gmail_credentials", "calendar_token",
-           "calendar_write_token", "linkedin-scanner", "session_cookie")
+           "calendar_write_token", "linkedin-scanner", "session_cookie", "settings.local")
 MAIN_REF = "refs/remotes/origin/main"
 BACKUP_REF = "refs/remotes/origin/master"
 
@@ -112,7 +115,20 @@ def ignored_files(wt: Path) -> tuple[list[str], list[str]]:
     return [f for f in files if not CACHES & set(Path(f).parts)], bad
 
 
-def check(main: Path, w: dict, windows: list[str]) -> dict:
+def open_paths() -> set[str] | None:
+    """Every path a live process has open or as its working folder, in one lsof for the whole Mac;
+    None when the answer is not whole. Casefolded: git keeps a path as typed, lsof as on disk."""
+    try:
+        r = subprocess.run(["lsof", "-n", "-P", "-w", "-F", "pn"], capture_output=True)
+    except OSError:
+        return None
+    lines = os.fsdecode(r.stdout).splitlines()
+    if r.returncode or f"p{os.getpid()}" not in lines:
+        return None
+    return {line[1:].casefold() for line in lines if line.startswith("n/")}
+
+
+def check(main: Path, w: dict, windows: list[str], opened: set[str] | None) -> dict:
     """The verdict on one worktree: everything that does not depend on the caller's arguments."""
     wt, files = Path(w["path"]), []
     refused = list(windows)
@@ -127,6 +143,12 @@ def check(main: Path, w: dict, windows: list[str]) -> dict:
             refused.append(f"it has uncommitted files: {(status.stdout or status.stderr)[:300]}")
         files, bad = ignored_files(wt)
         refused += bad
+        root = os.path.realpath(wt)
+        inside = root.casefold()
+        if opened is None:
+            refused.append("lsof gave no whole answer, so a live process may be using it")
+        elif any(p == inside or p.startswith(inside + "/") for p in opened):
+            refused.append(f"a live process uses it: {root}")
     landed = _git(main, "merge-base", "--is-ancestor", w["tip"], MAIN_REF).returncode == 0
     return {**w, "landed": landed, "refused": refused, "files": files}
 
@@ -138,6 +160,16 @@ def lesson_problem(main: Path, ref: str | None) -> str | None:
     if row is None or lessons.is_event(row) or lessons.validate(row):
         return f"--lesson {ref!r} names no valid lesson row (SWARM:LINE)"
     return None
+
+
+def digest(path: Path) -> str | None:
+    """What the record says of one file: a link's target, else its sha256; None if unreadable."""
+    try:
+        if path.is_symlink():
+            return f"link to {os.readlink(path)}"
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def archive(main: Path, v: dict, a: argparse.Namespace) -> Path:
@@ -154,11 +186,8 @@ def archive(main: Path, v: dict, a: argparse.Namespace) -> Path:
         copy = new / "files" / f
         copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(wt / f, copy, follow_symlinks=False)
-        if copy.is_symlink():
-            hashes[f] = f"link to {os.readlink(copy)}"
-            continue
-        hashes[f] = hashlib.sha256(copy.read_bytes()).hexdigest()
-        if hashes[f] != hashlib.sha256((wt / f).read_bytes()).hexdigest():
+        hashes[f] = digest(copy)
+        if hashes[f] != digest(wt / f):
             raise OSError(f"the archived copy differs from its source: {f}")
     new.mkdir(parents=True, exist_ok=True)
     # No time in the record: a second run must write the same bytes, or it never matches the backup.
@@ -183,12 +212,30 @@ def backed_up(main: Path, record: Path) -> bool:
     return r.returncode == 0 and r.stdout == record.read_text(encoding="utf-8")
 
 
+def changed_since(main: Path, v: dict, record: Path) -> list[str]:
+    """The second look: why the worktree `v` is no longer the one the record describes."""
+    wt = Path(v["path"])
+    kept = json.loads(record.read_text(encoding="utf-8"))["files"]
+    changed = [f for f, h in kept.items() if digest(wt / f) != h]
+    w = next((w for w in linked(main) if w["path"] == v["path"]), None)
+    if w is None:
+        return ["it is no longer a linked worktree of this repo"]
+    # After the hashes, so that what is written while they are made is still seen.
+    again = check(main, w, open_windows(main), open_paths())
+    if again["refused"]:
+        return again["refused"]
+    changed += sorted(set(again["files"]) - set(kept))
+    if (w["tip"], w["branch"]) != (v["tip"], v["branch"]):
+        changed.append("its tip or branch")
+    return [f"it changed after it was archived: {', '.join(changed[:5])}"] if changed else []
+
+
 def remove(main: Path, a: argparse.Namespace) -> dict:
     path = str(Path(a.path).resolve())
     w = next((w for w in linked(main) if str(Path(w["path"]).resolve()) == path), None)
     if w is None:
         return {"path": path, "removed": False, "refused": ["not a linked worktree of this repo"]}
-    v = check(main, w, open_windows(main))
+    v = check(main, w, open_windows(main), open_paths())
     refused = v["refused"]
     if problem := lesson_problem(main, a.lesson):
         refused.append(problem)
@@ -206,6 +253,9 @@ def remove(main: Path, a: argparse.Namespace) -> dict:
         refused.append(f"archived, but the archive is not in the pushed backup ({BACKUP_REF} of the "
                        "backup's git folder); run this again after the next backup")
         return out
+    if again := changed_since(main, v, record):
+        refused += again
+        return out
     r = _git(main, "worktree", "remove", w["path"])
     if r.returncode:
         refused.append(f"git worktree remove: {r.stderr.strip()}")
@@ -214,8 +264,8 @@ def remove(main: Path, a: argparse.Namespace) -> dict:
 
 
 def dry_run(main: Path) -> dict:
-    windows = open_windows(main)
-    rows = [check(main, w, []) for w in linked(main)]
+    windows, opened = open_windows(main), open_paths()
+    rows = [check(main, w, [], opened) for w in linked(main)]
     for v in rows:
         v["files"] = len(v["files"])
     refused = sum(bool(v["refused"]) for v in rows)
