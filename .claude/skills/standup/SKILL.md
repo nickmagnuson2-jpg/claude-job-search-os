@@ -3,7 +3,7 @@ name: standup
 description: Morning briefing — pipeline health, today's top 3 actions, pending outreach, corpus state, and a momentum read of the search state
 argument-hint: [none]
 user-invocable: true
-allowed-tools: Read(*), Glob(inbox/*), Glob(data/reflections/*), Glob(data/workbooks/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/standup_collect.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/promotion_schema.py reach:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py:*), Bash(ls:*), Bash(stat:*), Write(data/weekly-review-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(inbox/*), Glob(data/reflections/*), Glob(data/workbooks/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/standup_collect.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/promotion_schema.py reach:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/mutation_trend.py first-run:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/fetch_source_email.py:*), Bash(ls:*), Bash(stat:*), Write(data/weekly-review-log.md), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Standup — Morning Briefing
@@ -385,7 +385,8 @@ echo "sweep_armed=$?"   # 0 = loaded; non-zero = not scheduled (or no sweep job 
 **`sweep_armed` non-zero means SKIP STEP 1c ENTIRELY.** The sweep is a TEMPORARY job,
 deliberately absent from `tools/launchd/install.sh`'s `PLISTS` array, and it is unloaded once a
 campaign finishes. Not-armed is the normal resting state, not a fault. Do not warn about it, do
-not offer to arm it, do not run `mutation_trend`. Say nothing.
+not offer to arm it, do not run `mutation_trend.py record` or `show`. Say nothing. (Step 2w's
+`first-run` line reads other data and does not depend on the sweep.)
 
 If armed:
 
@@ -745,6 +746,16 @@ leave out `others` when there are none. "Proven" means that the test runs the ch
 the check is broken, not that it tests the right decision. If the command is not done when the
 brief is ready, print `Rule reach: still running` and give the line when it ends; if it fails,
 print `Rule reach unavailable (<error>)`.
+
+**Do new tests get better (same day, once a week).** This runs whether or not the sweep job of
+Step 1c is loaded:
+
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/mutation_trend.py first-run
+```
+
+Print its one line in the brief, verbatim, under the `Rule reach` line, also when it says
+`unavailable`.
 
 ### Step 3: Generate the Brief
 

@@ -11,10 +11,13 @@ APPEND-ONLY, newest-last, one row per recorded sweep. Never rewrite a historical
 whole value is the series. Re-recording the same baseline mtime is refused rather than
 duplicated, so a second `record` after a re-read is a no-op instead of a fake data point.
 
-  record   read a baseline.jsonl, append one dated row (refuses an unchanged baseline)
-  show     print the series with deltas
+  record     read a baseline.jsonl, append one dated row (refuses an unchanged baseline)
+  show       print the series with deltas
+  first-run  print one line: the share of changed-line breaks that the first run of a file on
+             a branch missed, per week. It answers another question, whether new tests are
+             better the first time, from the rows mutation_check.py writes. /standup prints it.
 
-Both take --state-dir (default: the live baseline directory).
+`record` and `show` take --state-dir (default: the live baseline directory).
 """
 from __future__ import annotations
 
@@ -29,6 +32,11 @@ import mutation_state  # noqa: E402
 DEFAULT_STATE = mutation_state.state_dir()
 TREND_NAME = mutation_state.TREND_NAME
 
+# First runs count from this Monday. Branches that were open when the result row was built
+# (2026-12-27) had their first runs before it, so their next run would pass for a first one.
+SERIES_START = dt.date(2027, 1, 4)
+MIN_RUNS = 20       # a choice, not a measurement: a week with fewer is shown, not compared
+GROUP = 4           # weeks compared with the same number of weeks before them
 
 # The aggregation lives in mutation_state, because mutation_report.py had its own inline
 # copy of the same domain rule and the two had already diverged. `summarise` is
@@ -91,13 +99,90 @@ def cmd_show(state_dir: Path) -> int:
     return 0
 
 
+def first_runs(rows: list[dict]) -> list[dict]:
+    """The one definition of a first run: the earliest row of a file on a branch, kept when it
+    measured changed lines only. A whole-file first run is not comparable, and the run after
+    it is not a first run. mutation_check.py writes no row for a run that was refused or
+    killed or tried no break, so every row is a finished run."""
+    seen, out = set(), []
+    for r in sorted(rows, key=lambda r: dt.datetime.fromisoformat(r["started_at"])):
+        work = (r["target"], r["branch"])
+        if r["branch"] is None or work in seen:
+            continue
+        seen.add(work)
+        if r["scope"] == "changed_lines_only":
+            out.append(r)
+    return out
+
+
+def _share(runs: list[dict]) -> tuple[float, str]:
+    """Percent missed over all breaks of `runs`, and the same as text with its counts."""
+    missed, tried = sum(r["missed"] for r in runs), sum(r["tried"] for r in runs)
+    pct = round(100 * missed / tried, 1)
+    return pct, f"{pct}% ({missed} of {tried}, {len(runs)} runs)"
+
+
+def first_run_line(rows: list[dict], today: dt.date) -> str:
+    """The weekly line. Only complete weeks count, Monday to Sunday."""
+    monday = max(today - dt.timedelta(days=today.weekday()), SERIES_START)
+    weeks = [[] for _ in range((monday - SERIES_START).days // 7)]
+    for r in first_runs(rows):
+        n = (dt.datetime.fromisoformat(r["started_at"]).date() - SERIES_START).days // 7
+        if 0 <= n < len(weeks):
+            weeks[n].append(r)
+    compared = [w for w in weeks if len(w) >= MIN_RUNS]
+    if not weeks:
+        line = f"Tests: counting starts on {SERIES_START}."
+    elif not weeks[-1]:
+        line = "Tests: no first run last week."
+    else:
+        line = ("Tests: share of deliberate breaks that new tests missed on their first run, "
+                f"last week: {_share(weeks[-1])[1]}.")
+        if len(weeks[-1]) < MIN_RUNS:
+            line += f" Under {MIN_RUNS} runs, so this week is not compared."
+    if len(compared) >= 2 * GROUP:
+        new, new_text = _share(sum(compared[-GROUP:], []))
+        old, old_text = _share(sum(compared[-2 * GROUP:-GROUP], []))
+        word = "better" if new < old else "worse" if new > old else "no change"
+        return f"{line} Last {GROUP} weeks {new_text}, the {GROUP} before {old_text}: {word}."
+    if len(compared) >= GROUP:
+        line += f" Baseline {_share(sum(compared[:GROUP], []))[1]}."
+    else:
+        end = monday + dt.timedelta(weeks=GROUP - len(compared), days=-1)
+        line += f" Baseline until {end}."
+    first = monday + dt.timedelta(weeks=2 * GROUP - len(compared))
+    return f"{line} From {first} this line can say better or worse."
+
+
+def cmd_first_run(path: Path | None, today: dt.date) -> int:
+    if path is None:
+        # Imported here: only this command needs the file mutation_check.py writes.
+        import mutation_check
+        import vault_paths
+        root = vault_paths.main_checkout(Path(__file__).resolve().parents[1])
+        path = Path(root) / mutation_check.RESULT_ROWS
+    try:
+        if not path.exists():
+            raise OSError(f"no file {path}")
+        print(first_run_line(mutation_state.read_rows(path), today))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"Tests: first-run share unavailable ({type(e).__name__}: {e})")
+        return 1
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["record", "show"])
+    ap.add_argument("command", choices=["record", "show", "first-run"])
     ap.add_argument("--state-dir", type=Path, default=DEFAULT_STATE)
     ap.add_argument("--note", default="", help="short label for this data point")
+    ap.add_argument("--rows", type=Path, help="first-run: another result file")
+    ap.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today(),
+                    help="first-run: print the line as of this day")
     args = ap.parse_args(argv)
+    if args.command == "first-run":
+        return cmd_first_run(args.rows, args.today)
     if args.command == "record":
         return cmd_record(args.state_dir, args.note)
     return cmd_show(args.state_dir)
