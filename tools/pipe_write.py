@@ -53,7 +53,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
 import md_table  # noqa: E402
 from stage_vocab import applied_dates, applied_stamp, is_applied_stage  # noqa: E402
-from md_table import JsonArgumentParser, file_holds, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
+from md_table import JsonArgumentParser, file_holds, find_section, load_lines, is_sep_row, merge_notes, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic_or_exit  # noqa: E402
 
 # Stages a row may be archived under. Must stay in sync with
 # todo_write.py TERMINAL_STAGES, which exact-matches these in ## Archived —
@@ -149,7 +149,7 @@ def save_lines(path: Path, lines: list, original_content: str) -> None:
     content = "\n".join(lines)
     if original_content.endswith("\n"):
         content += "\n"
-    md_table.write_atomic_or_exit(path, content)
+    write_atomic_or_exit(path, content)
     # Keep data/companies.yaml in step with any company this write introduced.
     try:
         from company_dim import sync_after_write
