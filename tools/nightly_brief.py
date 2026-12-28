@@ -47,6 +47,7 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
+import brief_write  # noqa: E402  record: the one record of a written brief
 import launch_swarm  # noqa: E402  brief_check, template_rules: imported, never copied
 import nightly_run  # noqa: E402  the steps, who records each, and their commands
 import outside_text  # noqa: E402  cleaning model-read text and the pass-by-file form: one copy
@@ -558,6 +559,9 @@ def generate(root: Path, date: str, org: str, standby: str, standing_file: str |
                              launch_problems(folder / name, org, ledger_root or root)]
         if problems:
             raise Refused("brief_check refuses: " + " | ".join(problems[:12]))
+        for name in ("brief.md", "morning.md"):
+            if name in files:
+                brief_write.record(folder / name, files[name], "nightly_brief")
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise

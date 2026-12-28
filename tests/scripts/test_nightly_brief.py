@@ -241,6 +241,14 @@ def test_a_generated_brief_carries_its_end_and_passes_all_but_the_run_gates(stub
         assert nb.launch_problems(r["folder"] / name, "org-x", repo) == []
 
 
+def test_both_briefs_are_recorded_as_written_by_a_writer(stub, tmp_path):
+    folder = gen(make_repo(tmp_path, [row(1, "Acme")]))["folder"]
+    for name in ("brief.md", "morning.md"):
+        assert nb.brief_write.recorded(folder / name)
+        (folder / name).write_text((folder / name).read_text() + "x")
+        assert not nb.brief_write.recorded(folder / name)
+
+
 def test_next_free_letter(stub, tmp_path):
     repo = make_repo(tmp_path, [row(1, "Acme")])
     (repo / "output/swarm-120926a").mkdir()
