@@ -559,6 +559,106 @@ def test_a_todo_finds_the_prep_file_through_a_known_company_or_contact(tmp_path)
     assert [t for _, _, t in _listed(root)] == ["11:00 AM"]
 
 
+LEE = "| Lee Sample | Echo | PM | peer | 2026-01-01 | 2026-01-06 | — |\n"
+
+
+@pytest.mark.parametrize("text, dropped", [
+    # a thing to do after a call: the date is that call's, and that call has a line of its own
+    ("Update Sam after the Fri 1/9 Lee call", True),
+    ("Thank Sam after the 1/9 Lee call with how it went", True),
+    ("Follow up with Lee after the call 1/9", True),
+    ("Sam replies after Echo screens end Fri 1/9", True),
+    ("Send the memo after our Echo interview on Fri 1/9", True),
+    ("Follow up after the call 1/9", False),              # whose call is not said
+    ("Update Sam after the Fri 1/9 Leeds call", False),   # another name
+    # a call to come
+    ("Follow up: Lee, Call Fri 1/9 1:30 PM", False),
+    ("Panel after the Echo screen Fri 1/9", False),       # its own call word is in front
+    ("Reply after the Echo screen, then call Fri 1/9", False),
+    ("Ask Lee after lunch Fri 1/9 about the call", False),   # "after" names no call
+    ("Slides after the Echo screen Fri 1/9 2:00 PM", False),  # a clock time is a call's
+    ("Send questions before the Lee call (Fri 1/9 1 PM PT)", False),
+])
+def test_a_call_after_the_word_after_goes_only_when_it_has_its_own_line(tmp_path, text, dropped):
+    for sub, own, extra in (("with", "1/9", dropped), ("other-day", "1/8", False), ("without", None, False)):
+        (tmp_path / sub).mkdir()
+        root = _calls_repo(tmp_path / sub, pipe=_pipe_row("Acme", action=text), contacts=LEE,
+                           todo=_todo_row(f"Echo panel {own} 11:00 AM") if own else "")
+        assert ("Acme" in [w for w, _, _ in _listed(root)]) is not extra, sub
+
+
+def test_two_references_to_one_call_without_a_line_of_its_own_are_one_line(tmp_path):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action="Follow up after the call 1/9"),
+                       todo=_todo_row("Acme: thank Sam after the call 1/9"))
+    assert _listed(root) == [("Acme", "2026-01-09", None)]
+
+
+@pytest.mark.parametrize("task, prepared", [
+    ("Acme Widg: call", True),                       # the last word of the name cut short
+    ("Acme Widgets: call", True),
+    ("Acme Wid: call", False),                        # under four letters: too short to tell
+    ("Acme Widgetsx: call", False),              # longer than the name
+    ("Acme Widgery: call", False),                   # another word
+    ("Beta Widg: call", False),
+    ("Acme: call", False),                            # one word of two
+    ("Widg: call", False),
+])
+def test_a_todo_finds_a_company_whose_last_word_it_cuts_short(tmp_path, task, prepared):
+    root = _calls_repo(tmp_path, todo=_todo_row(task + " Fri 1/9 9:00 AM"),
+                       contacts="| Lee Sample | Acme Widgets | PM | peer | 2026-01-01 | 2026-01-06 | — |\n",
+                       files=["output/acme-widgets/010826-prep.md"])
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert (len(out["prepared"]), len(out["calls"])) == ((1, 0) if prepared else (0, 1))
+
+
+@pytest.mark.parametrize("due, notes, shown", [
+    ("2026-01-08", "", True),
+    ("2026-01-01", "", True),                            # 7 days ago
+    ("2025-12-31", "", False),                           # 8
+    ("2026-01-20", "Booked 12/1", True),           # the due date counts first
+    ("—", "", True),                                     # nothing tells its age
+    ("—", "Booked 2026-01-01", True),
+    ("—", "Booked 2025-12-31", False),
+    ("—", "Booked 2025-12-20, moved 1/5", True),         # the newest date
+    ("—", "Booked 2025-12-20, deck due 1/20", False),    # a date to come is not when it was written
+])
+def test_an_undated_call_in_an_old_todo_is_not_shown_every_morning(tmp_path, due, notes, shown):
+    """A day's name reaches a week at most, so "today" in a to-do of last month is over."""
+    root = _calls_repo(tmp_path, todo=_todo_row("Beta call today 2pm", notes).replace("2026-01-08", due))
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [u["who"] for u in out["undated"]] == ["Beta call today 2pm"] * shown
+
+
+@pytest.mark.parametrize("entry, shown", [
+    ("2026-01-08", True), ("2026-01-01", True), ("2025-12-31", False)])
+def test_an_undated_call_in_an_old_contact_entry_is_not_shown_every_morning(tmp_path, entry, shown):
+    root = _calls_repo(tmp_path, contacts=LEE, log=f"### Lee Sample — Echo\n\n#### {entry} | email | booked\n"
+                                                   "**Follow-up:** Call Friday 11am\n")
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [u["who"] for u in out["undated"]] == ["Lee Sample (Echo)"] * shown
+
+
+@pytest.mark.parametrize("action, files, listed", [
+    ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010826-prep.md"], ["2:30 PM PT"]),
+    ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010826-prep.md", "010926-prep-lee.md"], []),
+    ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", [], ["9:00 AM PT", "2:30 PM PT"]),
+    ("Call Thu 1/8 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010726-prep.md"], []),   # two days
+])
+def test_one_prep_file_counts_for_one_call_of_a_company_on_a_day(tmp_path, action, files, listed):
+    root = _calls_repo(tmp_path, pipe=_pipe_row("Acme", action=action),
+                       files=["output/acme/" + f for f in files])
+    out = sc.calls_without_prep(root, "2026-01-08")
+    assert [c["time"] for c in out["calls"]] == listed
+    assert all(c["newest_prep"] == ("output/acme/" + files[0] if files else None) for c in out["calls"])
+
+
+def test_one_prep_file_counts_for_each_company_on_the_same_day(tmp_path):
+    root = _calls_repo(tmp_path, pipe=(_pipe_row("Acme", action="Call Fri 1/9 9:00 AM")
+                                       + _pipe_row("Beta", action="Call Fri 1/9 2:00 PM")),
+                       files=["output/acme/010826-prep.md", "output/beta/010826-prep.md"])
+    assert _listed(root) == []
+
+
 @pytest.mark.parametrize("name", ["job-pipeline.md", "job-todos.md", "networking.md"])
 @pytest.mark.parametrize("fault", ["missing", "not-utf8", "no-table"])
 def test_a_source_that_cannot_be_read_is_named_and_the_others_still_count(tmp_path, name, fault):

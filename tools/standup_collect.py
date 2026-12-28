@@ -203,6 +203,7 @@ def collect(root: Path, target_date: str, read_only: bool = False) -> dict:
 # --- calls with no prep file (a call could be minutes away with no prep) -----------------
 
 PREP_MAX_AGE_DAYS = 14      # an older prep file belongs to an earlier process
+UNDATED_MAX_AGE_DAYS = 7    # "Friday" and "today" in an older entry are over
 _CLAUSE_RE = re.compile(r";|\.\s|\n")
 # "/prep-interview", "data/notes/interview.md" and "[ws:interview-x]" name no interview, and
 # todo_write's '[rev DATE: task was "..."]' keeps the old time of a call that moved.
@@ -220,6 +221,9 @@ _NOT_A_CALL_DATE_RE = re.compile(
 # One of these between the call word and the date gives the date to something else.
 _OTHER_ACTION_RE = re.compile(
     r"\b(?:done|held|completed|sent|nudge|follow[- ]?up|check|reply)\b", re.I)
+# "after the Fri 1/9 Lee call", "after the call 1/9": the date of a call that is only referred to.
+_AFTER_RE = re.compile(r"\bafter\b(?P<what>[^,:;(]*)$", re.I)
+_THE_DAY_RE = re.compile(r"\s+the\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+)?$", re.I)
 # These name a call only in a clause that also has a clock time: "round 1/9" is often a note.
 _TIMED_CALL_RE = re.compile(r"\b(?:round|chat|coffee|zoom|video)\b", re.I)
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
@@ -271,10 +275,18 @@ def _undated_clock(clause: str, dates: list[re.Match]) -> bool:
     return False
 
 
+def _refers_to_a_past_call(before: str) -> bool:
+    """Does `before`, the clause up to a date, say "after" that date's call? Not when a call word
+    comes first: "Panel after the screen Fri 1/9" is the panel's date."""
+    m = _AFTER_RE.search(before)
+    return bool(m and not _event_ends(before[:m.start()])
+                and (_event_ends(m["what"]) or _THE_DAY_RE.fullmatch(m["what"])))
+
+
 def _calls_in(text: str, days: list[date]) -> list[dict]:
     """Every call that `text` places on one of `days`: {date, time, minutes}. A clause with a call's
     clock time but no date this can read gives {date: None, time, text}, so no call is dropped
-    without a word.
+    without a word. A call only named after "after" also has {after: its clause}.
 
     A date is a call's when its clause also has a call word, or when it has a clock time and
     the text has a call word elsewhere or the clause has one of _TIMED_CALL_RE."""
@@ -295,7 +307,11 @@ def _calls_in(text: str, days: list[date]) -> list[dict]:
             if day is None or _NOT_A_CALL_DATE_RE.search(before):
                 continue
             stop = dates[i + 1].start() if i + 1 < len(dates) else len(clause)
-            clock = _TIME_RE.search(clause, m.end(), stop) or (
+            clock = _TIME_RE.search(clause, m.end(), stop)
+            if clock is None and _refers_to_a_past_call(before):
+                found.append({"date": day, "time": None, "minutes": None, "after": clause})
+                continue
+            clock = clock or (
                 _TIME_RE.search(before) if i == 0 else None)
             ends = _event_ends(before)
             if ends and _OTHER_ACTION_RE.search(before, ends[-1]):
@@ -315,13 +331,23 @@ def _name_slugs(name: str) -> set[str]:
     return {s for s in map(slugify, parts) if len(s) > 2}
 
 
-def _prep_file(root: Path, slugs: set[str], call_day: date) -> tuple[bool, str | None]:
-    """(is there a prep file for a call on call_day, that file or else the newest older one).
+def _named_in(slug: str, hay: str) -> bool:
+    """Is the name `slug` in `hay` ("-word-word-"), whole or with its last word cut to four or
+    more letters ("Acme Widg" is Acme Widgets)? A name of one word must be whole."""
+    head, _, last = slug.rpartition("-")
+    return f"-{slug}-" in hay or bool(head) and any(
+        f"-{head}-{last[:n]}-" in hay for n in range(4, len(last)))
+
+
+def _prep_file(root: Path, slugs: set[str], call_day: date, nth: int = 0) -> tuple[bool, str | None]:
+    """(is there a prep file for the nth call on call_day, that file or else the newest other one).
+
+    One file counts for one call: two calls with a company on one day need two files.
 
     It is for this call when its name is dated 0 to PREP_MAX_AGE_DAYS before it, and after
     the last call held with that company (coaching/progress/), whose prep it would be. A file
     dated after call_day is for a later call: a prep file often has the day of its call."""
-    older = []
+    fresh, older = [], []
     for slug in sorted(slugs):
         held = max((p.name[:10] for p in (root / "coaching" / "progress").glob("*.md")
                     if f"-{slug}-" in f"-{p.stem}-" and not p.stem.endswith("-outcome")
@@ -335,9 +361,12 @@ def _prep_file(root: Path, slugs: set[str], call_day: date) -> tuple[bool, str |
             if made > call_day:
                 continue
             if (call_day - made).days <= PREP_MAX_AGE_DAYS and made.isoformat() > held:
-                return True, doc
-            older.append(doc)
-    return False, older[0] if older else None
+                fresh.append(doc)
+            else:
+                older.append(doc)
+    if nth < len(fresh):
+        return True, fresh[nth]
+    return False, next(iter(fresh + older), None)
 
 
 def _pipeline_rows(text: str, today: date) -> list[dict]:
@@ -381,7 +410,22 @@ def calls_without_prep(root: Path, target_date: str) -> dict:
 
     def slugs_in(task: str) -> set[str]:
         hay = f"-{slugify(task)}-"
-        return set().union(*(k for k in known if any(f"-{s}-" in hay for s in k)))
+        return set().union(*(k for k in known if any(_named_in(s, hay) for s in k)))
+
+    def slugs_after(clause: str) -> set[str]:
+        """Whose call "after the 1/9 Lee call" is: the companies and contacts it names."""
+        return slugs_in(clause).union(*(
+            _name_slugs(c["company"]) | _name_slugs(c["name"]) for c in contacts
+            if c["name"].split() and re.search(rf"\b{re.escape(c['name'].split()[0])}\b", clause)))
+
+    def written(todo: dict) -> date | None:
+        """A to-do's due date, or without one the newest date up to today in its notes."""
+        return todo["due_date"] or max(
+            (d for d in tdm._extract_dates(todo["notes"], today) if d <= today), default=None)
+
+    def still_near(calls: list[dict], written: date | None) -> list[dict]:
+        old = written and (today - written).days > UNDATED_MAX_AGE_DAYS
+        return [c for c in calls if c["date"] or not old]
 
     found = []      # (who, slugs, source, calls)
     for r in pipeline:
@@ -391,21 +435,25 @@ def calls_without_prep(root: Path, target_date: str) -> dict:
     for t in todos:
         # Notes are a log, so a date there is a call's only when it has a clock time.
         calls = _calls_in(t["task"], days) + [c for c in _calls_in(t["notes"], days) if c["time"]]
-        found.append((t["task"], slugs_in(t["task"]), "data/job-todos.md", calls))
+        found.append((t["task"], slugs_in(t["task"]), "data/job-todos.md",
+                      still_near(calls, written(t))))
     for c in contacts:
-        line, _ = networking_followup.extract_followup_from_interaction_log(
+        line, entry_day = networking_followup.extract_followup_from_interaction_log(
             text["data/networking.md"], c["name"])
         found.append((f"{c['name']} ({c['company']})",
                       _name_slugs(c["company"]) | _name_slugs(c["name"]),
-                      "data/networking.md", _calls_in(line, days)))
+                      "data/networking.md", still_near(_calls_in(line, days), entry_day)))
 
     merged: list[dict] = []
-    undated = []
+    undated, referred = [], []
     for who, slugs, source, calls in found:
         slugs = slugs or {slugify(who)}
         for call in calls:
             if call["date"] is None:
                 undated.append({"who": who, "source": source, "text": call["text"]})
+                continue
+            if "after" in call:
+                referred.append((who, slugs, source, call))
                 continue
             same = next((m for m in merged if m["date"] == call["date"] and m["slugs"] & slugs
                          and (None in (m["minutes"], call["minutes"])
@@ -417,9 +465,18 @@ def calls_without_prep(root: Path, target_date: str) -> dict:
             if same["minutes"] is None:
                 same.update(time=call["time"], minutes=call["minutes"])
 
+    # A call that is only referred to goes when it has a line of its own; else it stays, because
+    # a missed call costs more than an extra line.
+    for who, slugs, source, call in referred:
+        whose = slugs | slugs_after(call["after"])
+        if not any(m["date"] == call["date"] and m["slugs"] & whose for m in merged):
+            merged.append({"who": who, "slugs": set(slugs), "source": source, **call})
+
     out: dict = {"calls": [], "prepared": [], "undated": undated, "unreadable": unreadable}
-    for m in sorted(merged, key=lambda m: (m["date"], m["minutes"] is None, m["minutes"] or 0)):
-        ready, doc = _prep_file(root, m["slugs"], m["date"])
+    merged.sort(key=lambda m: (m["date"], m["minutes"] is None, m["minutes"] or 0))
+    for i, m in enumerate(merged):
+        nth = sum(e["date"] == m["date"] and bool(e["slugs"] & m["slugs"]) for e in merged[:i])
+        ready, doc = _prep_file(root, m["slugs"], m["date"], nth)
         out["prepared" if ready else "calls"].append({
             "who": m["who"], "date": m["date"].isoformat(),
             "day": "today" if m["date"] == today else "tomorrow", "time": m["time"],
