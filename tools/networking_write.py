@@ -1161,6 +1161,10 @@ def cmd_correct_text(args, networking_path: Path, dry_run: bool) -> None:
     if meta.get("status") != "edited" or not meta.get("networking"):
         out_error(f"capture {args.capture} is not an edited send that is linked to an entry",
                   "not_an_edited_send")
+    linked = meta["networking"]["name"]
+    if args.name.strip().lower() != linked.strip().lower():      # as contact_line_indices does
+        out_error(f"capture {args.capture} is for {linked}, not {args.name}",
+                  "capture_contact_mismatch")
     content, lines = load_lines(networking_path)
     try:
         try:

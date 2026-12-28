@@ -261,15 +261,32 @@ def capture_files(cid):
     return {f.name: f.read_bytes() for f in (dc.store_dir() / cid).iterdir() if f.is_file()}
 
 
+def give_sam_the_same_entry(repo):
+    """Sam Roe gets an entry with the same date, type, summary and draft text, no markers."""
+    text = networking_text(repo)
+    entry = text[text.index("#### "):text.index("### Sam Roe")]
+    entry = "\n".join(ln for ln in entry.split("\n") if not ln.startswith("<!-- "))
+    (repo / "data" / "networking.md").write_text(text.rstrip("\n") + "\n\n" + entry,
+                                                 encoding="utf-8")
+
+
 def test_correct_text_changes_the_quote_and_nothing_else(repo, old_entry):
+    give_sam_the_same_entry(repo)
     before, stored = networking_text(repo), capture_files(old_entry)
-    out, rc = correct(repo, old_entry)
+    assert before.count(QUOTED_DRAFT) == 2
+    out, rc = correct(repo, old_entry, name="jane doe")
     assert rc == 0 and out["entry_text"] == "replaced"
-    assert networking_text(repo) == before.replace(QUOTED_DRAFT, QUOTED_SENT) != before
+    assert networking_text(repo) == before.replace(QUOTED_DRAFT, QUOTED_SENT, 1)
     assert capture_files(old_entry) == stored
-    after = networking_text(repo)
-    out, rc = correct(repo, old_entry)
-    assert rc == 0 and out["entry_text"] == "already" and networking_text(repo) == after
+
+
+def test_correct_text_does_not_write_an_entry_that_holds_the_sent_text(repo, cid):
+    edited(cid)
+    path = repo / "data" / "networking.md"
+    before, stat = networking_text(repo), path.stat()
+    out, rc = correct(repo, cid)
+    assert rc == 0 and out["entry_text"] == "already" and networking_text(repo) == before
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == (stat.st_ino, stat.st_mtime_ns)
 
 
 def test_correct_text_finds_an_entry_without_a_capture_marker(repo, old_entry):
@@ -299,13 +316,23 @@ def test_correct_text_refuses_two_entries_with_the_same_marker(repo, old_entry):
     path = repo / "data" / "networking.md"
     text = networking_text(repo)
     start, end = text.index("#### "), text.index("### Sam Roe")
-    path.write_text(text[:end] + text[start:end] + text[end:], encoding="utf-8")
+    # Another summary: a search by date, type and summary would find only the first one.
+    second = text[start:end].replace("Intro note", "Second note")
+    path.write_text(text[:end] + second + text[end:], encoding="utf-8")
     refused(repo, "ambiguous_entry", old_entry)
 
 
-def test_correct_text_refuses_an_unknown_capture_and_another_contact(repo, old_entry):
+def test_correct_text_refuses_an_unknown_capture_and_a_missing_entry(repo, old_entry):
     refused(repo, "no_sent_text", "20260101-000000-abcdef")
-    refused(repo, "entry_not_found", old_entry, name="John Roe")
+    text = networking_text(repo)
+    (repo / "data" / "networking.md").write_text(
+        text[:text.index("#### ")] + text[text.index("### Sam Roe"):], encoding="utf-8")
+    refused(repo, "entry_not_found", old_entry)
+
+
+def test_correct_text_refuses_a_contact_the_capture_is_not_for(repo, old_entry):
+    give_sam_the_same_entry(repo)
+    refused(repo, "capture_contact_mismatch", old_entry, name="Sam Roe")
 
 
 def test_correct_text_refuses_a_capture_that_is_not_an_edited_send(repo, cid):
