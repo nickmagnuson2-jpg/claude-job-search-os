@@ -21,8 +21,8 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
     metrics, with the backlog before the sections;
   * one `Ends at:` line above the first heading (end_problems); main also refuses to launch once
     that time has passed (launch_end_problems);
-  * rules numbered 1 to 19 under Rules for every session, equal to the template's, or on a reopen
-    to the rules this swarm first launched with (launched_text);
+  * rules numbered 1 to RULE_COUNT under Rules for every session, equal to the template's, or on a
+    reopen the rules this swarm first launched with (launched_text);
   * a tier tag at the end of each rule under a 'Swarm rules ...' heading (tier_problems), and a
     number in the Limits table's child-agent row (agent_cap);
   * at most one section owning guard files, and no other tools/ file beside them (guard_problems);
@@ -924,7 +924,7 @@ def needs_outside_check(s: "Section") -> bool:
     output/, and no state writer. One of the three alone is not enough (L1 and L4 of 122726)."""
     places = _owned_places(s.owns)
     return not (re.match(r"none\b", (_field(s.body, "Branch") or "").strip("` "), re.I)
-                and places and all(p.startswith("output/") for p in places)
+                and places and all(f"{p}/".startswith("output/") for p in places)
                 and design_checklist.NA_RE.match(_field(s.body, "Writer") or ""))
 
 
@@ -1346,6 +1346,8 @@ def brief_text_check(path: Path, org: str, template: Path = TEMPLATE, ledger_roo
     have = _rule_lines(b.text)
     for n in range(1, RULE_COUNT + 1):
         if n not in numbers:
+            if launched and n not in launched:
+                continue   # a rule the template got after this swarm's first launch
             problems.append(f"rule {n} is missing under '## Rules for every session'")
         elif n in launched:
             if have.get(n) != launched[n]:

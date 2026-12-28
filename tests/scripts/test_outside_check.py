@@ -43,6 +43,7 @@ EXEMPT = {"Branch": "none", "Owns": "`output/research/page.md`", "Writer": "n/a:
     ({}, False),
     ({"Branch": "none; reads only"}, False),
     ({"Owns": "`output/research/`, output/research/b.md"}, False),
+    ({"Owns": "`output/`"}, False),
     ({"Branch": "events-x"}, True),                                    # a tracked file, Writer none (L1)
     ({"Writer": "workstream_write.py"}, True),                         # records, no branch (L4)
     ({"Owns": "`output/research/page.md`, tools/x.py"}, True),
@@ -123,6 +124,45 @@ def test_the_input_is_looked_up_in_the_main_checkout(tmp_path):
 def test_a_reopen_of_a_swarm_launched_before_the_check_is_not_asked(tmp_path):
     old = with_line(None)
     assert ls.brief_check(_reopen(tmp_path, old, old), org="proj-org") == []
+
+
+def _before(text: str) -> str:
+    """The text without its rule 20, as every brief was before the outside check."""
+    out, n = re.subn(r"^20\. .*\n", "", text, flags=re.M)
+    assert n == 1
+    return out
+
+
+def test_a_swarm_launched_with_19_rules_opens_reopens_and_lands(tmp_path, monkeypatch, capsys):
+    import swarm_retro
+    old = _before(with_line(None))
+    head, s1 = old.split("### S1: ", 1)
+    s1, rest = s1.split("\n## ", 1)
+    s2 = s1.replace("events-x", "events-y")
+    s2 = re.sub(r"^- \*\*Owns:\*\* .*$", "- **Owns:** `tools/second.py`", s2, flags=re.M)
+    now = f"{head}### S1: {s1}\n### S2: {s2}\n## {rest}"          # S2 is new since the first launch
+    p = _reopen(tmp_path, old, now)
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(tmp_path / "locks"))
+    monkeypatch.setattr(ls, "pause", lambda s: None)
+    opened = []
+    monkeypatch.setattr(ls, "open_window", opened.append)
+    for section in ("S2", "S1"):
+        code = ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path), section])
+        assert code == 0, capsys.readouterr().err
+    assert len(opened) == 2
+    monkeypatch.setattr(swarm_retro, "_tree", lambda root, tip: "t" * 40)
+    for branch in ("events-x", "events-y"):
+        assert swarm_retro.outside_landing(tmp_path, branch, "tip") == ([], None)
+
+
+def test_a_swarm_not_launched_yet_needs_rule_20(run_dir):
+    p = write_brief(run_dir, _before(filled_template()))
+    assert ls.brief_check(p, org="proj-org") == ["rule 20 is missing under '## Rules for every session'"]
+
+
+def test_a_swarm_launched_with_rule_20_keeps_it(tmp_path):
+    p = _reopen(tmp_path, filled_template(), _before(filled_template()))
+    assert ls.brief_check(p, org="proj-org") == ["rule 20 is missing under '## Rules for every session'"]
 
 
 def test_a_reopen_of_a_swarm_launched_with_the_line_still_needs_it(tmp_path):
