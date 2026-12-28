@@ -237,7 +237,8 @@ def test_another_sections_not_met_exempts_nothing(built):
 
 
 def test_a_swarm_launched_without_the_line_owes_nothing(built, monkeypatch, capsys):
-    launch(built, brief=BRIEF, name="old.md")    # the newest launch row of S1 decides
+    (built / "output" / "swarm-events.jsonl").unlink()
+    launch(built, brief=BRIEF, name="old.md")
     _fill(built)
     assert missing(built) == [] and landing(built) == ([], None)
 
@@ -272,6 +273,13 @@ def test_a_branch_of_an_earlier_launch_of_the_section_still_owes_its_row(built, 
         assert landing(built, branch)[0] == [f"S1: outside check: no row for branch {branch} at its tip's tree"]
     assert record(built, monkeypatch, capsys)[0] == 0
     assert landing(built, "x1") == ([], None) and landing(built, "x2")[0]
+
+
+def test_a_later_launch_without_the_line_keeps_the_duty_of_the_earlier_one(built, monkeypatch, capsys):
+    launch(built, brief=BRIEF, name="without.md")     # the same section and branch, opened once more
+    assert landing(built)[0] == ["S1: outside check: no row for branch x1 at its tip's tree"]
+    assert record(built, monkeypatch, capsys)[0] == 0
+    assert landing(built) == ([], None)
 
 
 def test_the_writer_takes_what_any_launch_of_the_section_named(built, monkeypatch, capsys):

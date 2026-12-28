@@ -1378,11 +1378,16 @@ def _launch_rows(root: Path, key: tuple) -> list:
 def _outside_owed(root: Path, key: tuple, branch: str | None = None) -> dict:
     """Section id -> (its newest launch row, its Section), for each section whose brief, as it was
     launched, has the Outside check line. A swarm launched before the line existed owes nothing. With
-    `branch` only the rows that declare it count: a section launched again may name another one."""
+    `branch` only the rows that declare it count, and a later one without the line does not end the
+    duty of an earlier one: a section launched again may name another branch or have lost its line."""
     import launch_swarm
     out = {}
-    for sid, row in {r["section"]: r for r in _launch_rows(root, key)
-                     if branch is None or branch in swarm_events.declared_branches(r.get("branch"))}.items():
+    for row in _launch_rows(root, key):
+        sid = row["section"]
+        if branch is None:
+            out.pop(sid, None)       # the newest launch decides
+        elif branch not in swarm_events.declared_branches(row.get("branch")):
+            continue
         copy = Path(root) / (row.get("brief_path") or "")
         brief = copy if copy.is_file() else _swarm_brief(key, root)
         if brief is None:
