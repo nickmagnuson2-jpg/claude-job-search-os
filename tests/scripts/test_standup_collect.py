@@ -607,6 +607,11 @@ def test_an_undated_call_in_an_old_todo_is_not_shown_every_morning(tmp_path, due
     assert [u["who"] for u in out["undated"]] == ["Beta call today 2pm"] * shown
 
 
+def test_a_call_with_a_date_stays_listed_however_old_its_todo_is(tmp_path):
+    root = _calls_repo(tmp_path, todo=_todo_row("Beta call Fri 1/9 2pm").replace("2026-01-08", "2025-12-01"))
+    assert [t for _, _, t in _listed(root)] == ["2pm"]
+
+
 @pytest.mark.parametrize("entry, shown", [
     ("2026-01-08", True), ("2026-01-01", True), ("2025-12-31", False)])
 def test_an_undated_call_in_an_old_contact_entry_is_not_shown_every_morning(tmp_path, entry, shown):
@@ -619,6 +624,8 @@ def test_an_undated_call_in_an_old_contact_entry_is_not_shown_every_morning(tmp_
 @pytest.mark.parametrize("action, files, listed", [
     ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010826-prep.md"], ["2:30 PM PT"]),
     ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010826-prep.md", "010926-prep-lee.md"], []),
+    ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010826-prep.md", "120125-prep.md"],
+     ["2:30 PM PT"]),        # the listed call names the newest file, not the old one
     ("Call Fri 1/9 9:00 AM PT; panel Fri 1/9 2:30 PM PT", [], ["9:00 AM PT", "2:30 PM PT"]),
     ("Call Thu 1/8 9:00 AM PT; panel Fri 1/9 2:30 PM PT", ["010726-prep.md"], []),   # two days
 ])
@@ -628,6 +635,8 @@ def test_one_prep_file_counts_for_one_call_of_a_company_on_a_day(tmp_path, actio
     out = sc.calls_without_prep(root, "2026-01-08")
     assert [c["time"] for c in out["calls"]] == listed
     assert all(c["newest_prep"] == ("output/acme/" + files[0] if files else None) for c in out["calls"])
+    named = [(c["date"], c["newest_prep"]) for c in out["prepared"]]
+    assert len(set(named)) == len(named), "each prepared call of a day names a file of its own"
 
 
 def test_one_prep_file_counts_for_each_company_on_the_same_day(tmp_path):
