@@ -22,7 +22,7 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
   * one `Ends at:` line above the first heading (end_problems); main also refuses to launch once
     that time has passed (launch_end_problems);
   * rules numbered 1 to 19 under Rules for every session, equal to the template's, or on a reopen
-    to the rules this swarm first launched with (launched_rules);
+    to the rules this swarm first launched with (launched_text);
   * a tier tag at the end of each rule under a 'Swarm rules ...' heading (tier_problems), and a
     number in the Limits table's child-agent row (agent_cap);
   * at most one section owning guard files, and no other tools/ file beside them (guard_problems);
@@ -95,6 +95,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import glob
 import json
 import os
 import re
@@ -378,23 +380,23 @@ def template_rules(template: Path = TEMPLATE) -> dict:
     return out
 
 
-def launched_rules(brief: Path, root: Path) -> dict:
-    """The rule lines this swarm first launched with, {} when it has not launched or the copy cannot
-    be read. The first launch row names that copy, which passed the template check at the time, so a
-    later edit of the template does not refuse a running swarm's reopens (org ruling 2026-12-22)."""
+def launched_text(brief: Path, root: Path) -> str:
+    """The brief this swarm first launched with, "" when it has not launched or the copy cannot be
+    read. The first launch row names that copy, which passed the checks of its time, so a later edit
+    of the template or a new check does not refuse a running swarm's reopens (org ruling 2026-12-22)."""
     stem = swarm_events.stem_of_brief(Path(brief).resolve())
     if stem is None:   # read(stem=None) would return every swarm's rows
-        return {}
+        return ""
     main_root = Path(main_checkout(Path(root)))
     for row in swarm_events.read(main_root, "launch", stem):
         rel = row.get("brief_path")
         if row.get("source") != "launch" or not rel or Path(rel).match(FRAME_PLAN_GLOB):
             continue
         try:
-            return _rule_lines((main_root / rel).read_text())   # an absolute rel replaces main_root
+            return (main_root / rel).read_text()   # an absolute rel replaces main_root
         except OSError:
-            return {}
-    return {}
+            return ""
+    return ""
 
 
 def _h2_starting(b: "Brief", prefix: str) -> str:
@@ -882,6 +884,90 @@ def owned_paths(owns: str | None) -> list:
     return list(dict.fromkeys(x.rstrip(".,;") for x in out if x.strip()))
 
 
+# ---------------------------------------------------------------- the outside check
+# Rulings Q392 and Q393 (swarm 122726 S2): a section that builds code or changes records names who
+# checks its result from outside. The form of the line lives here; swarm_retro.py (the rows) and
+# land_branch.py (the landing) import it.
+OUTSIDE_FIELD = "Outside check"
+OUTSIDE_KINDS = ("run", "reader", "owner")
+OUTSIDE_FORM = (f"- **{OUTSIDE_FIELD}:** run|reader|owner `<command, reader or {NEEDS_FIELD} row>` "
+                f"against `<input>`; pass: <result> (owner has no against)")
+_OUTSIDE_RE = re.compile(r"(\w+)\s+`([^`]+)`(?:\s+against\s+`([^`]+)`)?\s*;\s*pass:\s*(\S.*)")
+_OUTSIDE_NONE_RE = re.compile(r"none\.?", re.I)
+_FOLDER_PATH_RE = re.compile(r"(?<![\w/.*-])[\w.*-]+(?:/[\w.*-]*)+")
+# The section's own tests, started directly or through a tool that runs pytest.
+_OWN_TESTS_RE = re.compile(r"\bpy\.?test\b|(?<![\w-])tests/|\b(?:suite_record|mutation_check|mutation_sweep)\.py\b")
+
+
+def outside_lines(s: "Section") -> list:
+    """The value of each Outside check line of the section, lines inside a code fence left out."""
+    return [v.strip() for v in re.findall(rf"^- \*\*{OUTSIDE_FIELD}:\*\*[ \t]*(.*)$",
+                                          _blank_fenced(s.body), re.M)]
+
+
+def has_outside_line(s: "Section") -> bool:
+    """Does the section name an outside check ("none" names none)? Then it owes a row."""
+    return any(v and not _OUTSIDE_NONE_RE.fullmatch(v) for v in outside_lines(s))
+
+
+def _owned_places(owns: str | None) -> list:
+    """owned_paths plus every bare folder or glob, normalized."""
+    return [os.path.normpath(p) for p in owned_paths(owns) + _FOLDER_PATH_RE.findall(owns or "")]
+
+
+def needs_outside_check(s: "Section") -> bool:
+    """False only when nothing outside output/ can change: no branch, every owned path under
+    output/, and no state writer. One of the three alone is not enough (L1 and L4 of 122726)."""
+    places = _owned_places(s.owns)
+    return not (re.match(r"none\b", (_field(s.body, "Branch") or "").strip("` "), re.I)
+                and places and all(p.startswith("output/") for p in places)
+                and design_checklist.NA_RE.match(_field(s.body, "Writer") or ""))
+
+
+def outside_check_problems(s: "Section", root: Path, folder: Path) -> list:
+    """Every reason the section's Outside check line does not count. `folder` is the swarm's own."""
+    lines = outside_lines(s)
+    if len(lines) > 1:
+        return [f"{s.id}: more than one {OUTSIDE_FIELD} line; one per section"]
+    if not has_outside_line(s):
+        return [f"{s.id}: no '- **{OUTSIDE_FIELD}:**' line; it builds code or changes records. "
+                f"Form: {OUTSIDE_FORM}"] if needs_outside_check(s) else []
+    m = _OUTSIDE_RE.fullmatch(lines[0])
+    if not m or m.group(1) not in OUTSIDE_KINDS:
+        return [f"{s.id}: {OUTSIDE_FIELD} does not have the form {OUTSIDE_FORM}"]
+    kind, who, given, _ = m.groups()
+    who = " ".join(who.split())
+    if kind == "owner":
+        owner = " ".join(" ".join(_field(s.body, f) or "" for f in (NEEDS_FIELD, *needs_legacy()[0])).split())
+        out = [f"{s.id}: {OUTSIDE_FIELD} owner takes no against"] if given else []
+        if not re.search(rf"(?<!\w){re.escape(who)}(?!\w)", owner):
+            out.append(f"{s.id}: {OUTSIDE_FIELD} names owner row {who!r}, which is not on the "
+                       f"{NEEDS_FIELD} line")
+        return out
+    out = []
+    if kind == "run":
+        baseline = [" ".join(c.split()) for c in re.findall(r"`([^`]+)`", _field(s.body, "Baseline") or "")]
+        if who in baseline:
+            out.append(f"{s.id}: {OUTSIDE_FIELD} runs the Baseline command, the section's own measure")
+        if _OWN_TESTS_RE.search(who):
+            out.append(f"{s.id}: {OUTSIDE_FIELD} runs tests, which the section writes itself")
+    if not given:
+        return out + [f"{s.id}: {OUTSIDE_FIELD} {kind} names no input (against `<input>`)"]
+    main_root = Path(main_checkout(Path(root))).resolve()
+    given = re.sub(r":\d+$", "", given.strip())
+    found = [Path(p).resolve() for p in glob.glob(str(main_root / given), recursive=True)]
+    if not found:
+        out.append(f"{s.id}: {OUTSIDE_FIELD} input {given} does not exist")
+    for p in found:
+        rel = os.path.relpath(p, main_root)
+        if any(q == "." or rel == q or rel.startswith(q + "/") or fnmatch.fnmatch(rel, q)
+               for q in _owned_places(s.owns)):
+            out.append(f"{s.id}: {OUTSIDE_FIELD} input {rel} is on the section's own Owns line")
+        elif p.is_relative_to(Path(folder).resolve()):
+            out.append(f"{s.id}: {OUTSIDE_FIELD} input {rel} is in this swarm's own folder")
+    return out
+
+
 def launch_key(brief: Path) -> tuple | None:
     """swarm_key of the brief's folder (output/swarm-MMDDYY[x]/ or output/overnight-MMDDYY[x]/),
     else None. The path is resolved, so a relative brief.md still reads its folder (F2)."""
@@ -1179,6 +1265,12 @@ def sweep_citation_problems(evidence: str, swarm_date: str, root: Path) -> list:
 
 def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
     """Every reason this brief may not launch; [] means it may."""
+    root = repo_root_of(Path(path), LEDGER_ROOT if ledger_root is None else ledger_root)
+    return brief_text_check(path, org, template, ledger_root) + retro_problems(Path(path), root)
+
+
+def brief_text_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Path | None = None) -> list:
+    """brief_check without the retros of earlier swarms: what an edit of the brief can fix."""
     import learning_ledger
     path = Path(path)
     raw = path.read_text()
@@ -1245,7 +1337,8 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
     rules = _h2_block(b.text, "Rules for every session")
     numbers = {int(n) for n in re.findall(r"^(\d+)\. ", rules, re.M)}
     want = template_rules(template)
-    launched = launched_rules(path, root)
+    first_text = launched_text(path, root)
+    launched = _rule_lines(first_text)
     have = _rule_lines(b.text)
     for n in range(1, RULE_COUNT + 1):
         if n not in numbers:
@@ -1260,6 +1353,9 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         problems.append("no sections ('### S<n>: <title> | moves: <...>') under '## Sections'")
     owners = {}
     slugs = rules_table_slugs(b.text)
+    # A swarm that launched before the outside check existed was never asked for the line.
+    ask_outside = not any(needs_outside_check(s) and not has_outside_line(s)
+                          for s in parse_brief(first_text).sections)
     for s in b.sections:
         if not s.moves:
             problems.append(f"{s.id}: heading does not name what it moves ('| moves: ...')")
@@ -1280,6 +1376,8 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         problems += section_field_problems(s, root, slugs)
         problems += design_checklist.section_problems(s.id, s.body, s.done_when)
         problems += staging_problems(s)
+        if ask_outside:
+            problems += outside_check_problems(s, root, path.resolve().parent)
     for p, ids in owners.items():
         if len(ids) > 1:
             problems.append(f"{p} is owned by more than one section: {', '.join(ids)}")
@@ -1300,7 +1398,6 @@ def brief_check(path: Path, org: str, template: Path = TEMPLATE, ledger_root: Pa
         problems.append(f"unfilled placeholder(s): {', '.join(found[:8])}")
     problems += review_check(raw, LEDGER_ROOT if ledger_root is None else ledger_root, path.resolve())
     problems += lesson_problems(path, root)
-    problems += retro_problems(path, root)
     problems += unowned_security_problems(raw, root)
     return problems
 
@@ -1412,7 +1509,7 @@ def write_org_cron(prompts: Path, org: str, repo: Path, brief_abs: Path, brief_r
     return f"wrote {path}"
 
 
-LOG_KEEP_DAYS = 7
+LOG_KEEP_DAYS = 3
 
 
 def archive_log(main_root: Path) -> None:

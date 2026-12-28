@@ -130,7 +130,14 @@ refused. -->
 - **Scratch isolation:** <only if the section runs parallel subagents: the scratch root, one private path per agent, and where each agent's provenance file goes; otherwise 'none'>
 - **Log file:** `data/workstreams/<file>.md`
 - **Done when:** <the named files that exist, with every listed field filled>
+- **Outside check:** <run / reader / owner> `<the command, the reader, or the Needs owner row>` against `<an input this section does not write>`; pass: <the result that counts as a pass>
 - **Workarounds:** a workaround needs a filed source fix in the same report: the branch that fixes the source, or a NEEDS-OWNER item when the fix is the owner's call.
+<!-- Outside check (launch_swarm.outside_check_problems): who checks the result from outside, not
+the section's own tests. run: a command; reader: a person or model that did not build it; both
+read an input the section does not own, outside this swarm's folder. owner: a row that stands on the
+Needs owner line, without "against". Only a section with Branch none, every Owns path under output/
+and Writer "n/a: no state written" may leave the line out or write none. The result is recorded with
+swarm_retro.py outside-check; without it the branch does not land and the next swarm does not start. -->
 <!-- Design checklist (tools/design_checklist.py ITEMS; launch_swarm.brief_check refuses a
 section without these lines). Writer, Writer guard, Reader and Breaking it may read
 "n/a: no state written" only when Done when names no commit, branch, mutation, READY or tools/

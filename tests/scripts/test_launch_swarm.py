@@ -25,6 +25,8 @@ import launch_swarm as ls  # noqa: E402
 TEMPLATE = ROOT / "framework" / "templates" / "overnight-brief.md"
 REQUIREMENTS_PLACEHOLDER = ("<the rules-table rows and RULING ids this section must keep; every item cites a "
                             "RULING id (Q104), a rules-table row slug, or a path:line>")
+OUTSIDE_LINE = ("- **Outside check:** run `python3 tools/probe.py` against `data/workstreams/filled.md`; "
+                "pass: 3 rows")
 
 
 def filled_template() -> str:
@@ -46,6 +48,7 @@ def filled_template() -> str:
     # S1 events-s1-1206: the launch event's branch and RULING ids come from these two lines.
     t = re.sub(r"^- \*\*Rulings:\*\* .*$", "- **Rulings:** Q121, Q122", t, flags=re.M)
     t = re.sub(r"^- \*\*Branch:\*\* .*$", "- **Branch:** events-x", t, flags=re.M)
+    t = re.sub(r"^- \*\*Outside check:\*\* .*$", OUTSIDE_LINE, t, flags=re.M)
     t = t.replace("<YYYY-MM-DDTHH:MM-08:00>", "2099-01-01T06:00-08:00")   # the window end; far off, so main() never sees it passed
     t = re.sub(r"<[^<>\n]*>", "filled", t)
     return t
@@ -2968,13 +2971,13 @@ def test_a_target_disposed_as_any_kind_but_fixed_is_not_counted_as_fixed(tmp_pat
 
 @pytest.fixture
 def old_log(run_dir, monkeypatch):
-    """An orchestration log with one entry 8 days old and one 7 days old."""
+    """An orchestration log with one entry 4 days old and one 3 days old."""
     monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(run_dir.parents[1] / "locks"))
     monkeypatch.setattr(ls, "pause", lambda s: None)
     log = run_dir.parents[1] / "data" / "workstreams" / "orchestration.md"
     log.write_text("# Log\n\n" + "".join(
         f"## {datetime.now() - timedelta(days=n):%Y-%m-%d} 10:00 by `date` | S1: {what}\n- x\n\n"
-        for n, what in ((8, "old"), (7, "kept"))))
+        for n, what in ((4, "old"), (3, "kept"))))
     return log
 
 
