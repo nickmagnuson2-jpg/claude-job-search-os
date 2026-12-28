@@ -1375,12 +1375,14 @@ def _launch_rows(root: Path, key: tuple) -> list:
             if parse_stem(r.get("stem")) == key and r.get("source") == "launch"]
 
 
-def _outside_owed(root: Path, key: tuple) -> dict:
+def _outside_owed(root: Path, key: tuple, branch: str | None = None) -> dict:
     """Section id -> (its newest launch row, its Section), for each section whose brief, as it was
-    launched, has the Outside check line. A swarm launched before the line existed owes nothing."""
+    launched, has the Outside check line. A swarm launched before the line existed owes nothing. With
+    `branch` only the rows that declare it count: a section launched again may name another one."""
     import launch_swarm
     out = {}
-    for sid, row in {r["section"]: r for r in _launch_rows(root, key)}.items():
+    for sid, row in {r["section"]: r for r in _launch_rows(root, key)
+                     if branch is None or branch in swarm_events.declared_branches(r.get("branch"))}.items():
         copy = Path(root) / (row.get("brief_path") or "")
         brief = copy if copy.is_file() else _swarm_brief(key, root)
         if brief is None:
@@ -1518,8 +1520,7 @@ def outside_landing(root: Path, branch: str, tip: str) -> tuple[list, str | None
                     "section owes one")
     key = max(k for k in keys if k)
     whys = {sid: _outside_result(root, key, sid, branch, tree)[0]
-            for sid, (row, _) in _outside_owed(root, key).items()
-            if branch in swarm_events.declared_branches(row.get("branch"))}
+            for sid in _outside_owed(root, key, branch)}
     return [f"{sid}: outside check: {w}" for sid, w in whys.items() if w], None
 
 
@@ -1530,11 +1531,13 @@ def outside_check(swarm: str, section: str, result: str, line: str, output: str,
     key = _swarm_key(swarm, swarm_folders(root))
     if key is None:
         raise ValueError(f"no swarm {swarm} under output/")
-    launch = next((r for r in reversed(_launch_rows(root, key)) if r["section"] == section), None)
-    if launch is None:
+    launches = [r for r in _launch_rows(root, key) if r["section"] == section]
+    if not launches:
         raise ValueError(f"swarm {swarm} launched no section {section}")
-    branches = sorted(swarm_events.declared_branches(launch.get("branch")))
-    if branch not in (branches or [None]):
+    # Of every launch of the section: the landing asks for a row of an earlier launch's branch too.
+    named = set().union(*(swarm_events.declared_branches(r.get("branch")) or {None} for r in launches))
+    if branch not in named:
+        branches = sorted(named - {None})
         raise ValueError(f"{section} builds on {', '.join(branches)}; name it with --branch" if branches
                          else f"{section} has no branch; leave --branch out")
     line = " ".join(line.split())

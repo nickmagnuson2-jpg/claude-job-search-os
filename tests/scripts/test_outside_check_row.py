@@ -265,6 +265,23 @@ def test_two_branches_of_a_section_each_need_a_row(built, monkeypatch, capsys):
     assert missing(built) == ["plan review: S1: outside check: no row for branch x2 at its tip's tree"]
 
 
+def test_a_branch_of_an_earlier_launch_of_the_section_still_owes_its_row(built, monkeypatch, capsys):
+    tp._git(built, "branch", "x2")
+    launch(built, branch="x2")                    # S1 launched again, its brief names another branch now
+    for branch in ("x1", "x2"):
+        assert landing(built, branch)[0] == [f"S1: outside check: no row for branch {branch} at its tip's tree"]
+    assert record(built, monkeypatch, capsys)[0] == 0
+    assert landing(built, "x1") == ([], None) and landing(built, "x2")[0]
+
+
+def test_the_writer_takes_what_any_launch_of_the_section_named(built, monkeypatch, capsys):
+    launch(built, branch="none")
+    for n, branch in enumerate(("x1", None)):
+        assert record(built, monkeypatch, capsys, branch=branch, out=f"output/{n}.txt", text=str(n))[0] == 0
+    code, out = record(built, monkeypatch, capsys, branch="main", out="output/2.txt", text="2")
+    assert code == 2 and "S1 builds on x1;" in json.dumps(out)
+
+
 def test_the_landing_reads_only_the_newest_swarm_that_declares_the_branch(built, monkeypatch, capsys):
     newer = "122426"
     launch(built, stem=newer, brief=BRIEF, name="newer.md")
