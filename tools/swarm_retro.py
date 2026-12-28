@@ -1377,7 +1377,8 @@ def plan_review(text: str, sid: str, key: tuple, root: Path) -> tuple[list, list
 # that the reviewer read it. Without a branch the row saves the sha256 of each file on the Owns line,
 # the retro's evidence saves it again, and the two are compared; the files of today are not, or a
 # file that lives on would void the row of every past swarm. So a record changed through a shared
-# writer, whose file is not on Owns, is not seen, nor a change after the evidence was written.
+# writer, whose file is not on Owns, is not seen, nor a change after the evidence was written, nor
+# one in a subfolder that is a link (a linked subfolder is not entered).
 def _launch_rows(root: Path, key: tuple) -> list:
     return [r for r in swarm_events.read(root, "launch")
             if parse_stem(r.get("stem")) == key and r.get("source") == "launch"]

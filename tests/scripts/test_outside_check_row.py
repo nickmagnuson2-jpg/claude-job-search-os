@@ -429,7 +429,8 @@ def test_files_that_are_not_the_sections_work_are_not_opened(records, monkeypatc
     outside = records.parent / "elsewhere"
     outside.mkdir()
     (outside / "x.md").write_text("not in the repo")
-    links = {"file.md": outside / "x.md", "folder": outside, "hidden.md": _people(records) / ".env", "gone.md": "nowhere"}
+    links = {"file.md": outside / "x.md", "folder": outside, "linked": records / "data" / "workstreams",
+             "hidden.md": _people(records) / ".env", "gone.md": "nowhere"}
     for name, target in links.items():
         (_people(records) / name).symlink_to(target)
     left_out = [_people(records) / n for n in (".DS_Store", "x.pyc", ".env", ".env.local")]
