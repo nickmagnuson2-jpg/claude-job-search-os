@@ -135,7 +135,7 @@ def test_extract_name_rejects_slug_mismatch():
     ("Kathy Sample", "katherinesample"),
     ("Matthew Sample", "mattsample"),
     ("Dan Roe", "danielroe"),
-    ("Nick Sample", "nicholasqsample"),
+    ("Nate Sample", "nathanielqsample"),
     # A lead-in with two name parts after it.
     ("Jane Smith", "drjsmith"),
     ("Jane Smith", "itsjanes"),
