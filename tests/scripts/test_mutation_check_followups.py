@@ -163,7 +163,7 @@ def _run_where_mutants_stall(tool: Path, tmp_path: Path, monkeypatch, capsys,
     class _Passed:
         returncode, stdout, stderr = 0, "", ""
 
-    def fake_run(cmd, env=None, timeout=None, cwd=None):
+    def fake_run(cmd, env=None, timeout=None, cwd=None, **_):
         if tool.read_text(encoding="utf-8") == original:
             return _Passed()
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)

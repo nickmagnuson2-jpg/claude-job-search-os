@@ -624,10 +624,10 @@ def decide(repo_root: Path, name: str, decision: str, reason: str | None = None,
     if dry_run:
         return {"status": "ok", "dry_run": True, "would_run": args, "board": board}
     result = runner(repo_root, args)
-    # act_apply answers status ok with added: false when the company is ALREADY under
+    # act_apply answers added: false (ok, or not_stored when text was given) when the company is ALREADY under
     # companies: or rejected:, which may be the opposite of this decision. Only a write
     # that happened moves the entry (review 2026-11-17, Codex/Grok F2).
-    if result.get("status") == "ok" and result.get("added") is False:
+    if result.get("added") is False:
         return {"status": "error", "code": "already_known", "act_apply": result,
                 "message": f"{entry['name']} is already in scan-targets.yaml (companies or "
                            f"rejected); nothing written, it stays queued for the user to resolve"}

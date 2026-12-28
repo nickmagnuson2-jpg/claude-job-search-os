@@ -46,7 +46,7 @@ from datetime import date
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
 from slug import slugify as _slugify  # noqa: E402
-from md_table import JsonArgumentParser, out_error, out_ok, read_file, write_atomic  # noqa: E402
+from md_table import JsonArgumentParser, file_holds, out_error, out_ok, read_file, write_atomic  # noqa: E402
 import inbox_lock  # noqa: E402
 
 PEOPLE_DIR = "data/people"
@@ -201,8 +201,14 @@ def cmd_create(args, people_dir: Path, dry_run: bool) -> None:
 
     with dossier_lock(path, dry_run):
         if path.exists():
+            lost = [v for v, line in ((args.company, "- **Company:** "), (args.role, "- **Role:** "),
+                                      (args.relationship, "- **Relationship:** "),
+                                      (args.profile, "- **Profile / research:** "))
+                    if v and not file_holds(path, line + v)]
+            if title_of(path).lower() != args.name.lower():
+                lost.append(args.name)
             out_ok("exists", f"Dossier already exists: {path} (not clobbered)",
-                   slug=slug, path=str(path))
+                   slug=slug, path=str(path), stored=not lost and not dry_run, not_stored=lost)
             return
 
         content = (
@@ -219,9 +225,10 @@ def cmd_create(args, people_dir: Path, dry_run: bool) -> None:
         commit(path, content, dry_run)
         if dry_run:
             out_ok("create", f"Would create: {path}",
-                   dry_run=True, slug=slug, path=str(path))
+                   dry_run=True, stored=False, slug=slug, path=str(path))
             return
-        out_ok("create", f"Created dossier: {path}", slug=slug, path=str(path))
+        out_ok("create", f"Created dossier: {path}", slug=slug, path=str(path),
+               stored=file_holds(path, content))
 
 
 def cmd_add_entry(args, people_dir: Path, dry_run: bool) -> None:
@@ -282,10 +289,11 @@ def cmd_add_entry(args, people_dir: Path, dry_run: bool) -> None:
         commit(path, new_content, dry_run)
         if dry_run:
             out_ok("add-entry", f"Would append to {args.section}: {bullet}",
-                   dry_run=True, path=str(path), section=args.section)
+                   dry_run=True, stored=False, path=str(path), section=args.section)
             return
         out_ok("add-entry", f"Appended to {args.section}: {bullet}",
-               path=str(path), section=args.section, entry=bullet)
+               path=str(path), section=args.section, entry=bullet,
+               stored=file_holds(path, bullet))
 
 
 def cmd_list(args, people_dir: Path, dry_run: bool) -> None:

@@ -63,23 +63,32 @@ def newest_export(root: Path) -> Path | None:
     return found[-1] if found else None
 
 
-def _csv_hits(path: Path, rel: str, pats: list[tuple[str, re.Pattern]]) -> tuple[list[dict], int]:
+def connections(path: Path) -> list[tuple[int, str, str, str]] | None:
+    """(file line, "First Last" name, company, position) per row of a Connections.csv; None when
+    the file has no header row. The one reader of that file: records_lookup.py calls it too."""
     lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     start = next((i for i, l in enumerate(lines) if l.startswith(CSV_HEADER_START)), None)
     if start is None:
-        return [], 0
+        return None
     reader = csv.DictReader(io.StringIO("\n".join(lines[start:])))
-    hits, n = [], 0
+    rows = []
     for row in reader:
-        n += 1
         name = f"{(row.get('First Name') or '').strip()} {(row.get('Last Name') or '').strip()}".strip()
-        company = (row.get("Company") or "").strip()
+        # header is file line start+1; DictReader.line_num counts from the header line
+        rows.append((start + reader.line_num, name, (row.get("Company") or "").strip(),
+                     (row.get("Position") or "").strip()))
+    return rows
+
+
+def _csv_hits(path: Path, rel: str, pats: list[tuple[str, re.Pattern]]) -> tuple[list[dict], int]:
+    rows = connections(path) or []
+    hits = []
+    for line, name, company, position in rows:
         matched = [t for t, p in pats if p.search(company) or p.search(name)]
         if matched:
-            # header is file line start+1; DictReader.line_num counts from the header line
-            hits.append({"path": rel, "line": start + reader.line_num, "terms": matched,
-                         "text": f"{name} | {company} | {(row.get('Position') or '').strip()}"})
-    return hits, n
+            hits.append({"path": rel, "line": line, "terms": matched,
+                         "text": f"{name} | {company} | {position}"})
+    return hits, len(rows)
 
 
 def search(root: Path, company: str, names: list[str] | None = None) -> dict:

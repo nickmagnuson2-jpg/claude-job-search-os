@@ -3,7 +3,7 @@ name: cold-outreach
 description: Research a contact and produce an Outreach Brief (why-now, sourced proofs, positioning, hard don'ts), stop for the user to propose the spine, then draft the email/LinkedIn message from their spine under the voice and quality gates. Auto-logs either way.
 argument-hint: <name> <company> [role] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(sleep 20), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/contact_email_write.py:*), mcp__claude_ai_Clay__run_subroutine_direct, mcp__claude_ai_Clay__get-task-context, Bash(sleep 20), Bash(PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . add:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Cold Outreach — First-Contact Messages
@@ -535,13 +535,11 @@ PYTHONIOENCODING=utf-8 python3 tools/networking_write.py --repo-root . update "$
 
 **If the log command's JSON has `"backdated": true`, skip this to-do step.** The entry is older than the contact's newest interaction (for example, their reply was logged first), so it records history and the live follow-up belongs to the newer interaction.
 
-Read `data/job-todos.md`, then add:
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "$(cat -- <file:task>)" Med "$(cat -- <file:due>)" "$(cat -- <file:notes>)"
+```
 
-- **Task:** `Follow up: [Name] @ [Company] — check for response`
-- **Priority:** `Med`
-- **Due:** 7 days from today (YYYY-MM-DD)
-- **Status:** `Pending`
-- **Notes:** `From /cold-outreach on [date]`
+Files for the command above: `task` holds `Follow up: [Name] @ [Company] — check for response`; `due` holds the date 7 days from today (YYYY-MM-DD); `notes` holds `From /cold-outreach on [date]`. The writer changes only this row and creates the file when it is missing. Never write `data/job-todos.md` by hand: a row that another session adds in between would be lost.
 
 **4. The `data/outreach-log.md` row:** written once by `draft_capture.py confirm` when the send is confirmed, from the networking entry above and the contact's roster name and company (owner ruling Q280 a, 2026-12-17). Do not append a row here. The confirm output carries `outreach_row.pointer` (`data/outreach-log.md:<line>`); for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7). If confirm exits 1 saying the row was not written, run the `PYTHONIOENCODING=utf-8 python3 tools/draft_capture.py outreach-row "$(cat -- <file:capture_id>)"` line it prints.
 
@@ -560,4 +558,3 @@ Outreach-log row: written when the send is confirmed.
 - **No prior sent messages for tone matching:** Default to professional, concise, peer-to-peer tone.
 - **Contact at a company already in pipeline:** Note the pipeline stage and tailor the outreach accordingly (e.g., if already "Applied", the cold outreach might reference the application).
 - **`data/networking.md` doesn't exist:** Create it with the standard header and contacts table before adding the new contact.
-- **`data/job-todos.md` doesn't exist:** Create it with the standard header before adding the to-do.
