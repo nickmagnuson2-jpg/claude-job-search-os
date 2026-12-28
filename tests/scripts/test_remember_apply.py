@@ -1082,13 +1082,49 @@ def test_multi_write_reports_partial_failure(tmp_path):
             {"type": "pipeline_note", "entity": "Nowhere Inc"},
         ),
     )
-    assert code == 0, "multi_write reports partial failure via JSON, not exit code"
+    assert code == 1 and result["status"] == "error", "ok would say the second note is stored"
+    assert result["code"] == "partial_write"
+    assert result["message"] == (
+        "Written to 1 of 2 destinations. Not written: 2 pipeline_note. "
+        "Repeat only these; a repeat of the whole call stores the others twice.")
     assert result["action"] == "multi_write", f"wrong action: {result['action']}"
     assert result["has_errors"] is True, "has_errors must be True when one destination failed"
     assert result["summary"] == "Written to 1 of 2 destinations", \
         f"summary must count successes, got {result['summary']!r}"
     statuses = [r["status"] for r in result["results"]]
     assert statuses == ["ok", "error"], f"results keep per-destination order, got {statuses}"
+
+
+def test_multi_write_with_every_destination_refused(tmp_path):
+    result, code = run_apply(
+        "--repo-root", str(tmp_path),
+        "--note", "none works",
+        "--destinations", dest_json(
+            {"type": "pipeline_note", "entity": "Nowhere Inc"},
+            {"type": "no_such_type"},
+        ),
+    )
+    assert code == 1 and result["status"] == "error" and result["has_errors"] is True
+    assert result["message"].startswith(
+        "Written to 0 of 2 destinations. Not written: 1 pipeline_note, 2 no_such_type.")
+    assert [r["status"] for r in result["results"]] == ["error", "error"]
+
+
+def test_a_refused_personal_capture_is_named_by_its_type_only(tmp_path):
+    vault = tmp_path / "private-place"
+    vault.mkdir()
+    (vault / "data").write_text("a file where the folder belongs", encoding="utf-8")
+    write_fixture(tmp_path, "data/notes.md", NOTES_MD)
+    result, code = run_apply_env(
+        "--repo-root", str(tmp_path),
+        "--note", "sample private words",
+        "--destinations", dest_json({"type": "general_note"}, {"type": "personal_capture"}),
+        env_extra={"PERSONAL_VAULT_ROOT": str(vault)},
+    )
+    assert code == 1 and result["code"] == "partial_write"
+    assert "Not written: 2 personal_capture." in result["message"]
+    shown = result["message"] + result["summary"]
+    assert "private-place" not in shown and "sample private words" not in shown
 
 
 def test_multi_write_all_ok_sets_has_errors_false(tmp_path):
@@ -1098,7 +1134,8 @@ def test_multi_write_all_ok_sets_has_errors_false(tmp_path):
         "--note", "both work",
         "--destinations", dest_json({"type": "general_note"}, {"type": "accomplishment"}),
     )
-    assert code == 0, "both destinations must succeed"
+    assert code == 0 and result["status"] == "ok", "both destinations must succeed"
+    assert "message" not in result and "code" not in result
     assert result["has_errors"] is False, "has_errors must be False when nothing failed"
     assert result["summary"] == "Written to 2 of 2 destinations", \
         f"unexpected summary: {result['summary']!r}"

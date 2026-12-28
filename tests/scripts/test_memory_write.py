@@ -312,6 +312,23 @@ def test_bump_from_lessons_without_dry_run_bumps_by_default(mem, swarm):
                                                   "output/lessons-1128/S1-abc.md#3"]
 
 
+def test_bump_from_lessons_leaves_a_locked_rule_and_lists_it(mem, swarm, monkeypatch, tmp_path):
+    """Another writer holds the rule: it is refused by name, unchanged, and bumped the next time."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import inbox_lock
+    monkeypatch.setenv("JOBSEARCH_LOCK_DIR", str(tmp_path / "locks"))
+    monkeypatch.setenv("JOBSEARCH_LOCK_TIMEOUT", "0.2")
+    before = text(mem)
+    with inbox_lock.file_lock(mem / "feedback_example_rule.md"):
+        code, out, p = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert code == 0 and out["bumped"] == [], p.stdout + p.stderr
+    assert [r["rule"] for r in out["refused"]] == ["feedback_example_rule.md"]
+    assert "nothing was written" in out["refused"][0]["reasons"][0]
+    assert text(mem) == before
+    _, out, _ = run(["bump-from-lessons", "--repo-root", str(swarm)], mem)
+    assert [b["occurrences"] for b in out["bumped"]] == [3]
+
+
 def test_enabled_bump_from_lessons_bumps_once_and_never_twice(mem, swarm, monkeypatch, capsys):
     """The Target's fixture: a lesson naming a rule file produces one bump through
     memory_write. A second run finds the lesson's ref in the rule body and bumps nothing."""

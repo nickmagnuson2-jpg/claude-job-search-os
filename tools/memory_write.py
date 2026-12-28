@@ -82,6 +82,7 @@ from learning_ledger import (DISPOSITION_OPEN, NOT_A_FIRE_RE,  # noqa: E402,F401
                              classify_swarm_lessons, exact_rule_match, lesson_cited,
                              read_swarm_lessons)
 from hook_runtime import claude_project_dir  # noqa: E402
+from md_table import writer_lock  # noqa: E402
 from vault_paths import main_checkout  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -101,6 +102,12 @@ AUTO_BUMP_ENABLED = True
 def default_memory_dir() -> Path:
     """The live memory tier of the main checkout (a worktree resolves to main's folder)."""
     return claude_project_dir(main_checkout(REPO_ROOT)) / "memory"
+
+
+def rule_lock(path: Path):
+    """Hold the rule file from the read to the write: 40 bumps, 8 at once, all reported a fire
+    and 27 were in the files (2026-12-28). Not free in time: WriteRefused."""
+    return writer_lock(path, lambda message: mf.WriteRefused([message]))
 
 
 def resolve(spec: str, memory_dir: Path) -> Path:
@@ -367,7 +374,8 @@ def cmd_bump_from_lessons(args, memory_dir: Path) -> int:
     bumped, refused = [], []
     for b in plan["bump"]:   # already one per (rule, swarm folder): plan_lesson_bumps dedups
         try:
-            n = mf.record_fire(memory_dir / b["rule"], b["fire"] + b["gate_mark"])
+            with rule_lock(memory_dir / b["rule"]):
+                n = mf.record_fire(memory_dir / b["rule"], b["fire"] + b["gate_mark"])
         except mf.WriteRefused as exc:
             refused.append(dict(b, reasons=list(exc.reasons)))
             continue
@@ -414,8 +422,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.path.is_file():
         return emit({"action": "refused", "file": str(args.path),
                      "reasons": [f"no such file: {args.path}"]}, 1)
-    return {"set": cmd_set, "bump": cmd_bump,
-            "start-count": cmd_start_count}[args.cmd](args, memory_dir)
+    try:
+        with rule_lock(args.path):
+            return {"set": cmd_set, "bump": cmd_bump,
+                    "start-count": cmd_start_count}[args.cmd](args, memory_dir)
+    except mf.WriteRefused as exc:
+        return emit({"action": "refused", "file": str(args.path),
+                     "reasons": list(exc.reasons)}, 1)
 
 
 if __name__ == "__main__":
