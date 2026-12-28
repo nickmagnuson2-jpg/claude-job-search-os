@@ -483,3 +483,10 @@ def test_the_templates_name_what_check_reads():
         assert word in tpl, word
     retro = (ROOT / "framework" / "templates" / "swarm-retro.md").read_text()
     assert "\nAuthor: " in retro and "\nPlan review: `" in retro
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+@pytest.mark.parametrize("real, want", [("Window: real\n", "real"), ("", None)])
+def test_a_retro_header_in_a_fenced_example_is_not_the_header(fence, real, want):
+    """The retro's side of Grok 3745.F1: the example's value was read as the retro's."""
+    assert sr._field(f"{fence}\nWindow: example\n{fence}\n{real}", "Window") == want

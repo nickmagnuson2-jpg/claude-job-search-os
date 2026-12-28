@@ -13,16 +13,32 @@ WAIT = ls.windows_not_running      # taken before conftest's stub
 
 @pytest.fixture
 def clock(monkeypatch):
-    """A clock that only pause moves; `looks` lists each (session, second) that was looked at."""
-    t = {"now": 0.0, "looks": []}
-    monkeypatch.setattr(ls.time, "monotonic", lambda: t["now"])
-    monkeypatch.setattr(ls, "pause", lambda s: t.update(now=t["now"] + s))
+    """A clock that only pause moves; `looks` lists each (session, second) that was looked at. No real
+    time passes, so a wait that never ends would fill the memory (25 GB, 2026-12-27): it fails here."""
+    t = {"now": 0.0, "looks": [], "steps": 0}
+
+    def step():
+        t["steps"] += 1
+        if t["steps"] > 1000:
+            pytest.fail("the wait does not end")
+
+    def now():
+        step()
+        return t["now"]
+
+    def pause(s):
+        step()
+        t["now"] += s
+    t["step"] = step
+    monkeypatch.setattr(ls.time, "monotonic", now)
+    monkeypatch.setattr(ls, "pause", pause)
     return t
 
 
 def _runs_from(monkeypatch, clock, starts: dict):
     def running(root, session, prompt):
         assert (root, prompt) == ("repo", f"prompt {session}")
+        clock["step"]()
         clock["looks"].append((session, clock["now"]))
         return None if clock["now"] >= starts[session] else f"{session} is late"
     monkeypatch.setattr(open_successor, "running", running)

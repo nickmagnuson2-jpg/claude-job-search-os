@@ -249,6 +249,14 @@ def test_the_brief_itself_answers_when_the_launched_copy_is_gone(built):
     assert missing(built)
 
 
+def test_a_launch_whose_brief_is_gone_altogether_does_not_break_the_landing(built):
+    folder = built / "output" / f"swarm-{STEM}"
+    (folder / "prompts" / "copy.md").unlink()
+    (folder / "brief.md").unlink(missing_ok=True)
+    assert sr._outside_owed(built, sr.parse_stem(STEM)) == {}
+    assert landing(built)[0] == []
+
+
 def test_two_branches_of_a_section_each_need_a_row(built, monkeypatch, capsys):
     tp._git(built, "branch", "x2")
     launch(built, branch="x1 and x2")

@@ -97,6 +97,7 @@ def test_an_input_the_section_owns_is_refused(run_dir, owns):
 @pytest.mark.parametrize("text", [
     line(),
     line(kind="reader", who="Codex, a fresh session"),
+    line(kind="reader", who="Codex, which runs pytest itself"),   # only a run may not be tests
     line(against="data/workstreams/filled.md:12"),
     line(against="data/workstreams"),
     line(against="data/*/filled.md"),

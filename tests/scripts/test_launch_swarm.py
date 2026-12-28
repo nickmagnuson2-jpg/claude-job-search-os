@@ -3036,3 +3036,20 @@ def test_a_failed_archive_is_printed_and_every_window_still_opens(run_dir, old_l
     assert _launch(run_dir) == 0
     assert len(opened) == 1 and old_log.read_bytes() == before
     assert "were not archived" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("field, attr", [("Workarounds", "workarounds"), ("Owns", "owns"),
+                                         ("Log file", "log_file"), ("Done when", "done_when")])
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_a_fenced_example_before_the_field_is_not_the_field(field, attr, fence):
+    """Grok 3745.F1 (next item ed0ca28a5885): the example's value was read as the section's."""
+    t = filled_template()
+    real = getattr(ls.parse_brief(t).sections[0], attr)
+    example = f"{fence}\n- **{field}:** `data/workstreams/example.md`\n{fence}\n"
+    t, n = re.subn(rf"^- \*\*{field}:\*\*", lambda m: example + m.group(0), t, flags=re.M)
+    assert n >= 1
+    assert getattr(ls.parse_brief(t).sections[0], attr) == real != "data/workstreams/example.md"
+
+
+def test_a_field_that_stands_only_in_a_fenced_example_is_missing():
+    assert ls._field("```\n- **Owns:** `a.md`\n```\n", "Owns") is None

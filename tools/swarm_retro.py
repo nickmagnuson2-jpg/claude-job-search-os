@@ -903,8 +903,10 @@ def retro_path(root: Path, key: tuple, folders: list = (), name: str = RETRO_FIL
 
 # ---------------------------------------------------------------- the record and its check
 def _field(text: str, name: str) -> str | None:
-    """The value of a RETRO.md header line 'Name: value' (not memory frontmatter)."""
-    for line in text.splitlines():
+    """The value of a RETRO.md header line 'Name: value' (not memory frontmatter). A line in a fenced
+    example is not the header (3745.F1); a found line is never fenced, so its text is the original's."""
+    from launch_swarm import _blank_fenced   # it imports this module
+    for line in _blank_fenced(text).splitlines():
         if line.startswith(name + ":"):
             return line[len(name) + 1:].strip() or None
     return None
