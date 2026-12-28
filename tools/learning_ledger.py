@@ -680,15 +680,27 @@ def _lesson_items(text: str) -> list[str]:
 
 
 def _folder_date(folder: str, f: Path) -> str:
+    """The ISO date of a lessons-MMDD[x] folder: the newest year that puts it at most 7 days after
+    the time of file f, so a folder may be named some days ahead and a December folder written
+    again in January keeps its year. The cost of the 7 days: a file written again in the 7 days
+    before its folder's next anniversary gets the new year. "" when the name has no calendar day.
+    Feb 29 is the last real one. Not swarm_date: its nearest year is right for a row's own `at`,
+    but a file can be written again at any later time, and from June on the nearest November is
+    the next one."""
     import datetime as _dt
     fm = re.fullmatch(r"lessons-(\d{2})(\d{2})[a-z]?", folder)
     if not fm:
         return ""
-    year = _dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc).year
-    try:
-        return _dt.date(year, int(fm.group(1)), int(fm.group(2))).isoformat()
-    except ValueError:
-        return ""
+    last = (_dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc)
+            + _dt.timedelta(days=7)).date()
+    for year in range(last.year, last.year - 9, -1):   # Feb 29 can be 8 years apart (2096, 2104)
+        try:
+            day = _dt.date(year, int(fm.group(1)), int(fm.group(2)))
+        except ValueError:
+            continue
+        if day <= last:
+            return day.isoformat()
+    return ""
 
 
 # ---------------------------------------------------------------- swarm-lesson states (Q97)
@@ -834,7 +846,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             text = f.read_text(encoding="utf-8", errors="replace")
             m = re.search(r"^Last updated:\s*(\d{4}-\d{2}-\d{2})", text, re.M)
             # No "Last updated" line (51 of 79 named-rule lessons, 11-29b): the run date is the
-            # folder's MMDD with the year of the file's mtime. Not the file's first date, which can
+            # folder's MMDD with the year _folder_date finds. Not the file's first date, which can
             # be a cited rule's origin date (Fable r1 F9). No MMDD in the name: no date.
             when = m.group(1) if m else _folder_date(d.name, f)
             rel = f.relative_to(repo_root).as_posix()
