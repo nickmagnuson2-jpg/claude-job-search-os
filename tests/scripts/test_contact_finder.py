@@ -9,6 +9,8 @@ parsing, company-mention routing, runtime token loading, and result normalizatio
 PII gate: this file is public - all names/companies are placeholders.
 """
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -126,6 +128,24 @@ def test_extract_name_rejects_slug_mismatch():
     ("Bo Li", "boli95"),
     ("Jane Li", "janeli"),
     ("Jane Li", "jane-li"),
+    # Initials before the full surname: the slug holds a middle initial the title lacks.
+    ("Jane Smith", "jbsmith"),
+    ("Jane Smith", "jbsmith42"),
+    # The long form of a short first name, or the other way round, before the full surname.
+    ("Kathy Sample", "katherinesample"),
+    ("Matthew Sample", "mattsample"),
+    ("Dan Roe", "danielroe"),
+    ("Nick Sample", "nicholasqsample"),
+    # A lead-in with two name parts after it.
+    ("Jane Smith", "drjsmith"),
+    ("Jane Smith", "itsjanes"),
+    # A name that itself starts with a lead-in.
+    ("Theo Sample", "theosample"),
+    ("Drew Li", "drewli"),
+    # A name with no ASCII form, in an address that spells it the same way.
+    ("小明 李白", "%E5%B0%8F%E6%98%8E-1a2b3c4d"),
+    # A name with no ASCII form, in an address that spells it the same way.
+    ("小明 李白", "%E5%B0%8F%E6%98%8E-1a2b3c4d"),
 ])
 def test_extract_name_keeps_slug_made_of_the_name(title, slug):
     assert cf.extract_name(title, f"https://www.linkedin.com/in/{slug}") is not None
@@ -154,14 +174,55 @@ def test_extract_name_keeps_slug_made_of_the_name(title, slug):
     ("Dan Roe", "jordanmonroe"),
     ("Dan Roe", "jordanroe"),
     ("Ed Sample", "fredjones"),
+    # The same surname after another first name, or after more than two other letters.
+    ("Jane Smith", "johnsmith"),
+    ("Jane Smith", "jbcsmith"),
+    ("Joe Sample", "jimsample"),
+    ("Jo Sample", "jonsample"),
+    ("Jane Li", "jbli"),
+    # A lead-in and one name part: the part alone says nothing about the other name.
+    ("Jane Smith", "drsmith"),
+    ("Jane Smith", "thesmith"),
+    ("Jane Smith", "itsjane"),
+    # Initials alone name nobody.
+    ("J. S.", "bobjones"),
     # Not a person: a page title over somebody's profile.
     ("Marketing Team", "janedoe"),
     ("Acme Profile", "janesmith"),
-    # A name with no ASCII form cannot be matched, so it stays dropped.
+    # A name with no ASCII form cannot be matched to an ASCII address.
     ("小明 李白", "janedoe"),
 ])
 def test_extract_name_still_drops_another_persons_slug(title, slug):
     assert cf.extract_name(title, f"https://www.linkedin.com/in/{slug}") is None
+
+
+@pytest.mark.parametrize("name", [
+    "Jane " + "-".join(["ab"] * 14),        # 15 parts: the first count that took minutes
+    "Jane " + "-".join(["ab"] * 39),
+    "-".join(["jane"] * 20) + " " + "-".join(["smith"] * 20),
+    " ".join("-".join("abcdefghij") for _ in range(4)),
+])
+@pytest.mark.parametrize("slug", ["bobjones", "a" * 100, "jane" * 25, "ab" * 60])
+def test_extract_name_with_many_hyphenated_parts_ends_quickly(name, slug):
+    """Each part once tried three spellings, so 40 parts meant 3**40 combinations (limit: one second). The match
+    runs in a child process with a time limit, so a return of that loop fails, not hangs."""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import contact_finder as cf, time; "
+            "t = time.perf_counter(); cf.extract_name(sys.argv[2], sys.argv[3]); "
+            "sys.exit(time.perf_counter() - t > 1)")
+    done = subprocess.run([sys.executable, "-c", code, str(Path(cf.__file__).parent), name,
+                           f"https://www.linkedin.com/in/{slug}"], timeout=20)
+    assert done.returncode == 0
+
+
+@pytest.mark.parametrize("url,slug", [
+    ("https://www.linkedin.com/in/jos%C3%A9-n%C3%BA%C3%B1ez", "jose nunez"),
+    ("https://www.linkedin.com/in/José-Núñez-26920336/", "jose nunez"),
+    ("https://www.linkedin.com/in/%E5%B0%8F%E6%98%8E", "小明"),
+    ("https://www.linkedin.com/in/jane-smith%2D26920336", "jane smith"),
+    ("https://www.linkedin.com/company/acme", ""),
+])
+def test_slug_from_url_decodes_and_folds(url, slug):
+    assert cf.slug_from_url(url) == slug
 
 
 def test_normalize_result_keeps_joined_slug_profile():
