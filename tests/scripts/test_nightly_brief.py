@@ -249,6 +249,16 @@ def test_both_briefs_are_recorded_as_written_by_a_writer(stub, tmp_path):
         assert not nb.brief_write.recorded(folder / name)
 
 
+def test_the_row_stands_before_the_text(stub, tmp_path, monkeypatch):
+    """A kill between the two leaves a row without a text, never a text without its row."""
+    seen = []
+    real = nb.brief_write.record
+    monkeypatch.setattr(nb.brief_write, "record",
+                        lambda path, text, command: (seen.append((path.name, path.exists())), real(path, text, command)))
+    gen(make_repo(tmp_path, [row(1, "Acme")]))
+    assert seen == [("brief.md", False), ("morning.md", False)]
+
+
 def test_next_free_letter(stub, tmp_path):
     repo = make_repo(tmp_path, [row(1, "Acme")])
     (repo / "output/swarm-120926a").mkdir()

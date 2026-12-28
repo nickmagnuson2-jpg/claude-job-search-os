@@ -551,6 +551,8 @@ def generate(root: Path, date: str, org: str, standby: str, standing_file: str |
             if rel.endswith("/company.txt"):
                 nightly_run.write_exact(text, folder / rel)       # byte for byte, no newline added
             else:
+                if rel in ("brief.md", "morning.md"):
+                    brief_write.record(folder / rel, text, "nightly_brief")   # before its text (Codex r1 F1)
                 (folder / rel).write_text(text, encoding="utf-8")
         problems = []
         for name in ("brief.md", "morning.md"):
@@ -559,9 +561,6 @@ def generate(root: Path, date: str, org: str, standby: str, standing_file: str |
                              launch_problems(folder / name, org, ledger_root or root)]
         if problems:
             raise Refused("brief_check refuses: " + " | ".join(problems[:12]))
-        for name in ("brief.md", "morning.md"):
-            if name in files:
-                brief_write.record(folder / name, files[name], "nightly_brief")
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise

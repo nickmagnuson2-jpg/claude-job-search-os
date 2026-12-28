@@ -286,7 +286,8 @@ def edit_section(text: str, a, replace: bool) -> str:
 def compose(source: str, template: str) -> str:
     """The brief text: the input plus the parts the template owns, copied and never retyped."""
     template = _ls._strip_comments(template)
-    masked = _masked_lines(source)
+    # A line in a code block is an example, as in parse_brief (Codex r1 F2).
+    masked = _ls._blank_fenced("\n".join(_masked_lines(source))).split("\n")
     own = [f"## {h}" for h in TEMPLATE_BLOCKS if any(ln.rstrip() == f"## {h}" for ln in masked)]
     own += [VALUES_LINE_START] if any(ln.startswith(VALUES_LINE_START) for ln in masked) else []
     if own:
@@ -352,7 +353,7 @@ def recorded(path: Path) -> bool:
     """True when the text now on disk is the last one a writer recorded for this brief. A hand edit
     after that write is not recorded, also one that restores an older text."""
     path = Path(path).resolve()
-    return _recorded_hashes(path)[-1:] == [_sha(path.read_text(encoding="utf-8"))]
+    return path.is_file() and _recorded_hashes(path)[-1:] == [_sha(path.read_text(encoding="utf-8"))]
 
 
 # ---- checks ------------------------------------------------------------------------------
@@ -476,8 +477,10 @@ def new_brief(path: Path, source: Path) -> dict:
             raise WriteError("exists", f"{path} is there already; edit it with the other commands")
         with _candidate(path, text) as cand:
             root = _ls.repo_root_of(path, _ledger_root())
-            gates = (review_check(text, _ledger_root(), cand.resolve())
-                     + _ls.lesson_problems(cand, root) + _ls.retro_problems(cand, root))
+            # A wrong Fixes lesson line is a fault of this text, not of the launch (Grok r1 F1).
+            lessons = [p for p in _ls.lesson_problems(cand, root)
+                       if not p.partition(": ")[2].startswith(f"'- **{_ls.FIXES_LESSON_FIELD}:**")]
+            gates = review_check(text, _ledger_root(), cand.resolve()) + lessons + _ls.retro_problems(cand, root)
             problems = [p for p in brief_check(cand, _org(text), ledger_root=_ledger_root()) if p not in gates]
             seen["launch_gates"] = _named(gates, cand, path)
             problems = _named(problems, cand, path)

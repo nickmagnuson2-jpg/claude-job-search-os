@@ -99,6 +99,25 @@ def test_a_first_section_with_its_own_line_and_a_second_without(bw):  # noqa: F8
     assert two.workarounds == ls._field(TEMPLATE.read_text(), "Workarounds")
 
 
+FENCED = [
+    ("a title", "```bash\n# a comment\n```"),
+    ("a Sections heading", "```\n## Sections\n```"),
+    ("a part of the template", "```\n## Org work\n```"),
+    ("the values line", "```\nValues reach commands only by file: x\n```"),
+    ("a section", "~~~\n### S9: an example | moves: speed\n~~~"),
+    ("a Workarounds line", "```\n- **Workarounds:** an example\n```"),
+]
+
+
+@pytest.mark.parametrize("block", [f[1] for f in FENCED], ids=[f[0] for f in FENCED])
+def test_a_line_inside_a_code_block_is_text(bw, block):  # noqa: F811
+    template = TEMPLATE.read_text()
+    text = bw.compose(source_text().rstrip() + "\n\n" + block + "\n", template)
+    assert text.count(block) == 1                                  # the example itself is unchanged
+    assert text.replace(block, "").count("- **Workarounds:** " + ls._field(template, "Workarounds")) == 1
+    assert [s.id for s in ls.parse_brief(text).sections] == ["S1"]
+
+
 REFUSED = [
     # (what the input does wrong, the change, the code, a word of the message)
     ("own rules", lambda t: t.replace("## Sections", "## Rules for every session\n\n1. mine\n\n## Sections"), "template_part", "Rules for every session"),
@@ -112,6 +131,8 @@ REFUSED = [
     ("a pipe in a row", lambda t: re.sub(r"^\| 1 \| ", "| 1 | a | b ", t, flags=re.M), "new_problems", "brief_check"),
     ("no end", lambda t: re.sub(r"^Ends at:.*$", "", t, flags=re.M), "new_problems", "brief_check"),
     ("a placeholder", lambda t: t.replace("Organizer: **proj-org**", "Organizer: **<name>**"), "new_problems", "brief_check"),
+    ("a Fixes lesson line in another form", lambda t: t.rstrip() + "\n- **Fixes lesson:** the one about pipes\n", "new_problems", "brief_check"),
+    ("a Fixes lesson line that names no row", lambda t: t.rstrip() + "\n- **Fixes lesson:** lessons-1201/lessons.jsonl:999\n", "new_problems", "brief_check"),
     ("a section without Owns", lambda t: re.sub(r"^- \*\*Owns:.*$", "", t, flags=re.M), "new_problems", "brief_check"),
 ]
 
@@ -170,6 +191,7 @@ HAND = [
     ("an older recorded text restored", lambda path, first: path.write_text(first)),
     ("the record removed", lambda path, first: (path.parent / "brief-writes.jsonl").unlink()),
     ("renamed", lambda path, first: path.rename(path.with_name("other.md"))),
+    ("the brief removed", lambda path, first: path.unlink()),
 ]
 
 
@@ -188,6 +210,35 @@ def test_an_edit_does_not_turn_a_hand_made_brief_into_a_recorded_one(bw, brief, 
     code, out = call(bw, capsys, "add-row", brief, *ROW)
     assert code == 0 and out["changed"] and out["recorded"] is False
     assert rows(brief) == [] and not bw.recorded(brief)
+
+
+def test_a_text_changed_by_hand_stays_unrecorded_after_an_edit(bw, target, capsys):  # noqa: F811
+    """Grok r1 F2: only a text a writer wrote passes on the record, never one changed by hand."""
+    path, src = target
+    call(bw, capsys, "new", path, "--input", src)
+    path.write_text(path.read_text().replace("Ends at:", "Ends at: later,", 1))
+    n = len(rows(path))
+    # a second edit does not cure it
+    for edit in (("add-row", path, *ROW), ("set-field", path, "Standby org", "proj-two")):
+        code, out = call(bw, capsys, *edit)
+        assert code == 0 and out["changed"] and out["recorded"] is False, out
+        assert len(rows(path)) == n and not bw.recorded(path)
+
+
+def test_a_kill_between_the_row_and_a_new_brief_is_repaired_by_the_next_run(bw, target, capsys):  # noqa: F811
+    path, src = target
+    bw.record(path, bw.compose(src.read_text(), TEMPLATE.read_text()), "new")
+    assert not path.exists() and bw.recorded(path) is False        # the row claims nothing
+    code, out = call(bw, capsys, "new", path, "--input", src)
+    assert code == 0 and bw.recorded(path), out
+
+
+def test_an_undisposed_lesson_of_a_past_swarm_does_not_refuse(bw, target, capsys, monkeypatch):  # noqa: F811
+    path, src = target
+    open_row = "1 lesson row(s) of 1201 have no disposition (x): add '- **Fixes lesson:** r'"
+    monkeypatch.setattr(ls, "lesson_problems", lambda brief, root: [open_row])
+    code, out = call(bw, capsys, "new", path, "--input", src)
+    assert code == 0 and open_row in out["launch_gates"], out
 
 
 def test_an_edit_that_changes_nothing_or_is_refused_adds_no_row(bw, target, capsys):  # noqa: F811
