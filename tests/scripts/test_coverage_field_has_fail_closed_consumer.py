@@ -274,7 +274,7 @@ _FULLY_COVERED_DISPLAYED = (
 REGISTRY: dict[tuple[str, str, str | None], object] = {
     # S16 wave 1 (2026-12-18): `unreadable` is the reason file_form_refusals gives a command
     # the reader cannot model. main() turns any non-empty refusals list, this reason
-    # included, into exit 2 (RULING Q287 d: Unreadable is refused, not passed).
+    # included, into exit 2 (an Unreadable command that may hold a form is refused).
     ("check_file_form_path.py", "unreadable", None): [
         Branch("check_file_form_path.py", "main", reads="refusals", closes="exit")],
     # --- fire 1: clean vs fully_covered, and the family gap buckets ------------------
