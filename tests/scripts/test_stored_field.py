@@ -359,3 +359,14 @@ def test_a_known_job_with_a_new_link_and_note_is_stored_by_act(root):
     cells = row(root, "Northwind")
     assert cells[2:4] == ["Applied", "2026-01-02"] and cells[7] == "https://example.com/a"
     assert cells[6] == "via referral asks for five years https://example.com/b"
+
+
+def test_a_known_job_whose_row_refuses_the_note_is_an_error(root):
+    p = root / "data/job-pipeline.md"
+    broken = PIPELINE.replace("via referral |", "via | referral |")   # an unescaped pipe: 9 cells
+    p.write_text(broken, encoding="utf-8")
+    out, code = run(root, "act_apply.py", "pipeline-add", "Northwind", "--role", "CoS",
+                    "--notes", "asks for five years")
+    assert code == 1 and out["status"] == "error" and out["code"] == "malformed_row", out
+    assert out.get("stored") is not True
+    assert p.read_text(encoding="utf-8") == broken
