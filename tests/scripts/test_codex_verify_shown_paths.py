@@ -70,7 +70,7 @@ def test_a_diff_over_the_cap_is_refused_with_groups_that_fit(tmp_path, sizes, gr
     assert msg.startswith(f"REFUSING TO DISPATCH: the diff of these paths has "
                           f"{sum(n for _, n in sizes)} lines in {len(sizes)} files, over the {CAP} ")
     assert _groups(msg) == groups
-    assert msg.count("codex_verify.py --model grok --target ") == len(groups)
+    assert msg.count('codex_verify.py --target "$(cat -- <file:target>)" --model grok --paths ') == len(groups)
     assert "git ignores them" not in msg
     for g in groups:                                # every printed group is accepted as it is
         assert cv.refuse_long_diff(tmp_path, g, "grok") == ""

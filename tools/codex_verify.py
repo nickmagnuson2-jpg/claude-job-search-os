@@ -747,9 +747,9 @@ def refuse_long_diff(repo_root: Path, paths: list[str], model: str) -> str:
              f"files, over the {MAX_DIFF_LINES} one review is shown. Send each group below, with "
              "the other options of this call; on one commit they count as one round:"]
     lines += ["  PYTHONIOENCODING=utf-8 python3 tools/codex_verify.py "
-              f'--model {model} --target "$(cat -- <file:target>)" '
-              + render_command([Raw("--paths"), *(f"./{f}" if f.startswith("-") else f
-                                                  for f in g)])
+              '--target "$(cat -- <file:target>)" '
+              + render_command([Raw("--model"), model, Raw("--paths"), *(
+                  f"./{f}" if f.startswith("-") else f for f in g)])
               for g in groups]
     ignored = [p for p in paths if is_ignored(repo_root, p)]
     if ignored:
