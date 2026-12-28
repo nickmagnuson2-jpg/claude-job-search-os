@@ -99,6 +99,12 @@ def test_another_note_is_written_beside_the_archived_one(pull, other):
     assert len(files) == 2 and files[OLD] == OLD_TEXT
 
 
+def test_a_file_without_fields_from_another_moment_does_not_hide_a_note(pull):
+    (pull.box / OLD).write_text(TEXT, encoding="utf-8")
+    _, files = pull([("a2", TEXT, "2026-03-09 18:00:00.000 +00:00")], "--all")
+    assert len(files) == 2 and files[OLD] == TEXT
+
+
 def test_a_file_of_another_note_is_never_written_over(pull):
     """An old UTC name can equal the local name of a later note with the same words."""
     (pull.box / OLD).write_text(OLD_TEXT, encoding="utf-8")
