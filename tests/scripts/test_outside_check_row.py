@@ -282,6 +282,19 @@ def test_a_later_launch_without_the_line_keeps_the_duty_of_the_earlier_one(built
     assert landing(built) == ([], None)
 
 
+def test_the_plan_review_asks_only_what_the_newest_launch_of_a_section_names(built):
+    launch(built, brief=BRIEF, name="without.md")
+    _fill(built)
+    assert missing(built) == []
+
+
+def test_a_section_on_another_branch_asks_nothing_of_this_landing(built, monkeypatch, capsys):
+    done = "- **Done when:** the record is on main\n"
+    launch(built, section="S2", branch="x2", brief=WITH_LINE.replace(done, done + LINE), name="s2.md")
+    assert record(built, monkeypatch, capsys)[0] == 0
+    assert landing(built) == ([], None)
+
+
 def test_the_writer_takes_what_any_launch_of_the_section_named(built, monkeypatch, capsys):
     launch(built, branch="none")
     for n, branch in enumerate(("x1", None)):
@@ -294,6 +307,11 @@ def test_the_landing_reads_only_the_newest_swarm_that_declares_the_branch(built,
     newer = "122426"
     launch(built, stem=newer, brief=BRIEF, name="newer.md")
     assert landing(built) == ([], None)
+
+
+def test_a_newer_swarm_without_the_branch_does_not_end_the_duty(built):
+    launch(built, stem="122426", branch="x2", brief=BRIEF, name="newer.md")
+    assert landing(built)[0] == ["S1: outside check: no row for branch x1 at its tip's tree"]
 
 
 def test_a_branch_no_launch_names_is_noted_not_refused(built):
