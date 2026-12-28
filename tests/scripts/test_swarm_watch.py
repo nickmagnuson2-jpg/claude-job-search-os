@@ -1043,7 +1043,7 @@ def test_a_failing_worktree_list_is_not_read_and_never_none(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("state,detail,lines", [
-    ("free", {"status": "free", "held": []}, ["suite: none going"]),
+    ("free", {"status": "free", "held": []}, ["suite: none recorded (a sweep holds no lock; --processes lists it)"]),
     ("held", {"held": []}, ["suite: going, has not named itself yet"]),
     ("held", {}, ["suite: going, has not named itself yet"]),
     ("held", {"held": [{"branch": "part/one", "started_at": "2026-12-28T04:11:16+00:00", "pid": 7},
@@ -1064,7 +1064,7 @@ def test_no_line_speaks_of_slots_windows_or_memory(repo, hold, tmp_path, monkeyp
     args = [x for x in _hb_args(tmp_path) if x != "--no-suite"]
     sw.main([*args, "--all"])
     out = capsys.readouterr().out
-    assert "suite: none going" in out and f"mutation: going in {root.resolve()} (main)" in out
+    assert "suite: none recorded (a sweep holds no lock; --processes lists it)" in out and f"mutation: going in {root.resolve()} (main)" in out
     assert not re.search(r"\b(slot|grant|free|unused|idle|release|window|memory)\b", out)
     sw.main([*args, "--json"])
     assert [r["branch"] for r in json.loads(capsys.readouterr().out)["mutation"]["runs"]] == ["main"]

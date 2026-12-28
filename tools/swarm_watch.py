@@ -427,7 +427,7 @@ def suite_status(repo_root: Path) -> dict:
 def suite_lines(suite: dict) -> list[str]:
     """One line for each suite that goes, as suite_record.py names it."""
     if suite["state"] == "free":
-        return ["suite: none going"]
+        return ["suite: none recorded (a sweep holds no lock; --processes lists it)"]
     if suite["state"] != "held":
         return [f"suite: NOT READ: {suite['state']} {json.dumps(suite['detail'])[:160]}"]
     return [f"suite: going for {h.get('branch')}, record says pid {h.get('pid')} since {h.get('started_at')}"
