@@ -24,7 +24,6 @@ OPEN = "no caller found, open: "
 NO_CALLER = {
     "calibration_review.py": "run by hand: the user fills its worksheet with outcome labels, then applies it",
     "closeout.py": OPEN + "removes a finished worktree (owner ruling, 2026-12-20); only docs/ names it",
-    "coaching_metrics.py": "the probe command of a workstream file, which git ignores",
     "convert_pdfs.py": OPEN + "docs/usage.md gives the command; no skill or job runs it",
     "coverage_invariant.py": OPEN + "reports files neither git nor the backup holds; no job runs it",
     "deck_build.py": OPEN + "the one command that builds a deck PDF; no skill or framework file names it",

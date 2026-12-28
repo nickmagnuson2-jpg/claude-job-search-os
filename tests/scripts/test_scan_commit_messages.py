@@ -349,3 +349,88 @@ def test_messages_out_expands_a_tilde(repo, tmp_path):
                         "--messages-out", "~/m.txt"], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert (home / "m.txt").read_text().startswith(f"--- {sha}\n")
+
+
+# --- the landing description is the merge commit's message (items b0407c2116b0, 2598b9ba29e0) ---
+
+def _describe(repo, branch, text):
+    p = repo / "output" / "landing-descriptions" / f"{branch}.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+@pytest.fixture
+def branch(repo):
+    _git(repo, "checkout", "-q", "-b", "fix-1")
+    _commit(repo, "fix: a case")
+    return repo
+
+
+def test_a_token_in_the_landing_description_blocks(branch):
+    _describe(branch, "fix-1", "A title\n\nThe case Zorpcorp hit.\n")
+    rc, out, err = _run(branch)
+    assert rc == 2
+    report = json.loads(out)
+    assert report["hits"] == [{"sha": "landing description fix-1", "tokens": ["Zorpcorp"]}]
+    assert report["landing_description"] == "output/landing-descriptions/fix-1.md"
+    assert report["scanned"] == 1          # the count stays the number of commits
+    assert "BLOCKED: landing description fix-1 names Zorpcorp" in err
+
+
+def test_the_landing_description_reaches_the_semantic_pass(branch, tmp_path):
+    _describe(branch, "fix-1", "A title\n\nIt covers 12 rows.\n")
+    target = tmp_path / "m.txt"
+    rc, _, err = _run(branch, "--messages-out", str(target))
+    assert rc == 0
+    assert "--- landing description fix-1\nA title\n\nIt covers 12 rows.\n" in target.read_text()
+    assert "landing description scanned: output/landing-descriptions/fix-1.md" in err
+
+
+def test_a_warn_word_in_the_landing_description_warns(branch):
+    _describe(branch, "fix-1", "Harbor\n")
+    rc, out, err = _run(branch)
+    assert rc == 0
+    assert json.loads(out)["warned"] == [{"sha": "landing description fix-1", "tokens": ["Harbor"]}]
+    assert "landing description fix-1: ordinary words" in err
+
+
+def test_no_landing_description_is_said_not_silent(branch):
+    _describe(branch, "other", "Zorpcorp\n")
+    rc, out, err = _run(branch)
+    assert rc == 0 and json.loads(out)["landing_description"] is None
+    assert "landing description: none at output/landing-descriptions/fix-1.md" in err
+
+
+def test_a_linked_worktree_reads_the_main_checkouts_description(branch, tmp_path):
+    _describe(branch, "wt-1", "Zorpcorp\n")
+    wt = tmp_path / "wt"
+    _git(branch, "worktree", "add", "-q", "-b", "wt-1", str(wt))
+    rc, out, _ = _run(wt)
+    assert rc == 2 and json.loads(out)["hits"][0]["sha"] == "landing description wt-1"
+
+
+def test_a_named_tip_reads_that_branchs_description(branch):
+    _git(branch, "checkout", "-q", "main")
+    _describe(branch, "fix-1", "Zorpcorp\n")
+    assert _run(branch)[0] == 0
+    assert _run(branch, "--tip", "fix-1")[0] == 2
+
+
+def test_a_detached_head_has_no_landing_description(branch):
+    _describe(branch, "HEAD", "Zorpcorp\n")
+    _git(branch, "checkout", "-q", "--detach")
+    rc, out, err = _run(branch)
+    assert rc == 0 and json.loads(out)["landing_description"] is None
+    assert "landing description: none, HEAD is not a branch" in err
+
+
+def test_an_unreadable_landing_description_fails_closed(branch):
+    _describe(branch, "fix-1", "x").write_bytes(b"\xff\xfe\xff")
+    rc, out, _ = _run(branch)
+    assert rc == 1 and json.loads(out)["clean"] is False
+
+
+def test_the_description_folder_is_the_one_land_branch_publishes_from():
+    import land_branch
+    assert scm.DESC_DIR == land_branch.DESC_DIR.as_posix()

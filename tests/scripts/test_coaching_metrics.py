@@ -512,3 +512,158 @@ def test_calibration_reads_the_user_by_any_name_and_needs_one_claude_read():
                   row("2026-05-03", signal="high (Claude) / high (Claude)"))
     out = cm.calibration(cm.parse_trend(content))
     assert out == {"scored_both": 2, "agree": 1, "disagree": 1, "agreement_pct": 50}
+
+
+# --- add-row: /debrief Step 9 writes the trend row (item e87112f0d29c, 2026-12-28) ---
+
+TAIL = "\n> a note under the table\n\n## Next Section\n\n| Date | x |\n|---|---|\n"
+
+
+def _summary(tmp_path, *rows):
+    p = tmp_path / "coaching" / "progress" / "_summary.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(doc(*rows) + TAIL, encoding="utf-8")
+    return p
+
+
+def _add(tmp_path, **over):
+    v = {"date": "2031-04-03", "call": "Acme / Jordan Lee (founder meet)",
+         "format": "founder-vibe-check (founder-meet)", "dims": "2/5/n/a/3.5/3",
+         "overall": "3", "signal": "med (Robin)"}
+    v.update(over)
+    argv = ["--repo-root", str(tmp_path), "--add-row"]
+    for k, val in v.items():
+        argv += [f"--{k}", val]
+    return cm.main(argv)
+
+
+def test_add_row_is_read_back_by_the_metrics(tmp_path):
+    p = _summary(tmp_path, row("2031-03-05"))
+    assert _add(tmp_path) == 0
+    got = cm.parse_trend(p.read_text(encoding="utf-8"))[-1]
+    assert (got["date"], got["call"], got["format"]) == ("2031-04-03", "Acme", "founder-vibe-check")
+    assert got["scores"] == {"format_resilience": 2.0, "delivery_crispness": 5.0,
+                             "star_quality": None, "applied_listening": 3.5, "authenticity": 3.0}
+    assert got["overall"] == 3.0 and got["signal_raw"] == "med (Robin)"
+
+
+@pytest.mark.parametrize("existing,new,order", [
+    (["2031-03-05", "2031-02-01"], "2031-04-03", ["2031-04-03", "2031-03-05", "2031-02-01"]),
+    (["2031-03-05", "2031-02-01"], "2031-02-15", ["2031-03-05", "2031-02-15", "2031-02-01"]),
+    (["2031-03-05", "2031-02-01"], "2031-01-01", ["2031-03-05", "2031-02-01", "2031-01-01"]),
+    (["2031-03-05"], "2031-03-05", ["2031-03-05", "2031-03-05"]),
+    ([], "2031-01-01", ["2031-01-01"]),
+])
+def test_add_row_goes_newest_first_inside_the_table(tmp_path, existing, new, order):
+    p = _summary(tmp_path, *[row(d) for d in existing])
+    assert _add(tmp_path, date=new) == 0
+    text = p.read_text(encoding="utf-8")
+    table = text.split(SEP + "\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    assert [ln.split("|")[1].strip() for ln in table] == order
+    assert text.endswith(TAIL)
+
+
+@pytest.mark.parametrize("over", [
+    {"date": "2031-13-01"}, {"date": "4/3"}, {"date": "20310403"},
+    {"dims": "2/5/3.5/3"}, {"dims": "2/5/3.5/3/3/3"}, {"dims": "2/5/3.2/3/3"},
+    {"dims": "0.5/3/3/3/3"}, {"dims": "5.5/3/3/3/3"}, {"dims": "TBD/3/3/3/3"},
+    {"dims": "nan/3/3/3/3"},
+    {"overall": "TBD"}, {"overall": "6"}, {"overall": "0"}, {"overall": ""}, {"overall": "nan"},
+    {"call": " "}, {"signal": ""}, {"format": ""},
+    {"format": "drill"}, {"call": "Acme / Jordan Lee (drill)"},
+])
+def test_add_row_refuses_a_bad_value_and_writes_nothing(tmp_path, over, capsys):
+    p = _summary(tmp_path, row("2031-03-05"))
+    before = p.read_text(encoding="utf-8")
+    assert _add(tmp_path, **over) == 2
+    assert p.read_text(encoding="utf-8") == before
+    assert "REFUSED" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("overall,cell", [
+    ("4", "4/5"), ("3.8", "3.8/5"), ("1", "1/5"), ("5", "5/5"), ("n/a", "n/a")])
+def test_add_row_overall_cell(tmp_path, overall, cell):
+    p = _summary(tmp_path, row("2031-03-05"))
+    assert _add(tmp_path, overall=overall) == 0
+    assert f"| {cell} | med (Robin) |" in p.read_text(encoding="utf-8")
+
+
+def test_add_row_refuses_the_same_call_twice(tmp_path):
+    p = _summary(tmp_path, row("2031-03-05"))
+    assert _add(tmp_path) == 0
+    once = p.read_text(encoding="utf-8")
+    assert _add(tmp_path, overall="5") == 2
+    assert p.read_text(encoding="utf-8") == once
+    assert _add(tmp_path, call="Northwind / Sam (recruiter screen)") == 0
+
+
+def test_add_row_keeps_a_pipe_or_newline_from_adding_a_column(tmp_path):
+    p = _summary(tmp_path, row("2031-03-05"))
+    assert _add(tmp_path, call="Acme | West\n/ Jordan") == 0
+    assert cm.table_shape(p.read_text(encoding="utf-8"))["mismatched"] == []
+    assert len(cm.parse_trend(p.read_text(encoding="utf-8"))) == 2
+
+
+def test_add_row_refuses_when_the_table_is_missing(tmp_path):
+    p = _summary(tmp_path)
+    p.write_text("# Summary\n\n| Date | Other |\n|---|---|\n", encoding="utf-8")
+    assert _add(tmp_path) == 2
+
+
+def test_add_row_needs_every_value(tmp_path):
+    _summary(tmp_path, row("2031-03-05"))
+    assert cm.main(["--repo-root", str(tmp_path), "--add-row", "--date", "2031-04-03"]) == 2
+
+
+# --- missing: the scored debriefs that have no row ---
+
+def _debrief(tmp_path, name, body="## Final Scores\n\n4 / 3 / 3 / 4 / 5\n"):
+    (tmp_path / "coaching" / "progress" / name).write_text(body, encoding="utf-8")
+
+
+def _missing(tmp_path, capsys):
+    assert cm.main(["--repo-root", str(tmp_path), "--missing"]) == 0
+    return json.loads(capsys.readouterr().out)["scored_without_row"]
+
+
+def test_missing_is_empty_when_every_scored_debrief_has_a_row(tmp_path, capsys):
+    _summary(tmp_path, row("2031-03-05"))
+    _debrief(tmp_path, "2031-03-05-0900-acme.md")
+    assert _missing(tmp_path, capsys) == []
+
+
+def test_missing_names_scored_debriefs_without_a_row(tmp_path, capsys):
+    _summary(tmp_path, row("2031-03-05"))
+    _debrief(tmp_path, "2031-04-03-0900-acme.md")
+    _debrief(tmp_path, "2031-04-04-0900-northwind.md", "## the user's Cold Read\n")
+    _debrief(tmp_path, "2031-04-05-0900-acme-drills.md")
+    _debrief(tmp_path, "2031-04-07-0900-simon-lee.md")
+    _debrief(tmp_path, "2031-04-06-0900-acme-sim.md")
+    _debrief(tmp_path, "2031-04-06-1000-acme-sim-2.md")
+    _debrief(tmp_path, "2026-05-06-0900-acme.md")      # before the rubric was locked
+    _debrief(tmp_path, "2026-05-07-0900-acme.md")
+    assert _missing(tmp_path, capsys) == [
+        "2026-05-07-0900-acme.md", "2031-04-03-0900-acme.md", "2031-04-07-0900-simon-lee.md"]
+
+
+def test_missing_names_both_when_a_date_has_more_debriefs_than_rows(tmp_path, capsys):
+    _summary(tmp_path, row("2031-03-05"))
+    _debrief(tmp_path, "2031-03-05-0900-acme.md")
+    _debrief(tmp_path, "2031-03-05-1300-northwind.md")
+    assert _missing(tmp_path, capsys) == [
+        "2031-03-05-0900-acme.md", "2031-03-05-1300-northwind.md"]
+
+
+def test_missing_fails_without_a_summary_file(tmp_path):
+    assert cm.main(["--repo-root", str(tmp_path), "--missing"]) == 1
+
+
+def test_add_row_says_what_it_wrote(tmp_path, capsys):
+    p = _summary(tmp_path, row("2031-03-05"))
+    assert _add(tmp_path) == 0
+    assert capsys.readouterr().out == f"added the 2031-04-03 row to {p}\n"
+
+
+@pytest.mark.parametrize("text,expected", [("2031-04-03", True), ("20310403", False), ("x", False)])
+def test_is_date_answers_true_or_false(text, expected):
+    assert cm._is_date(text) is expected
