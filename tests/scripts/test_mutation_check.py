@@ -670,7 +670,7 @@ class TestBytecodeCachingCannotFakeAKill:
             stdout = ""
             stderr = ""
 
-        def fake_run(cmd, env=None, timeout=None, cwd=None):
+        def fake_run(cmd, env=None, timeout=None, cwd=None, **_):
             envs.append(env or {})
             return _R()
 
@@ -1383,7 +1383,7 @@ def _run_in_process_where_mutants_stall(tool, tmp_path, monkeypatch, capsys, tim
     class _Passed:
         returncode, stdout, stderr = 0, "", ""
 
-    def fake_run(cmd, env=None, timeout=None, cwd=None):
+    def fake_run(cmd, env=None, timeout=None, cwd=None, **_):
         if tool.read_text(encoding="utf-8") == original:
             return _Passed()
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
@@ -1428,6 +1428,7 @@ def test_a_mutant_whose_tests_time_out_is_not_scored_as_killed(tmp_path, monkeyp
     assert d["weak_kill_count"] == 0, "a stalled run was counted as a crash-only kill"
     assert len(d["timed_out_mutants"]) == d["timed_out"]
     assert {m["op"] for m in d["timed_out_mutants"]} <= catalog
+    assert {m["ended_by"] for m in d["timed_out_mutants"]} == {"time"}
     assert d["timeout"] == 3, "the limit that was hit is not on the record"
 
 
