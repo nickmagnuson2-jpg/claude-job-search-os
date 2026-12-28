@@ -94,6 +94,7 @@ from outside_text import Raw, render_command  # noqa: E402
 import merge_chain as mc  # noqa: E402  (one rule for a valid merge, shared with both gates)
 import stack_check  # noqa: E402  (codify #3: one stacking rule, shared with suite_record)
 import review_rounds  # noqa: E402  (the round cap, one definition: RULING Q104)
+import swarm_retro  # noqa: E402  (the rows of the outside check)
 import swarm_events  # noqa: E402  (the one event writer: RULING Q121)
 
 ZERO = "0" * 40
@@ -876,6 +877,13 @@ def check_branch(root: Path, branch: str, worktrees: dict, gh_state: dict | None
         r["refusals"].append(cl["problem"])
     elif not cl["ok"]:
         r["refusals"].append(cl["problem"])
+    # Ruling Q393: the newest swarm that declares the branch owes a counting outside check of this
+    # tip's tree.
+    outside, note = swarm_retro.outside_landing(root, branch, tip)
+    r["steps"]["outside_check"] = {"ok": not outside, "note": note}
+    r["refusals"] += outside
+    if note:
+        r.setdefault("notes", []).append(note)
     rr = r["steps"]["review_rounds"] = review_round_check(tools, wt, branch, tip, main_ref)
     if not rr["ok"]:
         r["refusals"].append(rr["problem"])

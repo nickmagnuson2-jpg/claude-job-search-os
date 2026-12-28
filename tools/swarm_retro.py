@@ -36,6 +36,11 @@ Subcommands:
       approved proposal of the "Owner rulings this run builds" block, and per LEARNINGS-MAP.tsv row sent to a section, written to
       analysis/plan-review.jsonl beside the brief. A rerun keeps the rows already filled in.
       Reviewers fill the rows per framework/templates/swarm-plan-review.md.
+  outside-check --swarm ID --section S1 --result pass|fail --line-file LINE.txt --output FILE [--branch B]
+      The one writer of an outside check's result (launch_swarm.OUTSIDE_FORM), run by the reviewer's
+      own session: LINE.txt holds the reviewer's line, FILE is the saved output, inside the repo and
+      new for each check. Without a row that counts the branch does not land (land_branch) and the
+      swarm's retro fails `check`, so the next swarm does not start.
   check --swarm ID [--root ROOT] [--memory-dir DIR]
       Validates output/swarm-MMDDYY[x]/RETRO.md (or any folder of that swarm). See check_text and,
       for swarms dated PLAN_REVIEW_FROM or later, plan_review. `cited` in its output pairs each
@@ -121,7 +126,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from outside_text import Raw, render_command  # noqa: E402
 import friction_surface as fs  # noqa: E402  hook-block / harness classification: one definition
 # Swarm folder names and stems: one parser, in swarm_events (Grok 2586.F1 = Codex 2585.F1).
+import swarm_events  # noqa: E402
 from swarm_events import folder_key as _folder_key, parse_stem, stem_of  # noqa: E402
+
+# The result of a section's outside check (launch_swarm.OUTSIDE_FORM names it in the brief). The
+# kind is defined here, its only writer; branch and checked_tree are absent without a branch.
+swarm_events.KINDS["outside_check"] = {
+    "required": ("stem", "section", "result", "line", "reviewer", "output", "sha256"),
+    "optional": ("branch", "checked_tree"),
+    "by": {"result": {"pass": ((), ()), "fail": ((), ())}},
+}
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RETRO_REQUIRED_FROM = "2026-12-03"   # swarm-120326 is the first swarm the gate covers
@@ -834,7 +848,6 @@ def swarm_folders(root: Path, today: date | None = None) -> dict:
 def read_launches(root: Path) -> list:
     """Every launch record: gate and launch events (swarm_events), then rows of the old
     LAUNCH_LEDGER written before the events existed, which nothing writes again."""
-    import swarm_events
     rows = [d for d in swarm_events.read(root) if d.get("kind") in ("gate", "launch")]
     p = Path(root) / LAUNCH_LEDGER
     return rows + ([d for _, _, d in _iter_jsonl(p)] if p.is_file() else [])
@@ -842,7 +855,6 @@ def read_launches(root: Path) -> list:
 
 def record_launch(root: Path, stem: str, via: str) -> dict:
     """A gate event: the Workflow hook's launch record (launch_swarm writes launch events)."""
-    import swarm_events
     return swarm_events.append(root, "gate", stem=stem, via=via)
 
 
@@ -854,7 +866,6 @@ def launched(root: Path) -> set:
 def _launch_times(root: Path, key: tuple) -> list:
     """The times of the swarm's launch events: `at` for source launch, `at_source` for backfill,
     so backfilled history is dated by its transcript."""
-    import swarm_events
     times = [record_time(swarm_events.launch_time(r)) for r in swarm_events.read(root, "launch")
              if parse_stem(r.get("stem")) == key]
     return [t for t in times if t is not None]
@@ -1207,7 +1218,6 @@ def _brief_launched(root: Path, key: tuple) -> bool:
     Workflow swarm has no section launch, and a --frame launch reads a generated frame-plan-*.md
     that states no outcome or target; neither has a brief to review."""
     import launch_swarm
-    import swarm_events
     return any(not Path(r.get("brief_path") or "").match(launch_swarm.FRAME_PLAN_GLOB)
                for r in swarm_events.read(root, "launch") if parse_stem(r.get("stem")) == key)
 
@@ -1349,7 +1359,202 @@ def plan_review(text: str, sid: str, key: tuple, root: Path) -> tuple[list, list
                 probs.append(f"{rid}: follow_up {ref!r} names no existing next item, lesson row or ruling")
             else:
                 cited.append({"id": rid, "claim": s["claim"][:100], "follow_up": ref, "says": says[:100]})
+    probs += outside_problems(key, root, until, _not_met(parsed))[0]
     return probs, cited
+
+
+# ---------------------------------------------------------------- the outside check's rows
+# Ruling Q393: without a row that counts, the branch does not land and the next swarm does not
+# start. LIMITS: the row proves which output was saved for which tree, not who wrote the output or
+# that the reviewer read it. Without a branch only files on the Owns line are compared, so a record
+# changed through a shared writer is not seen.
+def _launch_rows(root: Path, key: tuple) -> list:
+    return [r for r in swarm_events.read(root, "launch")
+            if parse_stem(r.get("stem")) == key and r.get("source") == "launch"]
+
+
+def _outside_owed(root: Path, key: tuple) -> dict:
+    """Section id -> (its newest launch row, its Section), for each section whose brief, as it was
+    launched, has the Outside check line. A swarm launched before the line existed owes nothing."""
+    import launch_swarm
+    out = {}
+    for sid, row in {r["section"]: r for r in _launch_rows(root, key)}.items():
+        copy = Path(root) / (row.get("brief_path") or "")
+        brief = copy if copy.is_file() else _swarm_brief(key, root)
+        if brief is None:
+            continue
+        s = next((s for s in launch_swarm.parse_brief(brief.read_text()).sections if s.id == sid), None)
+        if s is not None and launch_swarm.has_outside_line(s):
+            out[sid] = (row, s)
+    return out
+
+
+def _built_by(root: Path, key: tuple, section: str) -> set:
+    """The sessions that built the section: its launch rows and the successors opened for it."""
+    name = re.compile(rf"{re.escape(stem_of(key))}-{re.escape(section)}[a-z]*")
+    return {str(r["session"]).lower() for r in _launch_rows(root, key) if r["section"] == section} | {
+        str(r["session"]).lower() for r in swarm_events.read(root, "opening")
+        if name.fullmatch(str(r.get("successor")))}
+
+
+def _changed_after(s, root: Path, at: datetime, until: datetime | None) -> str | None:
+    """An owned file changed after `at`. A change after `until`, the end of the swarm's window, is
+    not the section's, or a file that lives on would void the row of every past swarm."""
+    import glob
+    import launch_swarm
+    for place in launch_swarm._owned_places(s.owns):
+        for hit in map(Path, glob.glob(str(Path(root) / place), recursive=True)):
+            for f in [hit] if hit.is_file() else hit.rglob("*"):
+                t = f.stat().st_mtime if f.is_file() else 0
+                if int(t) > at.timestamp() and (until is None or t <= until.timestamp()):
+                    return str(f.relative_to(root))
+    return None
+
+
+def _row_problem(row: dict, earlier: list, root: Path, key: tuple) -> str | None:
+    """Why this row counts for nothing, whatever tree it names. `earlier`: the rows before it."""
+    p = Path(root) / row["output"]
+    if not p.is_file() or not p.read_bytes().strip():
+        return f"output {row['output']} is missing or empty"
+    if _sha256(p) != row["sha256"]:
+        return f"output {row['output']} has another checksum than the row"
+    for e in earlier:
+        for f, what in (("output", "path"), ("sha256", "checksum")):
+            if e.get(f) == row[f]:
+                return (f"the {what} of its output already stands in the earlier row of "
+                        f"{e.get('stem')} {e.get('section')}; save a new output")
+    if str(row["reviewer"]).lower() in _built_by(root, key, row["section"]):
+        return f"the reviewer {row['reviewer']} is a session that built the section"
+    return None
+
+
+def _outside_result(root: Path, key: tuple, section: str, branch: str | None = None,
+                    tree: str | None = None) -> tuple:
+    """(problem or None, row) of the newest row for the section, its branch and `tree` (None: any)."""
+    rows = swarm_events.read(root, "outside_check")
+    mine = [i for i, r in enumerate(rows) if parse_stem(r.get("stem")) == key
+            and r.get("section") == section and r.get("branch") == branch
+            and tree in (None, r.get("checked_tree"))]
+    if not mine:
+        return "no row" + (f" for branch {branch} at its tip's tree" if branch else ""), None
+    row = rows[mine[-1]]
+    why = _row_problem(row, rows[:mine[-1]], root, key)
+    return why or (f"the check failed: {row['line']}" if row["result"] == "fail" else None), row
+
+
+def _tree(root: Path, ref: str) -> str | None:
+    p = _git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{tree}}")
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def _landed_tip(root: Path, branch: str) -> str | None:
+    """The branch's tip in the newest landed or pushed row, None when it never landed."""
+    tips = [b["tip"] for r in swarm_events.read(root) if r.get("kind") in ("landed", "pushed")
+            for b in r.get("branches") or [] if b.get("branch") == branch]
+    return tips[-1] if tips else None
+
+
+def _on_main(root: Path, branch: str) -> bool:
+    return bool(_landed_tip(root, branch)) or         _git(root, "merge-base", "--is-ancestor", f"refs/heads/{branch}", "main").returncode == 0
+
+
+def _not_met(rows: list) -> set:
+    """The sections whose Done when the plan review marks NOT MET."""
+    return {str(r["id"]).partition(".")[0] for r in rows
+            if str(r.get("id")).endswith(".done_when") and r.get("verdict") == "NOT MET"}
+
+
+def outside_problems(key: tuple, root: Path, until: datetime | None, not_met: set) -> tuple[list, list]:
+    """(problems, exempt sections) of swarm `key`: one problem per section that owes an outside check
+    and has none that counts. Exempt is a section in `not_met` whose branches are not on main:
+    nobody accepted its result (organizer, 2026-12-27). The launcher prints each (outside_exempt)."""
+    probs, exempt = [], []
+    for sid, (launch, s) in _outside_owed(root, key).items():
+        branches = sorted(swarm_events.declared_branches(launch.get("branch")))
+        if sid in not_met and branches and not any(_on_main(root, b) for b in branches):
+            exempt.append(sid)
+            continue
+        whys = []
+        for b in branches:
+            whys.append(_outside_result(root, key, sid, b, _tree(root, _landed_tip(root, b) or f"refs/heads/{b}"))[0])
+        if not branches:
+            why, row = _outside_result(root, key, sid)
+            changed = None if why else _changed_after(s, root, record_time(row["at"]), until)
+            whys.append(why or (f"{changed} changed after the check" if changed else None))
+        probs += [f"{sid}: outside check: {w}" for w in whys if w]
+    return probs, exempt
+
+
+def outside_exempt(root: Path) -> list:
+    """One visible note per section, of any swarm with a retro, that owes no outside check because its
+    Done when is NOT MET and its branch is not on main."""
+    out = []
+    folders = swarm_folders(root)
+    for key in sorted(folders):
+        p = retro_path(root, key, folders[key])
+        if p is None or not _outside_owed(root, key):
+            continue
+        plan = _hashed_file(p.read_text(), "Plan review", root)[1]
+        rows = [d for _, _, d in _iter_jsonl(plan)] if plan else []
+        out += [f"swarm {swarm_id(key)} {sid} has no outside check: its Done when is NOT MET and its "
+                "branch is not on main" for sid in outside_problems(key, root, None, _not_met(rows))[1]]
+    return out
+
+
+def outside_landing(root: Path, branch: str, tip: str) -> tuple[list, str | None]:
+    """(problems, note) for landing `branch` at `tip`: the sections of the newest swarm whose launch
+    rows declare the branch. A branch that no launch row names is noted, not refused."""
+    from vault_paths import main_checkout
+    root, tree = main_checkout(Path(root)), _tree(root, tip)   # the rows and outputs are main's
+    launches = [r for r in swarm_events.read(root, "launch") if r.get("source") == "launch"]
+    if not launches:
+        return [], None
+    keys = [parse_stem(r.get("stem")) for r in launches
+            if branch in swarm_events.declared_branches(r.get("branch"))]
+    if not any(keys):
+        return [], (f"outside check: no launch row names {branch}, so it is not known whether a "
+                    "section owes one")
+    key = max(k for k in keys if k)
+    whys = {sid: _outside_result(root, key, sid, branch, tree)[0]
+            for sid, (row, _) in _outside_owed(root, key).items()
+            if branch in swarm_events.declared_branches(row.get("branch"))}
+    return [f"{sid}: outside check: {w}" for sid, w in whys.items() if w], None
+
+
+def outside_check(swarm: str, section: str, result: str, line: str, output: str, branch: str | None,
+                  root: Path) -> dict:
+    """Write one outside_check row; ValueError with the reason when it would not count."""
+    import os
+    key = _swarm_key(swarm, swarm_folders(root))
+    if key is None:
+        raise ValueError(f"no swarm {swarm} under output/")
+    launch = next((r for r in reversed(_launch_rows(root, key)) if r["section"] == section), None)
+    if launch is None:
+        raise ValueError(f"swarm {swarm} launched no section {section}")
+    branches = sorted(swarm_events.declared_branches(launch.get("branch")))
+    if branch not in (branches or [None]):
+        raise ValueError(f"{section} builds on {', '.join(branches)}; name it with --branch" if branches
+                         else f"{section} has no branch; leave --branch out")
+    line = " ".join(line.split())
+    if not line:
+        raise ValueError("the reviewer's line is empty")
+    reviewer = os.environ.get(swarm_events.SESSION_ENV, "")
+    if not _UUID_RE.match(reviewer.lower()):
+        raise ValueError(f"no session id of the reviewer in {swarm_events.SESSION_ENV}")
+    p = (Path(root) / output).resolve()
+    if not p.is_relative_to(Path(root).resolve()):
+        raise ValueError(f"output {output} is outside the repo; save it under output/")
+    row = {"stem": stem_of(key), "section": section, "result": result, "line": line,
+           "reviewer": reviewer, "output": str(p.relative_to(Path(root).resolve())),
+           "sha256": _sha256(p) if p.is_file() else ""}
+    if branch:
+        row.update(branch=branch, checked_tree=_tree(root, f"refs/heads/{branch}"))
+        if row["checked_tree"] is None:
+            raise ValueError(f"branch {branch} does not exist")
+    why = _row_problem(row, swarm_events.read(root, "outside_check"), root, key)
+    if why:
+        raise ValueError(why)
+    return swarm_events.append(root, "outside_check", **row)
 
 
 def sweep_problems(text: str, key: tuple, root: Path) -> list:
@@ -1392,7 +1597,6 @@ def _org_actions(key: tuple, root: Path, transcripts: list) -> list:
     """(time, action, what, words of which an entry needs one) of each recorded organizer action."""
     import heavy_grant
     import launch_swarm
-    import swarm_events
     from decision_write import QUESTIONS_REL
     from swarm_watch import PARKED
     stem, brief = stem_of(key), _swarm_brief(key, root)
@@ -1455,7 +1659,6 @@ def org_log(key: tuple, root: Path, since: datetime, until: datetime, transcript
 
 def log_check(swarm: str, root: Path, since: str | None, until: str | None, transcripts: list) -> dict:
     """org_log over the asked window; ValueError when there is no swarm or no launch to start from."""
-    import swarm_events
     import swarm_watch
     key = _swarm_key(swarm, swarm_folders(root))
     first = to_utc(since) if since else first_launch(root, key) if key else None
@@ -1723,6 +1926,14 @@ def main(argv=None) -> int:
     lc.add_argument("--until", default=None)
     lc.add_argument("--transcript", action="append", default=[])
     lc.add_argument("--root", type=Path, default=None)
+    oc = sub.add_parser("outside-check")
+    oc.add_argument("--swarm", required=True)
+    oc.add_argument("--section", required=True)
+    oc.add_argument("--result", required=True, choices=("pass", "fail"))
+    oc.add_argument("--line-file", type=Path, required=True)
+    oc.add_argument("--output", required=True)
+    oc.add_argument("--branch", default=None)
+    oc.add_argument("--root", type=Path, default=None)
     k = sub.add_parser("check")
     k.add_argument("--swarm", required=True)
     k.add_argument("--root", type=Path, default=None)
@@ -1758,6 +1969,11 @@ def main(argv=None) -> int:
         if a.cmd == "plan-claims":
             print(json.dumps({"status": "ok", **plan_claims(a.swarm, (a.root or main_root).resolve())}))
             return 0
+        if a.cmd == "outside-check":
+            row = outside_check(a.swarm, a.section, a.result, a.line_file.read_text(), a.output, a.branch,
+                                (a.root or main_root).resolve())
+            print(json.dumps({"status": "ok", "row": row}))
+            return 0
         if a.cmd == "log-check":
             res = log_check(a.swarm, (a.root or main_root).resolve(), a.since, a.until, a.transcript)
             if not res["gaps"] and not res["unlogged"]:
@@ -1765,7 +1981,7 @@ def main(argv=None) -> int:
             print(json.dumps({"status": "problems", "swarm": a.swarm, **res,
                               "not_checked": list(LOG_NOT_CHECKED)}))
             return 1
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(json.dumps({"status": "error", "message": str(exc)}))
         return 2
     root = (a.root or main_root).resolve()

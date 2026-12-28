@@ -1797,6 +1797,9 @@ def main(argv=None) -> int:
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         return 2
+    import swarm_retro
+    for note in swarm_retro.outside_exempt(main_checkout(ledger_root)):
+        print(f"NOTE: {note}", file=sys.stderr)
     b = parse_brief(a.brief.read_text())
     by_id = {s.id: s for s in b.sections}
     wanted = a.sections or list(by_id)
@@ -1825,7 +1828,6 @@ def main(argv=None) -> int:
         branch, rulings, probs = launch_fields(by_id[x])
         fields[x] = (branch, rulings)
         bad += probs
-    import swarm_retro
     try:
         amended = swarm_retro.amendments(brief_abs)
     except ValueError as exc:
