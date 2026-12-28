@@ -808,18 +808,16 @@ def _communicate(proc: subprocess.Popen, timeout: float, memory_limit_mb: int | 
     if memory_limit_mb is None:
         return proc.communicate(timeout=timeout)
     deadline = time.monotonic() + timeout
-    while True:
-        left = deadline - time.monotonic()
+    while deadline - time.monotonic() > MEMORY_READ_EVERY:
         try:
-            # Never less than one interval: the reading may have used up the time, and a run
-            # that finished meanwhile is not a timeout. The limit can pass by one interval.
             return proc.communicate(timeout=MEMORY_READ_EVERY)
         except subprocess.TimeoutExpired:
-            if left <= MEMORY_READ_EVERY:
-                raise
-        held = _group_memory_mb(proc.pid)
+            held = _group_memory_mb(proc.pid)
         if held > memory_limit_mb:
             raise _MemoryExceeded(held)
+    # Always one more full interval: the reading may have used up the time, and a run that
+    # finished meanwhile is not a timeout. The limit can pass by one interval.
+    return proc.communicate(timeout=MEMORY_READ_EVERY)
 
 
 def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
