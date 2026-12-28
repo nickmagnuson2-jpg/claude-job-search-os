@@ -174,6 +174,12 @@ def _hard_link(deck):
     return "copy.pdf"
 
 
+def _other_case(deck):
+    if not deck.with_name("DECK.HTML").exists():
+        pytest.skip("this disk tells letter case apart")
+    return "DECK.HTML"
+
+
 def _symlink(deck):
     deck.with_name("link.pdf").symlink_to(deck)
     return "link.pdf"
@@ -185,7 +191,8 @@ def _symlink(deck):
     lambda deck: "../" + deck.parent.name + "/deck.html",
     _symlink,
     _hard_link,
-], ids=["absolute", "relative", "dotdot", "symlink", "hard-link"])
+    _other_case,
+], ids=["absolute", "relative", "dotdot", "symlink", "hard-link", "other-case"])
 @pytest.mark.parametrize("reason", [[], ["--override-reason", "ships anyway"]])
 def test_an_out_that_names_the_deck_is_refused(monkeypatch, deck, stub_chrome, capsys,
                                               name_out, reason):
@@ -479,6 +486,33 @@ def test_print_pdf_counts_only_a_pdf_this_run_wrote(monkeypatch, deck, tmp_path,
         assert "Chrome produced no PDF (" + ending in err and "chrome said no" in err
         assert (out.read_bytes() == EARLIER) if earlier else not out.exists()
     assert [p.name for p in folder.iterdir() if p != out] == [], "no partial file is left"
+
+
+def _dangling_link(deck):
+    deck.with_name("link.pdf").symlink_to("nosuch/../" + deck.name)
+    return "link.pdf"
+
+
+# Path.exists() is False for each of these, yet realpath, which print_pdf writes to, is the deck.
+@pytest.mark.parametrize("name_out", [
+    lambda deck: "nosuch/../deck.html",
+    lambda deck: str(deck.parent / "nosuch" / ".." / "deck.html"),
+    lambda deck: "a/b/../../deck.html",
+    lambda deck: "deck.html/../deck.html",
+    lambda deck: "nosuch/../../" + deck.parent.name + "/deck.html",
+    lambda deck: "nosuch/../" + _other_case(deck),
+    _dangling_link,
+], ids=["missing-folder", "absolute", "two-folders", "file-as-folder", "above", "other-case",
+        "link"])
+def test_an_out_that_resolves_to_the_deck_is_refused(monkeypatch, deck, tmp_path_factory, capsys,
+                                                    name_out):
+    _craft(monkeypatch, 0, [])
+    fake = tmp_path_factory.mktemp("browser") / "fake"
+    before, out = deck.read_bytes(), name_out(deck)
+    assert not (deck.parent / out).exists(), "the row must be a spelling exists() misses"
+    rc = deck_to_pdf.main([str(deck), "--out", out, "--chrome", fake_chrome(fake, "pdf", 0)])
+    assert deck.read_bytes() == before, "the PDF replaced the deck"
+    assert rc == 2 and "names the deck itself" in capsys.readouterr().err
 
 
 def test_print_pdf_writes_through_a_symlinked_out(deck, tmp_path):

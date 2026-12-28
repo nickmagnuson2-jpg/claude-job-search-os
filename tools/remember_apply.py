@@ -31,6 +31,7 @@ Destination types handled (11):
 Output: JSON to stdout
   Single:  {"status": "ok", "action": "<type>", "summary": "..."}
   Multi:   {"status": "ok", "action": "multi_write", "results": [...]}
+           one or more not written: {"status": "error", "code": "partial_write", "results": [...]}, exit 1
   Error:   {"status": "error", "message": "...", "code": "..."}
 
 Usage:
@@ -652,11 +653,14 @@ def apply_destinations(note: str, destinations: list, repo_root: Path, dry_run: 
                 k: v for k, v in r.items() if k not in ("status", "type")
             })
     else:
-        any_error = any(r["status"] == "error" for r in results)
-        out_ok("multi_write",
-               f"Written to {sum(1 for r in results if r['status'] == 'ok')} of {len(results)} destinations",
-               results=results,
-               has_errors=any_error)
+        failed = [f"{n} {r['type']}" for n, r in enumerate(results, 1) if r["status"] == "error"]
+        summary = f"Written to {len(results) - len(failed)} of {len(results)} destinations"
+        if failed:
+            # Place and type only: a personal capture's path and text stay out of the message.
+            out_error(f"{summary}. Not written: {', '.join(failed)}. Repeat only these; a repeat "
+                      "of the whole call stores the others twice.", "partial_write",
+                      action="multi_write", summary=summary, results=results, has_errors=True)
+        out_ok("multi_write", summary, results=results, has_errors=False)
 
 
 # ---------------------------------------------------------------------------
