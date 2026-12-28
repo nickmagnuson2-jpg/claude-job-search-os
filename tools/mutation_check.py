@@ -2442,9 +2442,9 @@ def run_identity(target: Path, original: str, test_files: list,
     return commit, blobs
 
 
-# One row per finished run, in the main checkout (output/ is gitignored and backed up). What a
-# FIRST run missed was kept nowhere: the records saved for landing are written after the tests
-# were repaired. Nothing reads a row to decide whether a run may start (swarm 122726 S10).
+# One row per finished run that tried a break, in the main checkout (output/ is gitignored and
+# backed up). What a FIRST run missed was kept nowhere: the records saved for landing are
+# written after the tests were repaired. Nothing reads a row to decide whether a run may start (swarm 122726 S10).
 RESULT_ROWS = Path("output") / "analysis" / "mutation-runs" / "results.jsonl"
 RESULT_ROWS_ENV = "MUTATION_RESULT_ROWS"        # tests/conftest.py: a throwaway file
 # The branch a run measures, from a starter whose copy of the tree is detached: run_in_worktree,
@@ -2454,14 +2454,18 @@ RESULT_BRANCH_ENV = "MUTATION_RESULT_BRANCH"
 
 
 def add_result_row(result: dict, branch: str | None) -> None:
-    """Append `result`'s counts as one JSON line. A row that cannot be written is said on
+    """Append `result`'s counts as one JSON line, or nothing when the run tried no break: a
+    reader takes a file's first row as its first run. A row that cannot be written is said on
     stderr and changes neither the result nor the exit code."""
     missed, allowed, timed_out = result["survived"], result["allowlisted"], result["timed_out"]
+    tried = result["killed"] + missed + allowed + timed_out
+    if not tried:
+        return
     row = {"started_at": result["started_at"],
            "ended_at": datetime.now().astimezone().isoformat(timespec="seconds"),
            "branch": branch, "commit": result["run_commit"], "target": result["target"],
            "scope": result["scope"]["mode"], "status": result["status"],
-           "tried": result["killed"] + missed + allowed + timed_out, "missed": missed,
+           "tried": tried, "missed": missed,
            "missed_list": [{"key": e["key"], "line": e["line"]} for e in result["survivors"]],
            "allowlisted": allowed, "timed_out": timed_out, "unfinished": result["unfinished"]}
     path = Path(os.environ.get(RESULT_ROWS_ENV)
@@ -3641,8 +3645,7 @@ def main() -> int:
         # "status": "ok" while exiting 2 (simplify.md #8, found 2026-10-28).
         if hard_fail and result["status"] == "ok":
             result["status"] = "strict_failed"
-    if not args.isolation_only:         # it tried no mutant
-        add_result_row(result, branch)
+    add_result_row(result, branch)
     print(json.dumps(result, indent=2))
     return 2 if hard_fail else 0
 

@@ -1,4 +1,4 @@
-"""Each finished mutation run leaves one row (swarm 122726 S10, design C part 1).
+"""Each finished mutation run that tried a break leaves one row (swarm 122726 S10, design C part 1).
 
 What a first run missed was kept nowhere: the records saved for landing are written after the
 tests were repaired. mutation_check.py adds the row where it prints its result.
@@ -136,16 +136,26 @@ def test_a_detached_checkout_with_no_starter_has_no_branch(side):
     assert [x["branch"] for x in _rows(side)] == [None]
 
 
-@pytest.mark.parametrize("args, source", [
-    (["--list"], SOURCE),
-    (["--isolation-only"], SOURCE),
-    ([], SOURCE.replace("not x", "x")),                       # red baseline
-    (["--max-hours", "0.0000001"], SOURCE),                   # refused by its estimate
-], ids=["list", "isolation-only", "red-baseline", "refused"])
-def test_a_run_that_tried_no_break_leaves_no_row(side, args, source):
+COMMENT = SOURCE + "# a line that holds nothing to break\n"     # the only change against HEAD
+STOPPED = ["--max-hours", "0.0000001"]
+
+
+@pytest.mark.parametrize("args, source, status", [
+    (["--list"], SOURCE, "ok"),
+    (["--isolation-only"], SOURCE, "isolation_only"),
+    ([], SOURCE.replace("not x", "x"), "error"),              # red baseline
+    (STOPPED, SOURCE, "error"),                               # refused by its estimate
+    (["--base", "HEAD"], COMMENT, "no_changed_mutants"),
+    (["--base", "HEAD", "--changed-lines-only"], COMMENT, "no_changed_mutants"),
+    ([*STOPPED, "--accept-estimate"], SOURCE, "incomplete"),  # stopped before its first break
+], ids=["list", "isolation-only", "red-baseline", "refused", "no-break-default",
+        "no-break-changed-lines", "stopped-before-the-first"])
+def test_a_run_that_tried_no_break_leaves_no_row(side, args, source, status):
+    """A reader takes the first row of a file as its first run, so a row with nothing tried
+    would stand in the place of the run that did try breaks (Codex round 1, F1)."""
     (side / TARGET).write_text(source, encoding="utf-8")
     _, d = _check(side, *args)
-    assert d["status"] in ("ok", "isolation_only", "error")
+    assert d["status"] == status, d
     assert _rows(side) == []
 
 
