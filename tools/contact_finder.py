@@ -84,53 +84,77 @@ def canonicalize_url(url: str) -> str:
     return u.rstrip("/")
 
 
+def _fold(word: str) -> str:
+    """Lowercase, without accents. A word with a letter that has no ASCII form stays as it is."""
+    # The accent folding has one source, the board-slug code in company_queue.
+    from company_queue import _ascii_fold
+    word = word.lower()
+    folded = _ascii_fold(word)
+    return word if not folded or " " in folded else folded
+
+
 def slug_from_url(url: str) -> str:
-    """The /in/<slug> slug, minus the trailing numeric/hash id LinkedIn appends."""
+    """The words of the /in/<slug> slug, decoded and without accents, minus the trailing
+    numeric/hash id LinkedIn appends."""
     m = re.search(r"linkedin\.com/in/([^/?#]+)", (url or "").lower())
     if not m:
         return ""
-    slug = m.group(1)
-    # Trim trailing "-<hexish id>" segment (e.g. jane-doe-26920336).
-    parts = slug.split("-")
-    while parts and re.fullmatch(r"[0-9a-f]{4,}", parts[-1]):
-        parts.pop()
-    return " ".join(parts)
+    # Trim trailing "-<hexish id>" segments (e.g. jane-doe-12345678).
+    slug = re.sub(r"(?:(?:^|-)[0-9a-f]{4,})+\Z", "", urllib.parse.unquote(m.group(1)))
+    return " ".join(_fold(p) for p in slug.split("-"))
 
 
 # Words people put before their name in a joined slug (thejanesmith).
 _SLUG_LEAD_INS = re.compile(r"^(?:the|iam|its|real|dr)")
 
 
-def _slug_built_from_name(words: list, url: str) -> bool:
-    """True when the slug is the name written another way: joined (janesmith),
-    shortened to an initial (jsmith, janes), surname first, or without accents.
+def _spelled_by(parts: list, slug: str, need: int) -> bool:
+    """True when the whole slug is name parts in this order, each in full, as an initial or
+    left out, with at least `need` parts used. One full part of 3+ letters is needed, or two
+    full parts ("boli" for Bo Li, not "bli").
 
-    A name part found somewhere inside the slug is NOT enough: "Al" is in
-    "salroebuck" and "Smith" is in "bobsmith", and those are other people. The
-    slug must be made of the name's parts from its first letter on."""
-    # The accent folding has one source, the board-slug code in company_queue.
-    from company_queue import _ascii_fold
-    slug = _ascii_fold(urllib.parse.unquote(slug_from_url(url)))
-    folded = [re.sub(r"[^a-z-]", "", _ascii_fold(w)) for w in words]
-    # The whole-token rule of extract_name, without accents.
+    One pass over the parts: it keeps the places in the slug that the parts so far can reach,
+    so a name of 40 parts costs 40 steps, not 3**40 combinations."""
+    reached = {(0, 0, False, 0)}    # letters read, full parts, one of 3+ letters, parts used
+    for p in parts:
+        reached |= {(at + len(c), min(full + (c == p and len(p) > 1), 2),
+                     long_ or (c == p and len(p) > 2), min(used + 1, 2))
+                    for at, full, long_, used in reached for c in (p[0], p)
+                    if slug.startswith(c, at)}
+    return any(at == len(slug) and (full == 2 or long_) and used >= need
+               for at, full, long_, used in reached)
+
+
+def _first_then_last(slug: str, a: str, b: str) -> bool:
+    """True when the slug starts with both parts and goes on (janesmithmba), or ends with `b`
+    after another form of `a`: the same first three letters (katherinesample for Kathy Sample)
+    or two initials (jbsmith). A real address often holds a middle initial or the long form
+    of a short first name."""
+    head = slug[:-len(b)] if slug.endswith(b) else ""
+    same_start = len(a) > 2 and (slug.startswith(a + b) or head[:3] == a[:3])
+    return same_start or (len(head) == 2 and head[0] == a[0])
+
+
+def _slug_matches_name(words: list, slug: str) -> bool:
+    """True when the slug shares a whole word with the name, or is the name written another
+    way: joined (janesmith), shortened to an initial (jsmith, janes), or surname first.
+
+    A name part found somewhere inside the slug is NOT enough: "Al" is in "salroebuck" and
+    "Smith" is in "bobsmith", and those are other people. The slug must be made of the
+    name's parts from its first letter on."""
+    folded = [_fold(re.sub(r"[^\w-]", "", w)) for w in words]
     if {w.replace("-", "") for w in folded if len(w) > 1} & set(slug.split()):
         return True
-    parts = [p for w in folded for p in w.split("-") if p]
-    joined = re.sub(r"[^a-z0-9]", "", slug).strip("0123456789")
-    forms = {joined, _SLUG_LEAD_INS.sub("", joined)}
-
-    # The whole slug is name parts, each in full, as an initial or left out. One full
-    # part of 3+ letters is needed, or two full parts ("boli" for Bo Li, not "bli").
-    for order in (parts, parts[-1:] + parts[:-1]):
-        for pick in itertools.product(*[("", p[0], p) for p in order]):
-            full = [c for c, p in zip(pick, order) if c == p and len(p) > 1]
-            if (len(full) > 1 or any(len(c) > 2 for c in full)) and "".join(pick) in forms:
-                return True
-    # Or two full parts of 3+ letters with extra text after them (janesmithmba) or
-    # between them (janemsmith).
-    return any(f.startswith(a) and (f[len(a):].startswith(b) or f[len(a):].endswith(b))
-               for a, b in itertools.combinations([p for p in parts if len(p) > 2], 2)
-               for f in forms)
+    parts = [p for w in folded for p in re.sub(r"[\d_]", "", w).split("-") if p]
+    joined = re.sub(r"[\W_]", "", slug).strip("0123456789")
+    bare = _SLUG_LEAD_INS.sub("", joined)
+    # After a lead-in two parts are needed: "drsmith" is any Smith.
+    forms = [(joined, 1)] + [(bare, 2)] * (bare != joined)
+    if any(_spelled_by(order, f, need) for f, need in forms
+           for order in (parts, parts[-1:] + parts[:-1])):
+        return True
+    return any(_first_then_last(f, a, b) for f, _ in forms
+               for a, b in itertools.combinations(parts, 2) if len(b) > 2)
 
 
 _NON_NAME = re.compile(r"[^\w .'-]", re.UNICODE)
@@ -162,16 +186,10 @@ def extract_name(title: str, url: str) -> str | None:
         return None
     if t.lower() in ("linkedin member", "linkedin user"):
         return None
-    # Cross-check: the URL slug must share a whole name token, or be built from the
-    # name. Otherwise it belongs to somebody else than the title names.
+    # Cross-check: a slug that is not made of the name belongs to somebody else.
     slug = slug_from_url(url)
-    if slug:
-        slug_tokens = set(slug.lower().split())
-        name_tokens = {re.sub(r"[^\w]", "", w.lower()) for w in words}
-        name_tokens = {w for w in name_tokens if len(w) > 1}
-        if (name_tokens and not (name_tokens & slug_tokens)
-                and not _slug_built_from_name(words, url)):
-            return None
+    if slug and not _slug_matches_name(words, slug):
+        return None
     return " ".join(words)
 
 
