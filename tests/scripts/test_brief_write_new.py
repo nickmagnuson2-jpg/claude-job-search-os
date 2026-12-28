@@ -212,7 +212,8 @@ def test_a_broken_line_or_a_row_of_another_brief_proves_nothing(bw, target, caps
     path, src = target
     call(bw, capsys, "new", path, "--input", src)
     log = path.parent / "brief-writes.jsonl"
-    log.write_text(log.read_text() + '{"brief": "bri\n["brief.md"]\n')
-    assert bw.recorded(path)
+    good = log.read_text()
+    log.write_text('{"brief": "bri\n' + good + '{"brief": "bri\n["brief.md"]\n')
+    assert bw.recorded(path) and bw._recorded_hashes(path) == [sha(path)]   # each row counted once
     log.write_text(log.read_text().replace('"brief.md", "sha256"', '"morning.md", "sha256"'))
     assert not bw.recorded(path)
