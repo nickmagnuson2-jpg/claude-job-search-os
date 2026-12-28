@@ -122,6 +122,8 @@ def _draft_captures_go_to_a_throwaway_store(tmp_path_factory):
         "EIC_REVIEWERS_PATH": str(tmp_path_factory.mktemp("eic-config") / "absent.txt"),
         # gmail_fetch.py notes which threads a session has read, and open_draft.py reads it.
         "MAIL_READ_PATH": str(tmp_path_factory.mktemp("mail-read") / "mail-read.jsonl"),
+        # mutation_check.py adds a row per finished run to the main checkout's own file.
+        "MUTATION_RESULT_ROWS": str(tmp_path_factory.mktemp("mutation-rows") / "results.jsonl"),
     }
     # A suite started by a Claude session and one started at a terminal behave the same: a
     # test that is about a session sets its own id.
