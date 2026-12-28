@@ -99,7 +99,7 @@ def slug_from_url(url: str) -> str:
     m = re.search(r"linkedin\.com/in/([^/?#]+)", (url or "").lower())
     if not m:
         return ""
-    # Trim trailing "-<hexish id>" segments (e.g. jane-doe-26920336).
+    # Trim trailing "-<hexish id>" segments (e.g. jane-doe-12345678).
     slug = re.sub(r"(?:(?:^|-)[0-9a-f]{4,})+\Z", "", urllib.parse.unquote(m.group(1)))
     return " ".join(_fold(p) for p in slug.split("-"))
 

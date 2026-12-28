@@ -144,8 +144,6 @@ def test_extract_name_rejects_slug_mismatch():
     ("Drew Li", "drewli"),
     # A name with no ASCII form, in an address that spells it the same way.
     ("小明 李白", "%E5%B0%8F%E6%98%8E-1a2b3c4d"),
-    # A name with no ASCII form, in an address that spells it the same way.
-    ("小明 李白", "%E5%B0%8F%E6%98%8E-1a2b3c4d"),
 ])
 def test_extract_name_keeps_slug_made_of_the_name(title, slug):
     assert cf.extract_name(title, f"https://www.linkedin.com/in/{slug}") is not None
@@ -177,7 +175,7 @@ def test_extract_name_keeps_slug_made_of_the_name(title, slug):
     # The same surname after another first name, or after more than two other letters.
     ("Jane Smith", "johnsmith"),
     ("Jane Smith", "jbcsmith"),
-    ("Joe Sample", "jimsample"),
+    ("Jane Sample", "jimsample"),
     ("Jo Sample", "jonsample"),
     ("Jane Li", "jbli"),
     # A lead-in and one name part: the part alone says nothing about the other name.
@@ -216,15 +214,15 @@ def test_extract_name_with_many_hyphenated_parts_ends_quickly(name, slug):
 
 @pytest.mark.parametrize("url,slug", [
     ("https://www.linkedin.com/in/jos%C3%A9-n%C3%BA%C3%B1ez", "jose nunez"),
-    ("https://www.linkedin.com/in/José-Núñez-26920336/", "jose nunez"),
+    ("https://www.linkedin.com/in/José-Núñez-12345678/", "jose nunez"),
     ("https://www.linkedin.com/in/%E5%B0%8F%E6%98%8E", "小明"),
-    ("https://www.linkedin.com/in/jane-smith%2D26920336", "jane smith"),
+    ("https://www.linkedin.com/in/jane-smith%2D12345678", "jane smith"),
     ("https://www.linkedin.com/company/acme", ""),
     # Every id at the end goes, an id-like word before the name stays.
-    ("https://www.linkedin.com/in/jane-smith-1a2b3c-26920336", "jane smith"),
-    ("https://www.linkedin.com/in/26920336-jane-smith", "26920336 jane smith"),
+    ("https://www.linkedin.com/in/jane-smith-1a2b3c-12345678", "jane smith"),
+    ("https://www.linkedin.com/in/12345678-jane-smith", "12345678 jane smith"),
     ("https://www.linkedin.com/in/jane-smith-abc", "jane smith abc"),
-    ("https://www.linkedin.com/in/26920336", ""),
+    ("https://www.linkedin.com/in/12345678", ""),
 ])
 def test_slug_from_url_decodes_and_folds(url, slug):
     assert cf.slug_from_url(url) == slug
