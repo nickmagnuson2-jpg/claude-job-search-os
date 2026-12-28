@@ -302,7 +302,7 @@ def compose(source: str, template: str) -> str:
     titles = [i for i, ln in enumerate(masked) if ln.startswith("# ")]
     if len(titles) != 1:
         raise WriteError("no_match" if not titles else "duplicate",
-                         f"the input needs exactly one '# ' title line and has {len(titles)}")
+                         "the input needs exactly one '# ' title line and has " + ("more than one" if titles else "none"))
     s, end = _h2_span(masked, "Sections")
     if titles[0] > s:
         raise WriteError("no_match", "the '# ' title line must stand above '## Sections'")
