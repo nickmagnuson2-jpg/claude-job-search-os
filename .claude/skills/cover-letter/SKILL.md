@@ -3,7 +3,7 @@ name: cover-letter
 description: Generate a research-backed Problem-Solution cover letter for a specific role — leads with their challenge, proves you've solved it, bridges to what you'd do for them — saved to output/ with date prefix
 argument-hint: <job-url-or-jd> [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Write(output/**), Write(data/job-pipeline.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(data/*), Glob(framework/*), Write(output/**), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Cover Letter — Problem-Solution Generator
@@ -145,6 +145,16 @@ Confident, specific, brief.
 - Make a direct ask that advances the conversation: "I'd welcome the chance to discuss how [specific approach] maps to [Company]'s [specific challenge]."
 - No "I look forward to hearing from you" — that's passive. Propose something.
 
+### Step 5a: Apply Context Overrides
+
+If `[context]` was provided, apply it now, before the audit and the gates, so that what it brings in is checked too:
+- `"emphasize [project/topic]"` → ensure that project or topic appears in section 2
+- `"more informal tone"` → lighten language, use contractions
+- `"keep to 200 words"` → trim to one proof point, tighten all sections
+- `"mention coffee chat with [name]"` → integrate into section 1 as personal connection opener
+
+If it brings in a project that Step 4 did not read, read that project file and run the `source_corrections.py` command of Step 4 on it before you write the sentence. A length the user asked for replaces the target in Step 6.
+
 ### Step 5b: Substance-Provenance Audit (mandatory)
 
 **Before this step, apply `framework/writing-discipline.md`.** It is canonical for the four provenance labels (`N` / `C` / `I` / `G`), what counts as a substantive sentence, the audit output format, and the invariant that `G` is blocked in any slot carrying a claim about who the user is, what he brings, what he wants, or what he has done. **This step adds only the slot table below.** Do not restate the labels here; if they need to change, change them there.
@@ -208,14 +218,6 @@ Run every check. Fix issues directly in the draft — don't just flag them.
 - Company name spelled correctly and appears at least twice.
 - Apply the user's Voice rules from `framework/style-guidelines.md`.
 
-### Step 7: Apply Context Overrides
-
-If `[context]` was provided, apply now:
-- `"emphasize [project/topic]"` → ensure that project or topic appears in section 2
-- `"more informal tone"` → lighten language, use contractions
-- `"keep to 200 words"` → trim to one proof point, tighten all sections
-- `"mention coffee chat with [name]"` → integrate into section 1 as personal connection opener
-
 ### Step 8: Determine Output Filename
 
 - Date prefix: `MMDDYY` (today's date)
@@ -276,10 +278,15 @@ Do NOT auto-open without the user's confirmation.
 
 ### Step 10: Update Pipeline
 
-1. Read `data/job-pipeline.md`.
-2. Search for the company name (case-insensitive substring match).
-3. If found: update the **CV Used** field to include the cover letter filename (append to existing value if a CV is already listed — separate with `, `).
-4. If not found: note in summary.
+Skip this step when `/apply` called this skill: it updates the pipeline itself.
+
+1. Read `data/job-pipeline.md` and find the active row of this company and role.
+2. If found: write the row through its writer, never edit the file by hand. `--cv-used` replaces the whole cell, so the `cv_used` file holds the cell's present value, then `, `, then the cover letter filename (only the filename when the cell is `—`). The `company`, `stage` and `role` files hold those three cells exactly as the row has them, so the stage does not move.
+   ```bash
+   PYTHONIOENCODING=utf-8 python3 tools/pipe_write.py --repo-root . update "$(cat -- <file:company>)" "$(cat -- <file:stage>)" --role "$(cat -- <file:role>)" --cv-used "$(cat -- <file:cv_used>)"
+   ```
+   If it prints an error, show the user the message; nothing was written.
+3. If not found: note in summary.
 
 ### Step 11: Display Summary
 

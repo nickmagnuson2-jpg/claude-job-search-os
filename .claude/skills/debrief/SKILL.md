@@ -198,6 +198,12 @@ Now read the transcript and rubric. For each dimension:
 - Surface specific evidence the user may have missed (quoted lines, counts).
 - Cross-reference against prior calls (e.g. "filler density of X is up
   Y% vs your last 3 calls").
+- Check every fact the user stated about their own work (number, ownership verb,
+  title, scope, date) against `data/projects/*.md`. Where they differ, the project file wins
+  (the user's ruling, 2026-12-26): name both versions in the annotation. If a file in
+  `coaching/coached-answers/` holds the same wrong version, show the user the line
+  and the corrected line, and correct that file once they agree. Never change the project file
+  to match what was said.
 
 Save under `## Claude's Annotation`.
 

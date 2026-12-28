@@ -1,13 +1,13 @@
 export const meta = {
   name: 'learn-briefing',
-  description: 'Produce a deep, validated educational briefing on any topic: scope, parallel research, synthesis, quiz, then an adversarial claim-validation pass that auto-corrects and attaches real source URLs. Driven entirely by args.',
+  description: 'Produce a deep, validated educational briefing on any topic: scope, parallel research, synthesis, an adversarial claim-validation pass that auto-corrects and attaches real source URLs, then a quiz. Driven entirely by args.',
   phases: [
     { title: 'Scope', detail: 'Anti-anchored agent builds coverage checklist + atomic research slices' },
     { title: 'Research', detail: 'One agent per slice on live web (Exa) + optional repo-miner' },
     { title: 'Assemble', detail: 'Fresh-context writer drafts the briefing (URLs required)' },
-    { title: 'Quiz', detail: 'Optional comprehension + interview self-test' },
     { title: 'Verify', detail: 'Extract load-bearing claims, adversarially refute each against live web' },
     { title: 'Finalize', detail: 'Auto-correct flagged claims, attach real URLs, write validation report' },
+    { title: 'Quiz', detail: 'Optional comprehension + interview self-test, written from the corrected briefing' },
   ],
 }
 
@@ -135,25 +135,7 @@ ${dossiers.map((d, i) => `\n----- DOSSIER ${i + 1} -----\n${d}`).join('\n')}`,
   { label: 'assemble:briefing', phase: 'Assemble' }
 )
 
-// ---------- Phase 4: Quiz (optional) ----------
-let quiz = ''
-if (SECTIONS.quiz) {
-  phase('Quiz')
-  quiz = await agent(
-    `You are an assessment designer. Read the briefing below and design a quiz confirming a smart non-technical reader genuinely comprehended it.
-
-PART A, COMPREHENSION (8 questions): mix of multiple-choice (4 options) and short-answer, covering the load-bearing distinctions. Then a clearly separated "## Answer Key" with the correct answer and a one-sentence why for each.
-PART B, INTERVIEW REHEARSAL (5 questions): questions a sharp interviewer might ask to probe real fluency, each with a strong MODEL ANSWER (4-6 sentences) in a confident, plain-spoken, non-buzzwordy voice.${SECTIONS.personal && REPOS.length ? ' Where natural, model answers reference how the reader\'s own work illustrates the point.' : ''}
-
-NO em dashes. Return ONLY markdown, starting with "# Quiz: Check Your Understanding".
-
-=== THE BRIEFING ===
-${assembled}`,
-    { label: 'quiz:design', phase: 'Quiz' }
-  )
-}
-
-// ---------- Phase 5: Verify (extract -> adversarial refute) ----------
+// ---------- Phase 4: Verify (extract -> adversarial refute) ----------
 phase('Verify')
 const CLAIM_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['claims'],
@@ -207,7 +189,7 @@ const tally = verdicts.reduce((m, v) => { m[v.verdict] = (m[v.verdict] || 0) + 1
 const merged = claims.map(c => ({ ...c, ...(byId[c.id] || { verdict: 'NO-VERDICT', real_source_url: 'NONE', note: 'verifier did not return' }) }))
 log(`Verdicts: ${JSON.stringify(tally)}`)
 
-// ---------- Phase 6: Finalize (auto-correct + report) ----------
+// ---------- Phase 5: Finalize (auto-correct + report) ----------
 phase('Finalize')
 const needsFix = merged.filter(m => ['PARTIAL', 'UNVERIFIED', 'CONTRADICTED', 'NO-VERDICT'].includes(m.verdict))
 let finalBriefing = assembled
@@ -231,6 +213,26 @@ ${assembled}
 
 Return ONLY the corrected markdown.`,
     { label: 'finalize:auto-correct', phase: 'Finalize' }
+  )
+}
+
+// ---------- Phase 6: Quiz (optional) ----------
+// After Finalize: a quiz written from the draft teaches the details that verification corrected.
+let quiz = ''
+if (SECTIONS.quiz) {
+  phase('Quiz')
+  quiz = await agent(
+    `You are an assessment designer. Read the briefing below and design a quiz confirming a smart non-technical reader genuinely comprehended it.
+
+PART A, COMPREHENSION (8 questions): mix of multiple-choice (4 options) and short-answer, covering the load-bearing distinctions. Then a clearly separated "## Answer Key" with the correct answer and a one-sentence why for each.
+PART B, INTERVIEW REHEARSAL (5 questions): questions a sharp interviewer might ask to probe real fluency, each with a strong MODEL ANSWER (4-6 sentences) in a confident, plain-spoken, non-buzzwordy voice.${SECTIONS.personal && REPOS.length ? ' Where natural, model answers reference how the reader\'s own work illustrates the point.' : ''}
+
+Never build a question or an answer on a claim marked [unverified].
+NO em dashes. Return ONLY markdown, starting with "# Quiz: Check Your Understanding".
+
+=== THE BRIEFING ===
+${finalBriefing}`,
+    { label: 'quiz:design', phase: 'Quiz' }
   )
 }
 
