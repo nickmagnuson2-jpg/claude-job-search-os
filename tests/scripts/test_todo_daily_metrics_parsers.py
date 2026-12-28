@@ -223,6 +223,24 @@ def _scheduled(next_action, stage="Interviewing", today=D):
     # A command or a path does not make its date an event.
     ("Run /prep-interview 1/8; screen 1/9", "2026-01-09"),
     ("Notes in output/acme/interview.md 1/8; screen 1/9", "2026-01-09"),
+    ("Read /acme-notes, then 1/8; screen 1/9", "2026-01-09"),
+    # A call that only mentions prep is a call (review round 1, a P0).
+    ("Prep call with Casey 1/8; update 1/9", "2026-01-08"),
+    ("Prep meeting 1/8; onsite 1/9", "2026-01-08"),
+    ("Interview prep call Thu 1/8; onsite 1/9", "2026-01-08"),
+    ("Call with Casey to prep 1/8; onsite 1/9", "2026-01-08"),
+    ("Call to prepare for the onsite 1/8; onsite 1/9", "2026-01-08"),
+    ("Interview with the prep team 1/8; update 1/9", "2026-01-08"),
+    # Prep for a call is not the call.
+    ("Prep for the call 1/8; call 1/9", "2026-01-09"),
+    ("Prep the panel 1/8; panel 1/9", "2026-01-09"),
+    ("Call prep Thursday 1/8; call 1/9", "2026-01-09"),
+    # "by" and "from" before a name are not a deadline or an old date.
+    ("Interview led by Casey 1/8; update 1/9", "2026-01-08"),
+    ("Meeting moved from Casey 1/8; update 1/9", "2026-01-08"),
+    # Two words joined by a slash are words, not a path.
+    ("Meet/greet 1/8; call 1/9", "2026-01-08"),
+    ("Screen/call 1/8; call 1/9", "2026-01-08"),
     # Equal dates: the earliest, as before.
     ("Call 1/8; onsite 1/9", "2026-01-08"),
     ("Onsite 1/9; call 1/8", "2026-01-08"),

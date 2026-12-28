@@ -373,9 +373,14 @@ _MD_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})\b")
 # How a cell's dates are told apart: each is read with the clause it stands in.
 # A closed "(...)" is an aside of its clause; a command or a path names no event.
 _CLAUSE_END_RE = re.compile(r"[;,()]|\.\s|\s[-–—]\s")
-_ASIDE_COMMAND_OR_PATH_RE = re.compile(r"\([^()]*\)|\S*/[a-z][^\s;,()]*")
+_ASIDE_COMMAND_OR_PATH_RE = re.compile(
+    r"\([^()]*\)|(?<!\S)/[a-z][^\s;,()]*|\S+/\S*\.\w[^\s;,()]*")
+# Directly before the date (a weekday may stand between), or "prep for/the" an event. "Prep
+# call", "call to prep" and "led by Casey" are not this: there the date is the call's own.
 _NOT_THE_EVENT_RE = re.compile(
-    r"\bprep|\b(?:by|before|(?:moved|rescheduled|changed|pushed)\s+from)\s+(?:[a-z]+\s+)?$",
+    r"(?<!\bto )\bprep\w*\s+(?:for|the)\b"
+    r"|(?:(?<!\bto )\bprep\w*|\b(?:by|before|(?:moved|rescheduled|changed|pushed)\s+from))"
+    r"\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\s+)?$",
     re.IGNORECASE)
 
 
