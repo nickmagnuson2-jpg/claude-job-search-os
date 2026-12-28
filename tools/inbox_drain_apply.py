@@ -27,7 +27,7 @@ Routing runs BEFORE removal. A block with a non-delete destination is written to
 its destination first and only then removed, so a failure between the two leaves
 the block in the inbox rather than losing it. A writer's piece counts as stored only when its
 result says `stored: true`. A block with a piece that was not stored stays in the inbox; the
-other pieces and blocks go on. Each stored piece is recorded at once in the executed log, so a
+other blocks go on, and in its own chain only further calls of the same command do. Each stored piece is recorded at once in the executed log, so a
 rerun does not write it a second time.
 
 Dry-run is the default. `--apply` is required to write.
@@ -99,7 +99,7 @@ INBOX_REL = "data/inbox.md"
 # writers. The writer list is the three the log uses (act_apply 91 rows, todo_write 25,
 # personal_todo_write 20, counted 2026-10-27) plus the three other atomic data writers.
 # `&&` is kept as a sequence: 32 of the 136 logged commands chain several writer calls, and
-# each piece is checked on its own and run in order; a piece that fails does not stop the rest.
+# each piece is checked on its own and run in order; see run_invocation for a piece that fails.
 WRITERS = {"act_apply.py", "todo_write.py", "personal_todo_write.py",
            "networking_write.py", "person_write.py", "pipe_write.py"}
 ALLOWED_ENV = {"PYTHONIOENCODING"}          # the only assignment any logged command makes
@@ -176,14 +176,34 @@ def not_stored(stdout: str) -> str:
     return ""
 
 
+def command_of(piece: list) -> tuple:
+    """(writer, subcommand) of one piece; the options that may stand before it are skipped."""
+    words = iter(piece[1:])
+    for w in words:
+        if w == "--repo-root":
+            next(words, None)
+        elif not w.startswith("--"):
+            return piece[0], w
+    return piece[0], ""
+
+
 def run_invocation(command: str, root: Path, block_id: str, routed: list) -> list[dict]:
     """Run each checked piece in order without a shell and record each one that is stored.
     A piece in `routed` was stored by an earlier run and is not run again. One result per
-    piece that ran; `reason` is "" when it is stored."""
-    results = []
+    piece that ran; `reason` is "" when it is stored.
+
+    After a failed piece only calls of that same command still run (ten target-adds do not
+    depend on each other). Another command may build on the failed one, as `add-entry` does on
+    `create`, and could write its text to the wrong person, so it is not run."""
+    results, failed = [], None
     for argv, env in parse_invocation(command, root):
         piece = [Path(argv[1]).name, *argv[2:]]
         if [block_id, piece] in routed:
+            continue
+        if failed and command_of(piece) != failed:
+            results.append({"block_id": block_id, "rc": None, "stdout": "", "stderr": "",
+                            "reason": f"{' '.join(command_of(piece))} was not run, because "
+                                      f"{' '.join(failed)} before it failed"})
             continue
         proc = subprocess.run(argv, shell=False, cwd=str(root), capture_output=True,
                               text=True, timeout=60, env={**os.environ, **env})
@@ -192,6 +212,8 @@ def run_invocation(command: str, root: Path, block_id: str, routed: list) -> lis
             reason = f"the writer exited {proc.returncode}" + (f": {reason}" if reason else "")
         if not reason:
             record_routed(root, block_id, piece)
+        else:
+            failed = failed or command_of(piece)
         results.append({"block_id": block_id, "rc": proc.returncode, "reason": reason,
                         "stdout": proc.stdout.strip()[:200], "stderr": proc.stderr.strip()[:200]})
     return results

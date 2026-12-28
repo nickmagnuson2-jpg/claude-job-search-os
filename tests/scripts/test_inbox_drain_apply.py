@@ -308,6 +308,44 @@ def test_a_refused_target_add_does_not_stop_the_rest(repo, monkeypatch, capsys):
         assert targets.count("raised a round") == 2 and _only_the_routed_block_stays(repo)
 
 
+@pytest.mark.parametrize("known", ["Robin Example Senior", None], ids=["similar-person", "nobody"])
+def test_a_piece_that_builds_on_a_failed_one_is_not_run(repo, monkeypatch, capsys, known):
+    """create fails, so add-entry must not run: it would find the similar name and write the
+    text to another person."""
+    root = repo["root"]
+    _real_writers(root)
+    people = root / "data/people"
+    people.mkdir()
+    if known:
+        subprocess.run([sys.executable, str(TOOLS / "person_write.py"), "--repo-root", str(root),
+                        "create", known], check=True, capture_output=True)
+    before = {p.name: p.read_text() for p in people.glob("*.md")}
+    call = "python3 tools/person_write.py --repo-root . "
+    _decide(repo, todo_invocation=call + "create 'Robin Example' --bad-flag && "
+            + call + "add-entry 'Robin Example' --section owed --text 'a memo'")
+    _approve(repo)
+    code, out = _run(repo, monkeypatch, capsys, "--apply")
+    assert code == 1 and [r["rc"] for r in out["results"]] == [2, None], out
+    assert "add-entry was not run" in out["results"][1]["reason"]
+    assert {p.name: p.read_text() for p in people.glob("*.md")} == before
+    assert _only_the_routed_block_stays(repo)
+
+
+def test_a_dependent_piece_on_a_missing_person_is_not_stored(repo):
+    _real_writers(repo["root"])
+    res = apply.run_invocation("python3 tools/person_write.py --repo-root . add-entry 'Robin Example' "
+                               "--section owed --text 'a memo'", repo["root"], "b", [])
+    assert res[0]["rc"] == 1 and res[0]["reason"] and apply.load_routed(repo["root"]) == []
+
+
+@pytest.mark.parametrize("piece,want", [
+    (["w.py", "add", "x"], "add"), (["w.py", "--repo-root", ".", "add"], "add"),
+    (["w.py", "--dry-run", "--repo-root", ".", "log"], "log"), (["w.py", "--repo-root"], ""),
+])
+def test_command_of(piece, want):
+    assert apply.command_of(piece) == ("w.py", want)
+
+
 @pytest.mark.parametrize("content,stored", [(" --content 'met again, new facts'", True), ("", False)],
                          ids=["with-text", "without-text"])
 def test_a_contact_already_on_the_roster_with_the_real_writers(
