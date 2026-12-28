@@ -468,11 +468,12 @@ def cmd_append(args: argparse.Namespace) -> None:
         best = matches[0][1]
         # FL1 (L3 1202): the reader's parser, so a free-text count cell cannot stop appends.
         occurrences = _occ_int(best.get("occurrences", "1")) + 1
+        keep_old = not args.fix or (is_placeholder(fix) and has_recorded_fix(best["fix"]))
         new_row = {
             "date": date_cell(first_seen(best["date"]), today),
             "surface": best["surface"],
             "nature": best["nature"],
-            "fix": fix if args.fix else reopened_fix(best["fix"], today),
+            "fix": reopened_fix(best["fix"], today) if keep_old else fix,
             "occurrences": str(occurrences),
             "promotion": promotion_for(occurrences, best["surface"], kind),
             "kind": kind,
@@ -540,11 +541,21 @@ def is_resolved(fix: str) -> bool:
     return fix.strip().startswith(RESOLVED_PREFIX)
 
 
+def is_placeholder(fix: str) -> bool:
+    """The auto-loggers' own Fix text with nothing written after it."""
+    return bool(re.fullmatch(r"\[auto-logged[^\]]*\]", fix.strip()))
+
+
+def has_recorded_fix(fix: str) -> bool:
+    return fix.strip() not in ("", "—") and not is_placeholder(fix)
+
+
 def reopened_fix(fix: str, today: str) -> str:
-    """The Fix cell after a re-fire that passed no --fix. A RESOLVED row reopens, keeping its
+    """The Fix cell after a re-fire that brought no fix: no --fix, or an auto-logger's
+    placeholder on a row with a recorded fix. A RESOLVED row reopens, keeping its
     old text: a re-fire means the friction is not fixed. Before 2026-11-25 a manual append on
-    a RESOLVED row kept the marker, so the count rose while the row still read closed (the
-    auto-loggers pass --fix and never hit this). Any other Fix is kept as is."""
+    a RESOLVED row kept the marker, so the count rose while the row still read closed.
+    Any other Fix is kept as is."""
     if not is_resolved(fix):
         return fix
     return f"{REOPENED_PREFIX} {today}; was: {fix.strip()}"

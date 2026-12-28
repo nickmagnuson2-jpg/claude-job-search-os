@@ -114,7 +114,8 @@ PIPE_REASON = ("brief_check splits a backlog row on every '|', escaped ('\\|') o
                "breaks the row (the org 9f break); a section heading is split at '| moves:', so a pipe "
                "in a title or moves is refused too; write 'or' or '/' instead")
 RECORD = "brief-writes.jsonl"
-VALUES_LINE_START = "Values reach commands only by file:"
+# The template's paragraph on values by file, or its pointer to the rule that holds that text.
+VALUES_LINE_START = ("Values reach commands only by file:", "The rules below reach commands by file:")
 TEMPLATE_BLOCKS = ("Rules for every session", "Org work", "Close-out: run metrics")
 MISSING_REVIEW_RE = re.compile(r"^no \w+ review \(family (\w+)\)")
 
@@ -289,7 +290,7 @@ def compose(source: str, template: str) -> str:
     # A line in a code block is an example, as in parse_brief (Codex r1 F2).
     masked = _ls._blank_fenced("\n".join(_masked_lines(source))).split("\n")
     own = [f"## {h}" for h in TEMPLATE_BLOCKS if any(ln.rstrip() == f"## {h}" for ln in masked)]
-    own += [VALUES_LINE_START] if any(ln.startswith(VALUES_LINE_START) for ln in masked) else []
+    own += [start for start in VALUES_LINE_START if any(ln.startswith(start) for ln in masked)]
     if own:
         raise WriteError("template_part", f"the input holds {', '.join(repr(x) for x in own)}; the template "
                          "owns these parts and this command adds them, so take them out of the input")
