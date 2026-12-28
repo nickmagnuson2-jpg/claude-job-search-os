@@ -320,3 +320,42 @@ def test_a_repeated_contact_add_stores_its_text_once(root, name):
     assert text.count("> hello there") == 1
     # The role that the known row does not hold is named in the entry, not dropped.
     assert ("the capture names the role CFO" in text) == (name == "Jordan Sample")
+
+
+# --- a link on an existing pipeline row ----------------------------------------------------
+
+@pytest.mark.parametrize("args,company,notes,url", [
+    (["Initech", "--url", "https://example.com/i"], "Initech", "—", "https://example.com/i"),
+    (["Umbrella", "--url", "https://example.com/u"], "Umbrella", "—", "https://example.com/u"),
+    (["Northwind", "--url", "https://example.com/b"], "Northwind",
+     "via referral https://example.com/b", "https://example.com/a"),
+    (["Northwind", "--url", "https://example.com/a"], "Northwind", "via referral", "https://example.com/a"),
+    (["Northwind", "--url", "https://example.com/"], "Northwind",
+     "via referral https://example.com/", "https://example.com/a"),
+    (["Initech", "--append", "new", "--url", "https://example.com/i"], "Initech", "new",
+     "https://example.com/i"),
+], ids=["empty-cell", "archived", "other-link", "same-link", "start-of-the-link", "with-a-note"])
+def test_note_adds_a_link_and_leaves_stage_and_date(root, args, company, notes, url):
+    before = row(root, company)
+    out, code = run(root, "pipe_write.py", "note", *args)
+    after = row(root, company)
+    assert code == 0 and out["stored"] is True, out
+    assert after == [*before[:6], notes, url]
+
+
+@pytest.mark.parametrize("args", [[], ["--append", " "], ["--url", " "], ["--url", "—"]])
+def test_note_with_nothing_to_add_is_refused(root, args):
+    out, code = run(root, "pipe_write.py", "note", "Initech", *args)
+    assert code == 1 and out["code"] == "empty_note"
+    assert data(root, "job-pipeline.md") == PIPELINE
+
+
+def test_a_known_job_with_a_new_link_and_note_is_stored_by_act(root):
+    args = ["pipeline-add", "Northwind", "--role", "CoS", "--url", "https://example.com/b",
+            "--notes", "asks for five years"]
+    for _ in range(2):
+        out, code = run(root, "act_apply.py", *args)
+        assert code == 0 and out["stored"] is True, out
+    cells = row(root, "Northwind")
+    assert cells[2:4] == ["Applied", "2026-01-02"] and cells[7] == "https://example.com/a"
+    assert cells[6] == "via referral asks for five years https://example.com/b"

@@ -8,8 +8,9 @@ Subcommands:
                                [--cv-used TEXT] [--notes TEXT | --notes-append TEXT
                                | --notes-prepend TEXT]
   remove <company> [--role ROLE] [--stage STAGE] [--fit-reason TEXT] [--fit-verdict V]
-  note <company> --append TEXT [--role ROLE]
-                               adds to the Notes cell only; Stage and Date Updated stay,
+  note <company> [--append TEXT] [--url URL] [--role ROLE]
+                               adds to the Notes cell; a link goes into an empty URL cell, or
+                               into Notes when that cell holds another link; Stage and Date Updated stay,
                                so a note is not counted as a pipeline move
   restage <company> --stage {Withdrawn,Rejected,Accepted} [--role ROLE]
                                corrects the stage of an ARCHIVED row; Date Updated stays,
@@ -510,12 +511,14 @@ def cmd_remove(args, pipeline_path: Path, dry_run: bool) -> None:
 # ---------------------------------------------------------------------------
 
 def cmd_note(args, pipeline_path: Path, dry_run: bool) -> None:
-    """Add text to one row's Notes cell, and nothing else. Stage and Date Updated are kept:
+    """Add text to one row's Notes cell, or a link to the row, and nothing else. Stage and Date Updated are kept:
     day_check counts a row whose Date Updated is today as a pipeline move, and a note is
     not one. Looks in ## Active first, then ## Archived, so a note about a closed company
     still lands. The owner path for /remember's pipeline notes (remember_apply)."""
-    if not (args.append or "").strip():
-        out_error("--append is empty", "empty_note")
+    append, url = ((v or "").strip() for v in (args.append, args.url))
+    url = "" if url in ("-", "—") else url
+    if not append and not url:
+        out_error("nothing to add: --append and --url are empty", "empty_note")
     content, lines = load_lines(pipeline_path)
     matches = []
     for heading in (r"^##\s+Active", r"^##\s+Archived"):
@@ -541,8 +544,14 @@ def cmd_note(args, pipeline_path: Path, dry_run: bool) -> None:
                   f"retrying, or the note would drop the cells after the 8th.",
                   "malformed_row", row=row_idx + 1, column_count=len(cols))
     cols = (cols + ["—"] * 8)[:8]   # a short row is padded, as fmt_row expects 8 cells
-    new_notes = merge_notes(cols[6], append=sanitize_cell(args.append))
-    row = fmt_row(*cols[:6], new_notes, cols[7])
+    if append:
+        cols[6] = merge_notes(cols[6], append=sanitize_cell(append))
+    if url and not_in_row(cols[6:8], [url]):
+        if cols[7] in ("", "-", "—"):
+            cols[7] = url
+        else:
+            cols[6] = merge_notes(cols[6], append=sanitize_cell(url))
+    row = fmt_row(*cols)
     if dry_run:
         out_ok("note", f"Would add a note to {args.company} | {cols[1]}", dry_run=True,
                stored=False, role=cols[1],
@@ -648,7 +657,9 @@ def parse_args():
     note_p.add_argument("company")
     note_p.add_argument("--role", default=None,
                         help="Select WHICH row when a company has several.")
-    note_p.add_argument("--append", required=True, help="Text added to the end of Notes.")
+    note_p.add_argument("--append", default=None, help="Text added to the end of Notes.")
+    note_p.add_argument("--url", default=None,
+                        help="A link for the row: the URL cell when it is empty, else Notes.")
 
     rem_p = sub.add_parser("remove")
     rem_p.add_argument("company")

@@ -545,21 +545,22 @@ def test_pipeline_add_reports_the_owners_duplicate_and_writes_nothing(tmp_path):
         "file-name-only", "start-of-the-known-url", "longer-url", "note-in-next-action",
         "note-in-role", "note-inside-a-word"])
 @pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["real", "dry-run"])
-def test_pipeline_add_on_a_known_job_is_ok_only_when_its_row_holds_the_text(
+def test_pipeline_add_on_a_known_job_adds_the_text_its_row_does_not_hold(
         tmp_path, dry, extra, lost):
-    """/act deletes the inbox file on status ok, so a link the row does not hold is an error."""
+    """/act deletes the inbox file on status ok, so a link the row does not hold is added to it."""
     write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_MD)
     base = ["--repo-root", str(tmp_path)]
     run_act_apply(*base, "pipeline-add", "Northwind", "--role", "CoS",
                   "--url", "https://example.com/a", "--notes", "via | referral")
     before = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
     result, code = run_act_apply(*base, *dry, "pipeline-add", "northwind", "--role", "cos", *extra)
-    assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == before
+    after = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
+    assert code == 0 and result["action"] == "duplicate_warning", result
+    assert (after == before) == (bool(dry) or not lost)
+    assert result["stored"] is (not dry)
     if lost:
-        assert code == 1 and result["code"] == "not_stored" and lost in result["message"], result
-        assert result["existing_roles"] == ["CoS"]
-    else:
-        assert code == 0 and result["action"] == "duplicate_warning", result
+        assert lost in result["summary"] and result["existing_roles"] == ["CoS"]
+        assert (after.count(f" {lost} |") > before.count(f" {lost} |")) == (not dry)
 
 
 def test_pipeline_add_finds_a_known_link_written_as_markdown_or_in_the_notes(tmp_path):

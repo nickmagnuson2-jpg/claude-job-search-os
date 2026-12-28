@@ -52,6 +52,13 @@ def result_list(payload) -> list[dict] | None:
     return hits
 
 
+def no_list_error(payload, api_key: str, limit: int) -> str:
+    """The error text for an answer without a result list, with the start of the answer and
+    never the key, should Exa repeat it."""
+    text = json.dumps(payload, ensure_ascii=False).replace(api_key, "[key]")
+    return f"Exa answer has no list of objects under \"results\": {text[:limit]}"
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Exa neural search wrapper")
     p.add_argument("query")
@@ -116,7 +123,7 @@ def main() -> None:
 
     hits = result_list(payload)
     if hits is None:
-        _fail("Exa answer has no list of objects under \"results\"")
+        _fail(no_list_error(payload, api_key, 300))
 
     results = []
     for r in hits:

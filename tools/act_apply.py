@@ -142,13 +142,20 @@ def cmd_pipeline_add(args, pipeline_path: Path, dry_run: bool) -> None:
     if result.get("status") != "ok":
         _relay_error(result)
     if result.get("action") == "duplicate_warning":
-        # No row was written. /act deletes the inbox file on status ok, so ok must mean that the
-        # row already holds the link and the notes.
+        # No row was written. The known row gets the link and the notes that it does not hold.
         lost = _not_in_row(pipeline_path, args.company, role, [args.url, args.notes])
         if lost:
-            out_error(f"{result.get('summary', '')}, and its row does not hold: {'; '.join(lost)}. "
-                      f"Nothing was stored; add it with pipe_write.py update.", "not_stored",
-                      stored=False, existing_roles=result.get("existing_roles"))
+            note = ["note", args.company, "--role", role]
+            note += [f"--append={args.notes}"] if args.notes in lost else []
+            note += [f"--url={args.url}"] if args.url in lost else []
+            added = _owner("pipe_write.py", note, pipeline_path.parent.parent, dry_run)
+            if added.get("status") != "ok":
+                _relay_error(added)
+            out_ok("duplicate_warning", f"{result.get('summary', '')}; "
+                   f"{'would add' if dry_run else 'added'} to its row: {'; '.join(lost)}",
+                   stored=added.get("stored") is True, existing_roles=result.get("existing_roles"),
+                   **({"dry_run": True, "would_mutate": added.get("would_mutate")} if dry_run else {}))
+            return
         out_ok("duplicate_warning", result.get("summary", ""), stored=not dry_run,
                existing_roles=result.get("existing_roles"))
         return
