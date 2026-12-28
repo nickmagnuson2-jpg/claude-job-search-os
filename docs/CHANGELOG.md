@@ -5,15 +5,6 @@ Format: newest entries at the top.
 
 Forked from raphaotten/claude-interview-coach (MIT / CC BY 4.0).
 
-## 2026-12-27: a strong claim in a project file needs its state
-
-- **`check_data_projects.py` blocks instead of warning.** A new bullet in `data/projects/*.md` that
-  starts with built, led, shipped, launched or deployed needs
-  `<!-- STATE: live|delivered (YYYY-MM-DD, source) -->`; with prototype or in-progress the verb is
-  refused. Bullets already in the file are not judged. The warning on ten other verbs and the
-  switch `PROJECTS_OVERRIDE=1` are gone. `cv_fixed_sections.py` skips a STATE note when it looks for
-  approved CV wording.
-
 ## 2026-12-27: small commands removed or merged, the weekly rules job retired
 
 - **The weekly job `memory-promotion-scan` is retired**; its plist is in `tools/launchd/disarmed/`.

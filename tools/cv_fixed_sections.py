@@ -186,8 +186,6 @@ def approved_wordings(folder: Path) -> list[tuple[str, list[str]]]:
         for note in notes:
             where = f"{path.name}:{_bullet_line(text_lines, note['line'])}"
             text = note["comment"]
-            if text.upper().startswith("STATE:"):
-                continue  # the state of the work (check_data_projects.py), not a word on the wording
             if where in lines or _APPROVAL.search(text):
                 lines[where] = _APPROVED.findall(re.sub("[\u201c\u201d]", '"', text))
     return list(lines.items())

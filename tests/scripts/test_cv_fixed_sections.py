@@ -341,8 +341,6 @@ def wordings(tmp_path, *lines):
     (f'<!-- Approved CV wording: "{NEW}" Approved CV wording: "{OLD}" -->', [NEW, OLD]),
     (f"{NOTE_OLD} <!-- SUPERSEDED 2026-03-02: say planted. -->", []),
     (f"{NOTE_OLD} <!-- A neighbour helped. -->", []),
-    (f"{NOTE_NEW} <!-- STATE: live (2026-12-01, Alex in chat) -->", [NEW]),  # says how far it is
-    (f"{NOTE_NEW} <!-- The STATE: of it is unclear -->", []),
     ("<!-- Approved CV wording: see the page -->", []),     # an approval nobody can read
     (f"{NOTE_OLD} <!-- Approved CV wording: see the page -->", []),
 ])

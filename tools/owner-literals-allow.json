@@ -97,6 +97,11 @@
       "owner": "owner install path"
     },
     {
+      "path": "tools/check_data_projects.py",
+      "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
+      "owner": "owner install path"
+    },
+    {
       "path": "tools/check_deck_geometry.py",
       "reason": "guarded file (check_guard_edit_approval); the prose sweep is staged for install by a later run",
       "owner": "owner install path"

@@ -609,7 +609,7 @@ pip install -r requirements.txt
 
 Hooks in `.claude/settings.json` enforce rules on every relevant tool call, with no manual invocation. The complete list, with what each hook blocks or warns on and when it runs, is in [hooks.md](hooks.md).
 
-Override flags (for rare legitimate bypasses): `DRAFT_OVERRIDE=1`, `CONFAB_OVERRIDE=1`, `PARTNER_CRITIQUE_OVERRIDE=1`, `EMAIL_VIA_SKILL_OVERRIDE=1`, `REPLACE_ALL_OVERRIDE=1`.
+Override flags (for rare legitimate bypasses): `DRAFT_OVERRIDE=1`, `PROJECTS_OVERRIDE=1`, `CONFAB_OVERRIDE=1`, `PARTNER_CRITIQUE_OVERRIDE=1`, `EMAIL_VIA_SKILL_OVERRIDE=1`, `REPLACE_ALL_OVERRIDE=1`.
 
 ### Public-repo PII safety
 
