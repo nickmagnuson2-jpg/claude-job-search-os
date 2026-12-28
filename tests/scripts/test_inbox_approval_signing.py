@@ -244,6 +244,7 @@ def test_run_invocation_uses_no_shell_and_stops_at_the_first_failure(tmp_path):
     results = apply.run_invocation(cmd, tmp_path, "b1", [])
     assert [r["rc"] for r in results] == [0, 3, None]
     assert [bool(r["reason"]) for r in results] == [False, True, True]
+    assert results[0]["reason"] == ""
     assert (tmp_path / "first").read_text() == "x; touch pwned"
     assert not (tmp_path / "pwned").exists()
     assert not (tmp_path / "third").exists()
