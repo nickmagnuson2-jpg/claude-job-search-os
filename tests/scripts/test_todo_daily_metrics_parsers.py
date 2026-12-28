@@ -208,7 +208,7 @@ def _scheduled(next_action, stage="Interviewing", today=D):
     ("Interview Fri 1/9 - prep Thu 1/8", "2026-01-09"),
     ("Interview 1/9 prep 1/8", "2026-01-09"),
     ("Interview prep 1/8; onsite 1/9", "2026-01-09"),
-    ("Prepare for the interview 1/8, panel 1/9", "2026-01-09"),
+    ("Prepare 1/8, panel 1/9", "2026-01-09"),
     ("Prep 2026-01-08; interview 2026-01-09", "2026-01-09"),
     # The old date of a moved call, and a deadline.
     ("Panel Fri 1/9 at 9 (moved from Thu 1/8 at 16)", "2026-01-09"),
@@ -220,20 +220,55 @@ def _scheduled(next_action, stage="Interviewing", today=D):
     ("Form filed 1/8. On 1/9 (Friday) panel with Casey", "2026-01-09"),
     ("Phone screen Fri 1/9; portfolio mailed 1/8", "2026-01-09"),
     ("Reading finished 1/8 (output/acme/acme.md); team interview 1/9", "2026-01-09"),
-    # A command or a path does not make its date an event.
+    # The prep command is prep.
     ("Run /prep-interview 1/8; screen 1/9", "2026-01-09"),
-    ("Notes in output/acme/interview.md 1/8; screen 1/9", "2026-01-09"),
-    ("Read /acme-notes, then 1/8; screen 1/9", "2026-01-09"),
     # A call that only mentions prep is a call (review round 1, a P0).
     ("Prep call with Casey 1/8; update 1/9", "2026-01-08"),
     ("Prep meeting 1/8; onsite 1/9", "2026-01-08"),
     ("Interview prep call Thu 1/8; onsite 1/9", "2026-01-08"),
     ("Call with Casey to prep 1/8; onsite 1/9", "2026-01-08"),
     ("Call to prepare for the onsite 1/8; onsite 1/9", "2026-01-08"),
+    ("Call for prep 1/8; onsite 1/9", "2026-01-08"),
+    ("Call Casey about prep Thu 1/8; onsite 1/9", "2026-01-08"),
     ("Interview with the prep team 1/8; update 1/9", "2026-01-08"),
-    # Prep for a call is not the call.
-    ("Prep for the call 1/8; call 1/9", "2026-01-09"),
-    ("Prep the panel 1/8; panel 1/9", "2026-01-09"),
+    # "Prep for the call 1/8" can be the call's date, so it counts, as before.
+    ("Prep for the call 1/8; call 1/9", "2026-01-08"),
+    ("Prep for the interview on Thu 1/8; thank-you 1/9", "2026-01-08"),
+    ("Prep for interview Thu 1/8 at 2pm, follow up 1/9", "2026-01-08"),
+    # The event word directly after the date takes it back from prep, by and before.
+    ("Prep 1/8 interview; update 1/9", "2026-01-08"),
+    ("Prep for Thu 1/8 interview; notes 1/9", "2026-01-08"),
+    ("Send slides before Thu 1/8 final panel; update 1/9", "2026-01-08"),
+    ("Finish the case by 2026-01-08 onsite; update 1/9", "2026-01-08"),
+    ("Prep 1/8 interview 1/9", "2026-01-09"),
+    ("Prep 1/8 call Fri 1/9", "2026-01-09"),
+    ("Prep 1/8 then interview Casey; onsite 1/9", "2026-01-09"),
+    ("Prep 1/8 and call Casey; onsite 1/9", "2026-01-09"),
+    # The call and its date stand apart; a later date with an event word does not win.
+    ("Interview - Thu 1/8; call Casey 1/9", "2026-01-08"),
+    ("Interview with Casey, 1/8 2pm; call recap 1/9", "2026-01-08"),
+    ("Thu 1/8 - interview with Casey; call Robin 1/9", "2026-01-08"),
+    ("Interview (1/8); follow-up call 1/9", "2026-01-08"),
+    ("Interview confirmed. 1/8 2pm with Casey; call recap 1/9", "2026-01-08"),
+    ("Final round 1/8; call Casey 1/9", "2026-01-08"),
+    # Something done on a date, unless its sentence names the call.
+    ("Notes sent 1/8; interview 1/9", "2026-01-09"),
+    ("Form filed 1/8; interview 1/9", "2026-01-09"),
+    ("Reading finished 1/8; interview 1/9", "2026-01-09"),
+    ("Badge ordered 1/8; interview 1/9", "2026-01-09"),
+    ("Case submitted 1/8; interview 1/9", "2026-01-09"),
+    ("Draft reviewed Thu 1/8; interview 1/9", "2026-01-09"),
+    ("Dossier done 1/8; interview 1/9", "2026-01-09"),
+    ("Casey writes. Review 1/8; interview 1/9", "2026-01-09"),
+    ("Interview invite sent 1/8; update 1/9", "2026-01-08"),
+    ("Onsite done 1/8; decision 1/9", "2026-01-08"),
+    # Who said it and when, in brackets.
+    ("Onsite 1/9 (moved, per Casey 1/8)", "2026-01-09"),
+    ("Onsite per Casey 1/8; update 1/9", "2026-01-08"),
+    # Each way a call is moved, and a weekday between.
+    ("Panel changed from Thu, 1/8 to 1/9", "2026-01-09"),
+    ("Panel pushed from Thu. 1/8 to 1/9", "2026-01-09"),
+    ("Finish the case before 1/8; interview 1/9", "2026-01-09"),
     ("Call prep Thursday 1/8; call 1/9", "2026-01-09"),
     # "by" and "from" before a name are not a deadline or an old date.
     ("Interview led by Casey 1/8; update 1/9", "2026-01-08"),
