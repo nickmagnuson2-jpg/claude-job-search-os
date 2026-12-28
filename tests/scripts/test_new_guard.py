@@ -4,6 +4,7 @@ Every case writes under tmp_path. The repo's tools/ and .claude/settings.json ar
 written: a test pins that scaffold leaves settings.json byte-identical, and the refusal
 tests pin that --out inside tools/ or .claude/ is refused before anything is written.
 """
+import datetime as dt
 import hashlib
 import json
 import os
@@ -349,18 +350,21 @@ def _replay(tmp_path, hook, *extra):
 
 
 def test_replay_counts_blocks_over_distinct_recent_calls(tmp_path, scaffolded):
+    # The 30-day window counts from the real clock, so the recent calls do too: fixed dates
+    # left the window on 2026-12-28 and failed this test on every branch.
+    recent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     _transcript(tmp_path / "tx", [
-        ("2026-11-28T10:00:00Z", "Write", {"file_path": "output/a.md", "content": "I read how"}),
-        ("2026-11-28T10:01:00Z", "Write", {"file_path": "output/a.md", "content": "I read how"}),
-        ("2026-11-28T10:02:00Z", "Write", {"file_path": "output/b.md", "content": "fine"}),
-        ("2026-11-28T10:03:00Z", "Bash", {"command": "echo I read how"}),
+        (recent, "Write", {"file_path": "output/a.md", "content": "I read how"}),
+        (recent, "Write", {"file_path": "output/a.md", "content": "I read how"}),
+        (recent, "Write", {"file_path": "output/b.md", "content": "fine"}),
+        (recent, "Bash", {"command": "echo I read how"}),
         ("2020-01-01T00:00:00Z", "Write", {"file_path": "output/old.md", "content": "I read how"}),
     ])
     code, res, err = _replay(tmp_path, scaffolded, "--days", "100000")
     assert code == 0, (res, err)
     assert (res["eligible"], res["processed"], res["blocked"]) == (3, 3, 2), res
     code, res, _ = _replay(tmp_path, scaffolded, "--days", "30")
-    assert res["eligible"] in (2, 3)  # the 2020 call is outside any 30-day window
+    assert (res["eligible"], res["blocked"]) == (2, 1), res  # without the 2020 call
     assert all(s["file_path"] != "output/old.md" for s in res["blocked_sample"])
     assert json.loads((tmp_path / "r.json").read_text())["blocked"] == res["blocked"]
 
