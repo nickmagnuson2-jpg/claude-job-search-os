@@ -185,11 +185,13 @@ def main(argv=None) -> int:
     ap.add_argument("--state-dir", type=Path, default=DEFAULT_STATE)
     ap.add_argument("--note", default="", help="short label for this data point")
     ap.add_argument("--rows", type=Path, help="first-run: another result file")
-    ap.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today(),
+    ap.add_argument("--today", type=dt.date.fromisoformat,
                     help="first-run: print the line as of this day")
     args = ap.parse_args(argv)
     if args.command == "first-run":
-        return cmd_first_run(args.rows, args.today)
+        return cmd_first_run(args.rows, args.today or dt.date.today())
+    if args.rows or args.today:
+        ap.error("only first-run takes --rows and --today")
     if args.command == "record":
         return cmd_record(args.state_dir, args.note)
     return cmd_show(args.state_dir)

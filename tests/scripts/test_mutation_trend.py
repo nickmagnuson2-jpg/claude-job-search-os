@@ -304,6 +304,16 @@ def test_the_command_prints_one_line(tmp_path):
     assert (r.returncode, r.stdout) == (0, _line(1, week_rows(0)) + "\n"), r.stderr
 
 
+@pytest.mark.parametrize("command", ["record", "show"])
+@pytest.mark.parametrize("option", [("--rows", "x.jsonl"), ("--today", "2027-01-13")])
+def test_the_other_commands_refuse_the_first_run_options(tmp_path, command, option):
+    """Taken and ignored, `record --today` would write a row under another date than asked."""
+    state = _state(tmp_path, [row("a", 1, 5)])
+    r = _run(command, "--state-dir", str(state), *option)
+    assert r.returncode == 2 and "only first-run takes --rows and --today" in r.stderr
+    assert [p.name for p in state.iterdir()] == ["baseline.jsonl"]
+
+
 def test_the_rows_left_out_are_counted_on_stderr(tmp_path):
     """Rows that all lose their branch would otherwise read as weeks without a run."""
     rows = week_rows(0, runs=3) + [result_row(MONDAY, branch=None)] * 2
@@ -365,3 +375,5 @@ def test_the_sweep_step_does_not_forbid_the_weekly_line():
 def test_the_weekly_step_prints_the_line_as_it_is():
     after = _step("Step 2w").split(COMMAND, 1)[1]
     assert "Print its one line in the brief, verbatim, under the `Rule reach` line" in after
+    monday = _step("Step 3").split("[Mondays only (Step 2w):]", 1)[1].split("\n---", 1)[0]
+    assert "\nRule reach: " in monday and "\n[the line of `mutation_trend.py first-run`" in monday

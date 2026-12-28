@@ -804,6 +804,7 @@ Learning lanes: [due_total] due across [N] lanes · swarm lessons: [lanes.swarm-
 1. [action - company/contact - why]
 2. ... (5 lines)
 Rule reach: <proven> of <rules> rules proven; others: <rule> (<verdict>), ...
+[the line of `mutation_trend.py first-run`, verbatim]
 
 ---
 
