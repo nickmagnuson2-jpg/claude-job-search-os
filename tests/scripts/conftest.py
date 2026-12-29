@@ -100,3 +100,12 @@ def _no_real_browser(monkeypatch):
     monkeypatch.setattr(webbrowser, "open_new", lambda *a, **k: True)
     monkeypatch.setattr(webbrowser, "open_new_tab", lambda *a, **k: True)
     monkeypatch.setenv("BROWSER", "true")
+
+
+@pytest.fixture(autouse=True)
+def _launched_windows_run(monkeypatch):
+    """launch_swarm.main waits up to two minutes for the sessions it opened. A test opens none, so
+    there every window counts as running; test_launch_swarm_running.py tests the wait itself."""
+    ls = sys.modules.get("launch_swarm")
+    if ls is not None:
+        monkeypatch.setattr(ls, "windows_not_running", lambda repo, windows: {})

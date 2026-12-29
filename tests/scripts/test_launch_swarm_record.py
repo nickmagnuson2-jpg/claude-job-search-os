@@ -131,7 +131,7 @@ def test_a_window_that_fails_to_open_is_recorded_and_the_launch_goes_on(tmp_path
     monkeypatch.setattr(ls, "open_window", boom)
     d = _folder(tmp_path, "overnight-010126")
     p = T.write_brief(d, _two_sections(T.filled_template()))
-    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 0
+    assert ls.main([str(p), "--org", "proj-org", "--repo", str(tmp_path)]) == 1
     assert [(r["section"], r["opened"]) for r in swarm_events.read(tmp_path, "launch")] == [
         ("S1", False), ("S2", True)]
     assert "launch_swarm: S1 did not open: osascript failed" in capsys.readouterr().err
@@ -245,6 +245,8 @@ def test_a_launch_from_a_linked_worktree_records_paths_the_main_checkout_resolve
     brief_path must name, read from the main checkout, the files this launch wrote in the worktree."""
     main, wt = _linked_worktree(tmp_path)
     d = _folder(wt, "overnight-010126")
+    (main / "data" / "workstreams").mkdir(parents=True)
+    (main / "data" / "workstreams" / "filled.md").write_text("# filled\n")   # the Outside check input
     p = T.write_brief(d, _two_sections(T.filled_template()))
     assert ls.main([str(p), "--org", "proj-org", "--repo", str(wt)]) == 0
     rows = swarm_events.read(main, "launch")

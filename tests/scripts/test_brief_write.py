@@ -23,7 +23,7 @@ TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import launch_swarm as ls  # noqa: E402
-from test_launch_swarm import filled_template, review  # noqa: E402  (one fixture, imported)
+from test_launch_swarm import OUTSIDE_LINE, filled_template, review  # noqa: E402  (one fixture, imported)
 
 
 @pytest.fixture
@@ -281,6 +281,7 @@ SEC = ["--id", "S2", "--title", "A second section", "--moves", "speed",
        "--field", "Owns", "`tools/x.py`",
        "--field", "Log file", "`data/workstreams/orchestration.md`",
        "--field", "Done when", "tests pass",
+       "--field", "Outside check", OUTSIDE_LINE.split(":** ", 1)[1],
        # The Outcome-first and design-checklist fields brief_check requires since S1/S5
        # (brief-fields-1128, landed with this file on 2026-11-29); values as test_launch_swarm fills them.
        "--field", "Outcome", "filled",

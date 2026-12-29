@@ -105,6 +105,7 @@ Each role gets one worker subagent. Its whole instruction is its own file, {{fol
 - **Scratch isolation:** each worker writes only in these places, ROLE being its role key, and adds every path it writes, repo-relative, as a line of {{folder}}/roles/ROLE/provenance.txt before writing it: {{write_places}}
 - **Log file:** `data/workstreams/applications.md`
 - **Done when:** every role of {{role_keys}} has its brief recorded, so that `nightly_run.py next` prints spine or stopped, and the section's `end` command (last in Do) exited 0
+- **Outside check:** owner `the spines`; pass: the owner writes a spine on each brief, or stops the role
 - **Workarounds:** a workaround needs a filed source fix in the same report, or a NEEDS-OWNER item when the fix is the owner's call.
 - **One definition:** the role list is the apply rows of output/nightly-applications/{{date}}/apply-rows.json; the brief format is `nightly_run.py check-brief --print-format`
 - **Writer:** the skills write the files in the section's Owns folders; nightly_run.py writes each role's state; workstream_write.py writes the log entries
@@ -220,6 +221,7 @@ Draft defaults (the owner's send-time edits): read `nightly_run.py rulings --tag
 - **Scratch isolation:** the session writes only under {{folder}}/roles/{{role_keys}}/ and the role's company folder
 - **Log file:** `data/workstreams/applications.md`
 - **Done when:** `nightly_run.py next` prints done or stopped for {{role_keys}}, and `{{end_cmd}}` exited 0; for a role stopped in the night, the log entry of its stop is written, without `end`
+- **Outside check:** owner `the spine, the CV calls and the application`; pass: the owner approves the draft, or stops the role
 - **Workarounds:** a workaround needs a filed source fix in the same report, or a NEEDS-OWNER item when the fix is the owner's call.
 - **One definition:** the role is row {{row_n}} of output/nightly-applications/{{date}}/apply-rows.json; its state is {{folder}}/roles/{{role_keys}}/state.json, written only by nightly_run.py
 - **Writer:** the skills write the files in the section's Owns folder; nightly_run.py writes the state; workstream_write.py writes the log entries
