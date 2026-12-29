@@ -417,7 +417,7 @@ def test_summary_json_drops_the_records(tmp_path, capsys):
     mem.mkdir()
     assert _ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--json", "--summary"]) == 0
     out = _json.loads(capsys.readouterr().out)
-    assert set(out) == {"total", "lanes", "due_total", "absent"}   # S6 11-29b: absent lanes named
+    assert set(out) == {"total", "lanes", "due_total", "absent", "retired"}   # absent and retired lanes named
     assert _ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), "--json"]) == 0
     assert "records" in _json.loads(capsys.readouterr().out)
 
@@ -696,10 +696,13 @@ def test_the_lane_reads_the_jsonl_writer_file(tmp_path):
 
 
 def test_a_jsonl_line_that_does_not_parse_is_a_defect_record(tmp_path):
+    import os
     repo = tmp_path / "repo"
     d = repo / "output" / "lessons-1129b"
     d.mkdir(parents=True)
     (d / "lessons.jsonl").write_text("not json\n", encoding="utf-8")
+    t = 1795953600   # 2026-11-29T12:00 UTC: with the real clock this folder is a due one next November
+    os.utime(d / "lessons.jsonl", (t, t))
     recs = ll.read_swarm_lessons(repo, _mem_with(tmp_path))
     assert len(recs) == 1 and recs[0]["due"] is False
     assert "defect" in recs[0]["evidence"]
@@ -785,6 +788,29 @@ def test_F9_with_no_last_updated_line_the_fire_date_is_the_folder_date(tmp_path)
     t = 1764288000   # 2025-11-28 UTC: the year comes from the file's mtime
     os.utime(f, (t, t))
     assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == "2025-11-28"
+
+
+@pytest.mark.parametrize("folder,written,want", [
+    ("lessons-1231", "2026-12-31T20:00", "2026-12-31"),    # the same day
+    ("lessons-1231", "2027-01-01T00:30", "2026-12-31"),    # 16:30 on Dec 31, US Pacific time
+    ("lessons-1129b", "2027-01-02T12:00", "2026-11-29"),   # an old folder written again in January
+    ("lessons-1128", "2027-08-15T12:00", "2026-11-28"),    # and in August, nearer the next Nov 28
+    ("lessons-0102", "2027-01-02T00:30", "2027-01-02"),
+    ("lessons-0104", "2026-12-28T12:00", "2027-01-04"),    # a folder named 7 days ahead
+    ("lessons-0105", "2026-12-28T12:00", "2026-01-05"),    # 8 days ahead is last year's
+    ("lessons-0229", "2028-02-29T12:00", "2028-02-29"),
+    ("lessons-0229", "2030-06-01T12:00", "2028-02-29"),    # no Feb 29 in 2030 or 2029
+    ("lessons-0229", "2104-02-01T12:00", "2096-02-29"),    # 2100 is no leap year: the longest gap
+])
+def test_the_folder_year_is_the_newest_one_the_file_time_allows(tmp_path, folder, written, want):
+    """A folder name has no year. With the year of the file time alone, a December folder written
+    again in January was dated almost a year ahead."""
+    import datetime as dt
+    import os
+    repo = _swarm_repo(tmp_path, folder=folder, text="# Lessons\n\n1. **A lesson.** x\n")
+    t = dt.datetime.fromisoformat(written + "+00:00").timestamp()
+    os.utime(repo / "output" / folder / "S1-abc.md", (t, t))
+    assert ll.read_swarm_lessons(repo, _mem_with(tmp_path))[0]["when"] == want
 
 
 def test_F9_a_folder_with_no_date_falls_back_to_empty(tmp_path):
@@ -1061,43 +1087,47 @@ def test_the_snapshot_plist_runs_snapshot_and_is_optional():
     assert plistlib.loads(text.encode())["Label"] == "com.nickmagnuson.jobsearch.learning-snapshot"
 
 
-# --- L3 unit 9 (swarm 120226): the detector lane, read-only, from the newest dated file. ---
+# --- S5 (swarm 122726, Q250): the detector lane is retired, named as such and never read. ---
 
-def _detector_file(root, day, fires):
-    d = root / "output" / "detector-runs"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{day}.json").write_text(_json.dumps({"date": day, "fires": fires}), encoding="utf-8")
-
-
-def test_the_detector_lane_reads_the_newest_file_and_is_never_due(tmp_path):
+def _ledger_root(tmp_path, *, runs):
+    """A root with or without the folder the retired lane once read, holding one valid report."""
     mem = tmp_path / "mem"
     mem.mkdir()
-    fire = {"rule": "feedback_a.md", "session": "s1", "line": "x", "match": "x",
-            "occurrences_before": 1, "key": "k1"}
-    _detector_file(tmp_path, "2026-11-30", [fire])
-    _detector_file(tmp_path, "2026-12-01", [fire, dict(fire, key="k2")])
-    report = ll.collect(tmp_path, mem)
-    lane = report["lanes"]["detector"]
-    assert lane["records"] == 2 and lane["due"] == 0 and lane["open"] == 2
-    rec = [r for r in report["records"] if r["lane"] == "detector"][0]
-    assert rec["when"] == "2026-12-01" and "proposed" in rec["evidence"]
-    assert rec["ref"].startswith("feedback_a.md:")
+    if runs:
+        d = tmp_path / "output" / "detector-runs"
+        d.mkdir(parents=True)
+        (d / "2026-12-01.json").write_text(_json.dumps(
+            {"date": "2026-12-01", "fires": [{"rule": "feedback_a.md", "session": "s1",
+                                              "match": "x", "key": "k1"}]}), encoding="utf-8")
+    return mem
 
 
-def test_no_detector_folder_is_an_absent_lane(tmp_path):
-    mem = tmp_path / "mem"
-    mem.mkdir()
-    assert "detector" in ll.collect(tmp_path, mem)["absent"]
+@pytest.mark.parametrize("runs", [False, True], ids=["no-folder", "folder-with-a-report"])
+def test_the_retired_lane_is_neither_read_nor_absent(tmp_path, runs):
+    report = ll.collect(tmp_path, _ledger_root(tmp_path, runs=runs))
+    assert report["retired"] == ["detector"]
+    assert "detector" not in report["absent"]
+    assert "detector" not in report["lanes"]
+    assert report["total"] == 0 and report["records"] == []
 
 
-def test_an_unreadable_newest_detector_file_is_a_defect_record_not_a_crash(tmp_path):
-    mem = tmp_path / "mem"
-    mem.mkdir()
-    d = tmp_path / "output" / "detector-runs"
-    d.mkdir(parents=True)
-    (d / "2026-12-01.json").write_text("{not json", encoding="utf-8")
-    recs = [r for r in ll.collect(tmp_path, mem)["records"] if r["lane"] == "detector"]
-    assert len(recs) == 1 and "defect" in recs[0]["evidence"] and recs[0]["due"] is False
+@pytest.mark.parametrize("flags", [["--json", "--summary"], ["--json"]],
+                         ids=["summary", "full"])
+def test_the_json_output_names_the_retired_lane(tmp_path, capsys, flags):
+    mem = _ledger_root(tmp_path, runs=False)
+    assert ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path), *flags]) == 0
+    assert _json.loads(capsys.readouterr().out)["retired"] == ["detector"]
+
+
+def test_the_text_output_names_the_retired_lane(tmp_path, capsys):
+    mem = _ledger_root(tmp_path, runs=False)
+    assert ll.main(["--memory-dir", str(mem), "--repo-root", str(tmp_path)]) == 0
+    rows = [x.split() for x in capsys.readouterr().out.splitlines() if x.startswith("detector")]
+    assert rows == [["detector", "retired"]]
+
+
+def test_no_lane_is_both_live_and_retired():
+    assert not set(ll.ALL_LANES) & set(ll.RETIRED_LANES)
 
 
 # --- Fable 2260.F1 (P0, regression of 291092bb): the markdown dispose path writes the
@@ -1264,12 +1294,6 @@ def test_read_sidecar_skips_a_line_that_is_not_json(tmp_path):
     _sidecar(tmp_path).parent.mkdir(parents=True)
     _sidecar(tmp_path).write_text("not json\n" + _json.dumps(d) + "\n", encoding="utf-8")
     assert ll.read_sidecar(tmp_path) == {("swarm-lessons", "output/lessons-1129b/a.md#1", "abc"): d}
-
-
-def test_a_present_detector_dir_is_not_absent(tmp_path):
-    mem = tmp_path / "mem"; mem.mkdir()
-    (tmp_path / ll.DETECTOR_DIR_REL).mkdir(parents=True)
-    assert "detector" not in ll.absent_lanes(tmp_path, mem)
 
 
 # ---------------------------------------------------------------- the given roots, not the checkout

@@ -132,14 +132,49 @@ def test_an_unreadable_body_file_is_named(ww, ws, capsys, tmp_path):
     assert "missing.md" in out["message"]
 
 
-@pytest.mark.parametrize("title", ["2026-11-21 18:12 S5: x", "18:12 S5: x", "~18:1x S5",
-                                   "  9:05 thing"])
+@pytest.mark.parametrize("title", ["2026-11-20 18:12 S5: x", "2026-11-22 S5: x", "18:12 S5: x",
+                                   "~18:1x S5", "  9:05 thing", "2026-11-211 S5",
+                                   "~2026-11-21 S5: x", "2026-11-21 18:1x S5: x",
+                                   "2026-11-21 | 2026-11-20 S5: x"])
 def test_a_title_that_starts_with_a_typed_stamp_is_refused(ww, ws, capsys, title):
     before = ws.read_bytes()
     code, out = _call(ww, capsys, "add-section", str(ws), "--title", title, "--body", "b")
     assert code == 1 and out["code"] == "typed_stamp_in_title"
     assert "clock" in out["message"]
     assert ws.read_bytes() == before
+
+
+@pytest.mark.parametrize("title,kept", [
+    ("2026-11-21 S5: x", "S5: x"),
+    ("  2026-11-21 close-out", "close-out"),
+    ("2026-11-21 18:12 S5: x", "S5: x"),
+    ("2026-11-21 18:12 by `date` | S5: x", "S5: x"),
+    ("2026-11-21 18:12 by date S5: x", "S5: x"),
+    ("2026-11-21 | S5: x", "S5: x"),
+    ("2026-11-21: S5: x", "S5: x"),
+    ("2026-11-21 18:12 - S5: x", "S5: x"),
+    ("2026-11-21 bydate is kept", "bydate is kept"),
+])
+def test_todays_own_stamp_is_dropped_from_a_title_and_reported(ww, ws, capsys, title, kept):
+    """67 of 67 refusals counted since 2026-12-01 began with that day's own date."""
+    code, out = _call(ww, capsys, "add-section", str(ws), "--title", title, "--body", "b")
+    assert code == 0, out
+    assert out["heading"] == f"## 2026-11-21 18:47 by `date` | {kept}"
+    assert out["dropped_stamp"] == title.strip()[:-len(kept)].strip()
+    assert ws.read_text(encoding="utf-8").endswith(out["heading"] + "\nb\n")
+
+
+def test_a_title_that_is_only_todays_stamp_is_refused_as_empty(ww, ws, capsys):
+    before = ws.read_bytes()
+    code, out = _call(ww, capsys, "add-section", str(ws), "--title", "2026-11-21 18:12",
+                      "--body", "b")
+    assert code == 1 and out["code"] == "empty_title"
+    assert ws.read_bytes() == before
+
+
+def test_a_title_without_a_stamp_reports_none_dropped(ww, ws, capsys):
+    code, out = _call(ww, capsys, "add-section", str(ws), "--title", "S5: x", "--body", "b")
+    assert code == 0 and "dropped_stamp" not in out
 
 
 def test_a_title_with_a_time_later_in_it_is_allowed(ww, ws, capsys):

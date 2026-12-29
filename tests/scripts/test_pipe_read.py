@@ -6,15 +6,6 @@ import pytest
 from conftest import run_script, write_fixture
 
 
-def test_missing_file_no_crash(tmp_path):
-    """Missing pipeline file returns empty result without crashing."""
-    result = run_script("pipe_read.py",
-                        "--target-date", "2026-02-28",
-                        "--repo-root", str(tmp_path))
-    assert result["active_entries"] == []
-    assert result["metrics"]["total_active"] == 0
-
-
 def test_stale_entry_detected(tmp_path):
     """Applied entry updated 10 days ago (threshold=5) is stale and flagged for attention."""
     write_fixture(tmp_path, "data/job-pipeline.md", """\

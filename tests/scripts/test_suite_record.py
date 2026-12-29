@@ -534,12 +534,15 @@ def test_the_inner_pytest_sees_only_the_allowed_environment(sr, repo, tmp_parent
     for k in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH", "PYTHONSTARTUP",
               "DRAFT_OVERRIDE", "SOME_TOOL_SWITCH"):
         monkeypatch.setenv(k, "x")
+    # tests/conftest.py gives every child this one back, so the probe below cannot check it.
+    assert "JOBSEARCH_LOCK_DIR" in sr.os.environ and "JOBSEARCH_LOCK_DIR" not in sr.child_env()
     allowed = sorted(sr.CHILD_ENV_KEEP)
     probe = ("import os\n\ndef test_env():\n"
              f"    allowed = set({allowed!r})\n"
              # set by the child itself, not inherited: pytest's own two, and macOS's
              # per-process text encoding
-             "    own = {'PYTHONIOENCODING', 'PYTEST_CURRENT_TEST', 'PYTEST_VERSION'}\n"
+             "    own = {'PYTHONIOENCODING', 'PYTEST_CURRENT_TEST', 'PYTEST_VERSION',\n"
+             "           'JOBSEARCH_LOCK_DIR'}\n"
              "    extra = {k for k in os.environ if k not in allowed and k not in own\n"
              "             and not k.startswith(('LC_', '__CF_'))}\n"
              "    assert extra == set(), extra\n"

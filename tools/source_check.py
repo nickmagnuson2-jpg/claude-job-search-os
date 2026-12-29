@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
+import os
 import re
 import subprocess
 import sys
@@ -238,7 +239,7 @@ def _run_todo(repo_root: Path, args: list[str]) -> dict:
     cmd = [sys.executable, str(TODO_WRITE), *args, "--repo-root", str(repo_root)]
     proc = subprocess.run(
         cmd, capture_output=True, text=True, cwd=str(repo_root),
-        env={"PYTHONIOENCODING": "utf-8", "PATH": "/usr/bin:/bin"},
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
     )
     raw = (proc.stdout or "").strip()
     try:

@@ -11,6 +11,10 @@ Voice purity: this is a faithful transcription of the user's dictation — no
 AI processing of content. Direction-of-flow respects the vault rule:
 "Agents read, humans write" — the user spoke it, the tool only formats it.
 
+Dates: the file name, the `date:` field and the printed header use this Mac's time zone, so an
+evening note carries the day it was spoken; `created:` keeps the UTC moment. Files archived before
+2026-12-28 carry the UTC day in name and `date:`; they are found again by their `created:` moment.
+
 State: tracks last-imported modifiedAt in tools/.wispr-state.json.
 Re-runs are incremental.
 
@@ -147,7 +151,7 @@ def render_markdown(note: dict) -> str:
         "source: wispr-flow\n"
         f"created: {created.isoformat()}\n"
         f"modified: {modified.isoformat()}\n"
-        f"date: {created.strftime('%Y-%m-%d')}\n"
+        f"date: {created.astimezone().strftime('%Y-%m-%d')}\n"
         f"wispr_id: {note['id']}\n"
         "---\n\n"
     )
@@ -156,9 +160,31 @@ def render_markdown(note: dict) -> str:
 
 
 def filename_for(note: dict) -> str:
+    return _name(note, parse_wispr_ts(note["createdAt"]).astimezone())
+
+
+def _name(note: dict, when: datetime) -> str:
+    return f"wispr-{when.strftime('%Y-%m-%d-%H%M%S')}-{slugify(derive_title(note))}.md"
+
+
+def archived_copy(inbox: Path, note: dict) -> Path | None:
+    """The file that already holds this note: the same title and second, whatever time zone its
+    name was written in, and this note's id or all its words. The app stores some dictations
+    twice, and words added later are in one of the two only."""
     created = parse_wispr_ts(note["createdAt"])
-    title = derive_title(note)
-    return f"wispr-{created.strftime('%Y-%m-%d-%H%M%S')}-{slugify(title)}.md"
+    words = " ".join(note["content"].split())
+    stem = f"wispr-????-??-??-??????-{slugify(derive_title(note))}"
+    for p in [*inbox.glob(f"{stem}.md"), *inbox.glob(f"{stem}-{note['id'][:8]}.md")]:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if f"\nwispr_id: {note['id']}\n" not in text and words not in " ".join(text.split()):
+            continue
+        m = re.search(r"^created: (\S+)$", text, re.M)
+        if m is None:
+            if p.name in (_name(note, created), filename_for(note)):
+                return p
+        elif parse_wispr_ts(m.group(1)).replace(microsecond=0) == created.replace(microsecond=0):
+            return p
+    return None
 
 
 def main() -> int:
@@ -219,9 +245,12 @@ def main() -> int:
         path = inbox / filename_for(n)
         # --all + --dry-run is a preview mode; allow file-exists pass-through so
         # transcripts surface even if the archive already has a copy.
-        if path.exists() and not (args.all and args.dry_run):
-            skipped.append((n, f"file exists: {path.name}"))
+        copy = archived_copy(inbox, n)
+        if copy and not (args.all and args.dry_run):
+            skipped.append((n, f"file exists: {copy.name}"))
             continue
+        if path.exists() and not copy:  # another note holds this name
+            path = path.with_name(f"{path.stem}-{n['id'][:8]}.md")
         if args.dry_run:
             written.append((n, path, "(dry-run)"))
             continue
@@ -251,9 +280,9 @@ def main() -> int:
         print("TRANSCRIPTS")
         print("=" * 60)
         for n, _path, _status in written:
-            created = parse_wispr_ts(n["createdAt"])
+            created = parse_wispr_ts(n["createdAt"]).astimezone()
             print()
-            print(f"--- {created.strftime('%Y-%m-%d %H:%M')} | {derive_title(n)[:60]}")
+            print(f"--- {created.strftime('%Y-%m-%d %H:%M %Z')} | {derive_title(n)[:60]}")
             print()
             print(n["content"].strip())
         print()

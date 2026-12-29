@@ -422,7 +422,9 @@ def test_a_failing_destination_still_releases_the_lock(tmp_path, monkeypatch, ca
         raise RuntimeError("handler failed")
 
     monkeypatch.setitem(ra.HANDLERS, "general_note", boom)
-    ra.apply_destinations(NOTE, [{"type": "general_note"}, note_dest("none")], tmp_path, False)
+    with pytest.raises(SystemExit) as end:
+        ra.apply_destinations(NOTE, [{"type": "general_note"}, note_dest("none")], tmp_path, False)
+    assert end.value.code == 1
     capsys.readouterr()
     sys.path.insert(0, str(TOOLS_DIR))
     import inbox_lock

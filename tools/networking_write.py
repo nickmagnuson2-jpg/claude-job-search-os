@@ -7,6 +7,7 @@ Subcommands:
   log <name> --date DATE --type TYPE --summary SUMMARY --direction in|out|both|none
              [--followup TEXT] [--content TEXT] [--no-todo] [--capture ID --artifact CELL]
   mark-sent <name> --date DATE --type TYPE --summary SUMMARY [--undo]
+  correct-text <name> --capture ID   (an old entry that still quotes the draft gets the sent text)
   remove <name> [--role ROLE]
 
 A drafted message is logged PLAIN with `log --direction none --capture <id>` (the id that
@@ -60,7 +61,7 @@ import outreach_status  # noqa: E402
 from reply_classify import (base_type, contact_line_indices, contact_lines,  # noqa: E402
                             direction, entry_header, open_reply, with_direction)
 from pipe_write import sanitize_cell  # noqa: E402
-from md_table import JsonArgumentParser, find_section, load_lines, is_sep_row, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
+from md_table import file_holds, JsonArgumentParser, find_section, load_lines, is_sep_row, out_error, out_ok, parse_cols, read_file, table_insert_pos, write_atomic  # noqa: E402
 
 NETWORKING_FILE  = "data/networking.md"
 TODOS_FILE       = "data/job-todos.md"
@@ -644,20 +645,26 @@ def cmd_add(args, networking_path: Path, dry_run: bool) -> None:
 
     # Collect existing contact names once (for exact + fuzzy dup checks).
     contacts_start, contacts_end = find_section(lines, r"^##\s+Contacts")
-    existing_names = []
+    existing_names, rows = [], {}
     if contacts_start != -1:
         for i in range(contacts_start, contacts_end):
             if is_data_row(lines[i]):
                 cols = parse_cols(lines[i])
                 if cols and cols[0]:
                     existing_names.append((cols[0], cols[1] if len(cols) > 1 else ""))
+                    rows.setdefault(cols[0].lower(), (cols + [""] * 7)[:7])
 
     # Exact duplicate check (case-insensitive name).
     for nm, co in existing_names:
         if nm.lower() == args.name.lower():
+            cells = rows[nm.lower()]
+            lost = {field: given for field, given, i in (
+                        ("company", company, 1), ("role", role, 2),
+                        ("relationship", args.relationship, 3), ("email", email, 6))
+                    if given and given != "—" and given.lower() != cells[i].lower()}
             out_ok("duplicate_warning",
                    f"{args.name} already exists in contacts",
-                   existing_company=co)
+                   existing_company=co, stored=not lost and not dry_run, not_stored=lost)
             return
 
     # Fuzzy duplicate guard: catch spelling variants of the SAME person
@@ -716,11 +723,11 @@ def cmd_add(args, networking_path: Path, dry_run: bool) -> None:
     commit_lines(networking_path, lines, content, dry_run)
     if dry_run:
         out_ok("add", f"Would add contact: {args.name}",
-               dry_run=True,
+               dry_run=True, stored=False,
                would_mutate=[{"file": str(networking_path), "row": row}])
         return
     out_ok("add", f"Added contact: {args.name}",
-           name=args.name, company=company)
+           name=args.name, company=company, stored=file_holds(networking_path, row))
 
 
 
@@ -921,6 +928,16 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
     prior_newest = newest_entry_date(lines, args.name)
     backdated = prior_newest is not None and log_date < prior_newest
 
+    # The same text already logged to this contact on this date is a repeated run, not a second
+    # contact (3520.F2). Replies have their own rule in apply_log.
+    entry = "\n".join(entry_lines)
+    if (args.direction == "none" and not args.capture and find_contact_row(lines, args.name) != -1
+            and f"\n{entry}" in "\n".join(["", *contact_lines(lines, args.name), ""])):
+        out_ok("log", f"Already logged for {args.name} on {log_date}, nothing written",
+               name=args.name, date=log_date, already_logged=True,
+               stored=not dry_run and not args.check)
+        return
+
     refusal = apply_log(lines, args.name, log_date, entry_lines, args.direction, args.new_reply,
                         log_time, capture_id=args.capture)
     if refusal:
@@ -928,14 +945,14 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
                   **({"existing": refusal["existing"]} if "existing" in refusal else {}))
     if args.check:
         out_ok("log", f"Would log interaction for {args.name}: nothing refuses it",
-               checked=True, name=args.name, date=log_date)
+               checked=True, stored=False, name=args.name, date=log_date)
         return
     # The dry run returns only after the refusals above, so it refuses what the log would
     # (friction row: a dry run said "Would log" for a contact the log refuses). apply_log
     # changed only the in-memory lines; nothing is saved.
     if dry_run:
         out_ok("log", f"Would log interaction for {args.name}",
-               dry_run=True,
+               dry_run=True, stored=False,
                would_mutate=[{"file": str(networking_path), "entry": header}])
         return
 
@@ -1026,7 +1043,7 @@ def cmd_log(args, networking_path: Path, repo_root: Path, dry_run: bool) -> None
                  "skipped": [s for s, on in (("follow-up to-do", would_todo),
                                              ("outreach status check", would_flip)) if on]}
     out_ok("log", f"Logged interaction for {args.name}: {args.summary}",
-           name=args.name, date=log_date,
+           name=args.name, date=log_date, stored=file_holds(networking_path, entry),
            outreach_log_updated=outreach_updated,
            todo_added=todo_added, todos_file=TODOS_FILE, **extra)
 
@@ -1143,6 +1160,48 @@ def cmd_mark_sent(args, networking_path: Path, dry_run: bool) -> None:
            f"(line {res['line']}) as {res.get('type') or 'plain'}",
            name=args.name, line=res["line"], type=res.get("type"), changed=res["changed"],
            proof=res.get("proof"), dry_run=dry_run)
+
+
+def cmd_correct_text(args, networking_path: Path, dry_run: bool) -> None:
+    """Put the sent text into an entry that still quotes the draft (Q416 a, 2026-12-27: sends
+    confirmed as edited before confirm did this itself). Only the quoted block changes, and only
+    when it is exactly the stored draft; the capture, the heading and the markers stay."""
+    import draft_capture
+    try:
+        meta = draft_capture.read_meta(args.capture)
+        sent = draft_capture.body_of((draft_capture.store_dir() / args.capture
+                                      / draft_capture.SENT_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        out_error(f"capture {args.capture!r} does not exist or holds no sent text",
+                  "no_sent_text")
+    if meta.get("status") != "edited" or not meta.get("networking"):
+        out_error(f"capture {args.capture} is not an edited send that is linked to an entry",
+                  "not_an_edited_send")
+    linked = meta["networking"]["name"]
+    if args.name.strip().lower() != linked.strip().lower():      # as contact_line_indices does
+        out_error(f"capture {args.capture} is for {linked}, not {args.name}",
+                  "capture_contact_mismatch")
+    content, lines = load_lines(networking_path)
+    try:
+        try:
+            i, _ = _find_entry(lines, args.name, {"capture": args.capture})
+        except ValueError as e:
+            if e.args[0] != "capture_has_no_entry":
+                raise
+            # An entry logged before the capture marker: the link holds its date, type, summary.
+            i, _ = _find_entry(lines, args.name, meta["networking"])
+    except ValueError as e:
+        out_error(e.args[1], e.args[0])
+    draft = draft_capture._body_of_capture(args.capture)
+    state, _ = swap_quoted_text(lines, i, {"new": sent, "known": [draft]})
+    if state == "left":
+        out_error(f"the quoted text of the entry at line {i + 1} is not exactly the draft of "
+                  f"capture {args.capture} (or the sent text holds a comment mark), so nothing "
+                  f"was changed", "text_not_draft")
+    if state == "replaced":
+        commit_lines(networking_path, lines, content, dry_run)
+    out_ok("correct-text", f"entry of {args.name} at line {i + 1}: {state}", name=args.name,
+           line=i + 1, entry_text=state, dry_run=dry_run)
 
 
 def cmd_audit_sent(networking_path: Path) -> None:
@@ -1355,6 +1414,11 @@ def parse_args():
     mark_p.add_argument("--undo", action="store_true",
                         help="Put an outbound entry back to plain (a send re-confirmed as "
                              "not sent).")
+    cor_p = sub.add_parser("correct-text")
+    cor_p.add_argument("name")
+    cor_p.add_argument("--capture", required=True,
+                       help="A capture confirmed as edited. Refuses when the entry's quoted text "
+                            "is not exactly its draft.")
     sub.add_parser("audit-sent")
 
     rem_p = sub.add_parser("remove")
@@ -1420,6 +1484,9 @@ def main() -> None:
     elif args.command == "mark-sent":
         with networking_lock(networking_path, args.dry_run):
             cmd_mark_sent(args, networking_path, args.dry_run)
+    elif args.command == "correct-text":
+        with networking_lock(networking_path, args.dry_run):
+            cmd_correct_text(args, networking_path, args.dry_run)
     elif args.command == "audit-sent":
         cmd_audit_sent(networking_path)
     elif args.command == "remove":

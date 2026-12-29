@@ -24,13 +24,10 @@ OPEN = "no caller found, open: "
 NO_CALLER = {
     "calibration_review.py": "run by hand: the user fills its worksheet with outcome labels, then applies it",
     "closeout.py": OPEN + "removes a finished worktree (owner ruling, 2026-12-20); only docs/ names it",
-    "coaching_metrics.py": "the probe command of a workstream file, which git ignores",
     "convert_pdfs.py": OPEN + "docs/usage.md gives the command; no skill or job runs it",
     "coverage_invariant.py": OPEN + "reports files neither git nor the backup holds; no job runs it",
     "deck_build.py": OPEN + "the one command that builds a deck PDF; no skill or framework file names it",
     "dossier_freshness.py": OPEN + "its docstring says it serves /act, and /act does not run it",
-    "fact_candidates.py": "research tool run by hand; its docstring says no skill or job runs it "
-                          "(owner ruling Q-J, 2026-12-11)",
     "hook_telemetry.py": OPEN + "built as a standing probe of hook speed (RULING Q8); nothing runs it",
     "ledger_diff.py": OPEN + "its docstring says /meeting uses it; no skill file found names it",
     "model_experiment.py": "run by hand for one planned experiment (owner ruling, 2026-11-29)",

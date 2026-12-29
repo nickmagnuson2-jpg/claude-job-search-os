@@ -31,8 +31,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tools import vault_paths
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # siblings import as `tools.X` too
+import md_table  # noqa: E402
 import todo_read  # noqa: E402  (the to-do header rule: one source)
-from md_table import out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic_or_exit  # noqa: E402
+from md_table import file_holds, out_ok, parse_cols, safe_cell, table_insert_pos, write_atomic_or_exit  # noqa: E402
 
 DONE_HEADER = "| Task | Completed | Notes |"
 DONE_SEP = "| --- | --- | --- |"
@@ -138,8 +139,8 @@ def save_lines(path: Path, lines: list[str], original_content: str) -> None:
 # ---------------------------------------------------------------------------
 
 def cmd_add(args: list[str], todos_path: Path) -> None:
-    if not args:
-        out_error("Usage: add <task> [priority] [due] [notes]")
+    if not args or args[0].lstrip().startswith("-"):   # `add -h` stored a to-do named "-h"
+        out_error("Usage: add <task> [priority] [due] [notes]; a task does not start with '-'")
 
     task = args[0]
     priority = args[1] if len(args) > 1 and args[1] not in ("--", "-", "") else "Med"
@@ -165,13 +166,15 @@ def cmd_add(args: list[str], todos_path: Path) -> None:
                 break
 
     pos = table_insert_pos(lines, act_start, act_end, is_data_row)
-    lines.insert(pos, fmt_active(task, priority, due, "Pending", notes))
+    row = fmt_active(task, priority, due, "Pending", notes)
+    lines.insert(pos, row)
     save_lines(todos_path, lines, content)
 
     result: dict = {
         "status": "ok", "action": "added",
         "summary": f"Added: {task} [{priority}]",
         "task": task, "priority": priority, "due": due,
+        "stored": file_holds(todos_path, row),
     }
     if warning:
         result["warning"] = warning
@@ -303,14 +306,15 @@ def main() -> None:
     cmd = filtered[0].lower()
     extra_args = filtered[1:]
 
-    if cmd == "add":
-        cmd_add(extra_args, todos_path)
-    elif cmd == "done":
-        cmd_done(extra_args, todos_path)
-    elif cmd == "clear":
-        cmd_clear(todos_path)
-    else:
-        out_error(f"Unknown command: {cmd}. Use: add, done, clear")
+    with md_table.writer_lock(todos_path):
+        if cmd == "add":
+            cmd_add(extra_args, todos_path)
+        elif cmd == "done":
+            cmd_done(extra_args, todos_path)
+        elif cmd == "clear":
+            cmd_clear(todos_path)
+        else:
+            out_error(f"Unknown command: {cmd}. Use: add, done, clear")
 
 
 if __name__ == "__main__":

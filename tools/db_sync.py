@@ -33,7 +33,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pipe_read import parse_all_rows, read_file  # noqa: E402
+from md_table import read_file  # noqa: E402
+from pipe_read import parse_all_rows  # noqa: E402
 
 ENV_VAR = "JOB_OS_DATABASE_URL"
 DEFAULT_MIN_ROWS = 5

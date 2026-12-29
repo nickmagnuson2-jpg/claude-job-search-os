@@ -680,15 +680,27 @@ def _lesson_items(text: str) -> list[str]:
 
 
 def _folder_date(folder: str, f: Path) -> str:
+    """The ISO date of a lessons-MMDD[x] folder: the newest year that puts it at most 7 days after
+    the time of file f, so a folder may be named some days ahead and a December folder written
+    again in January keeps its year. The cost of the 7 days: a file written again in the 7 days
+    before its folder's next anniversary gets the new year. "" when the name has no calendar day.
+    Feb 29 is the last real one. Not swarm_date: its nearest year is right for a row's own `at`,
+    but a file can be written again at any later time, and from June on the nearest November is
+    the next one."""
     import datetime as _dt
     fm = re.fullmatch(r"lessons-(\d{2})(\d{2})[a-z]?", folder)
     if not fm:
         return ""
-    year = _dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc).year
-    try:
-        return _dt.date(year, int(fm.group(1)), int(fm.group(2))).isoformat()
-    except ValueError:
-        return ""
+    last = (_dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc)
+            + _dt.timedelta(days=7)).date()
+    for year in range(last.year, last.year - 9, -1):   # Feb 29 can be 8 years apart (2096, 2104)
+        try:
+            day = _dt.date(year, int(fm.group(1)), int(fm.group(2)))
+        except ValueError:
+            continue
+        if day <= last:
+            return day.isoformat()
+    return ""
 
 
 # ---------------------------------------------------------------- swarm-lesson states (Q97)
@@ -834,7 +846,7 @@ def read_swarm_lessons(repo_root: Path, memory_dir: Path) -> list[dict]:
             text = f.read_text(encoding="utf-8", errors="replace")
             m = re.search(r"^Last updated:\s*(\d{4}-\d{2}-\d{2})", text, re.M)
             # No "Last updated" line (51 of 79 named-rule lessons, 11-29b): the run date is the
-            # folder's MMDD with the year of the file's mtime. Not the file's first date, which can
+            # folder's MMDD with the year _folder_date finds. Not the file's first date, which can
             # be a cited rule's origin date (Fable r1 F9). No MMDD in the name: no date.
             when = m.group(1) if m else _folder_date(d.name, f)
             rel = f.relative_to(repo_root).as_posix()
@@ -1101,38 +1113,12 @@ def _zero_lane(on: bool) -> dict:
 
 
 ALL_LANES = ("memory", "lessons-1", "lessons-2", "friction", "anti-pattern", "rulings",
-             "swarm-lessons", "detector")
+             "swarm-lessons")
 
-# The detector lane (L3 unit 9; kb-deep-dive F7, K4 unit 3): the nightly detector_run writes its
-# full report to output/detector-runs/<date>.json; this reads the NEWEST file, one record per
-# proposed fire. Read-only and never due: a fire is a proposed bump, and any bump stays Nick's
-# (kb-deep-dive decision 3).
-DETECTOR_DIR_REL = Path("output") / "detector-runs"
-
-
-def read_detector(repo_root: Path) -> list[dict]:
-    folder = repo_root / DETECTOR_DIR_REL
-    files = sorted(f for f in folder.glob("*.json")
-                   if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)) if folder.is_dir() else []
-    if not files:
-        return []
-    newest = files[-1]
-    rel = newest.relative_to(repo_root).as_posix()
-    try:
-        report = json.loads(newest.read_text(encoding="utf-8"))
-        fires = report["fires"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return [{"lane": "detector", "ref": rel, "what": "", "when": newest.stem,
-                 "occurrences": 0, "disposition": DISPOSITION_OPEN, "due": False,
-                 "evidence": f"defect: {rel} unreadable ({type(exc).__name__})"}]
-    out = []
-    for f in fires:
-        out.append({"lane": "detector", "ref": f"{f.get('rule')}:{f.get('key') or f.get('session')}",
-                    "what": str(f.get("match") or f.get("line") or "")[:200],
-                    "when": newest.stem, "occurrences": 1, "disposition": DISPOSITION_OPEN,
-                    "due": False, "rule": f.get("rule"),
-                    "evidence": f"proposed fire of {f.get('rule')} in {f.get('session')} ({rel})"})
-    return out
+# Lanes this ledger once read and no longer reads. Every report names them, so a retired lane
+# never looks like one whose source is missing. detector: the nightly detector-scan job, retired
+# 2026-12-27 (Q250); its plist is in tools/launchd/disarmed/.
+RETIRED_LANES = ("detector",)
 
 
 def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
@@ -1149,8 +1135,6 @@ def absent_lanes(repo_root: Path, memory_dir: Path) -> list[str]:
         out.append("anti-pattern")
     if not any(d.is_dir() for d in (repo_root / "output").glob("lessons-*")):
         out.append("swarm-lessons")
-    if not (repo_root / DETECTOR_DIR_REL).is_dir():
-        out.append("detector")
     try:
         if not dw.paths(dw.resolve_main(repo_root))["questions"].is_file():
             out.append("rulings")
@@ -1517,8 +1501,7 @@ def _read_all(repo_root: Path, memory_dir: Path) -> list[dict]:
             + read_friction(repo_root / "memory" / "friction-log.md")
             + read_antipatterns(repo_root / "coaching" / "anti-pattern-tracker.md")
             + read_rulings(repo_root)
-            + read_swarm_lessons(repo_root, memory_dir)
-            + read_detector(repo_root))
+            + read_swarm_lessons(repo_root, memory_dir))
 
 
 def collect(repo_root: Path, memory_dir: Path, *, contract: bool | None = None) -> dict:
@@ -1558,7 +1541,8 @@ def _summarize(records: list[dict], repo_root: Path, memory_dir: Path, on: bool)
         lanes["swarm-lessons"].setdefault("states", {})
         lanes["swarm-lessons"].setdefault("open_pre_cutoff", 0)
     return {"total": len(records), "lanes": lanes, "records": records,
-            "due_total": sum(v["due"] for v in lanes.values()), "absent": absent}
+            "due_total": sum(v["due"] for v in lanes.values()), "absent": absent,
+            "retired": list(RETIRED_LANES)}
 
 
 # ---------------------------------------------------------------- snapshot and flow
@@ -2058,8 +2042,8 @@ def main(argv: list[str]) -> int:
         return 0
 
     if args.json and args.summary:
-        print(json.dumps({k: report[k] for k in ("total", "lanes", "due_total", "absent")},
-                         indent=2))
+        print(json.dumps({k: report[k] for k in ("total", "lanes", "due_total", "absent",
+                                                 "retired")}, indent=2))
     elif args.json:
         print(json.dumps(report, indent=2))
     elif args.due:
@@ -2080,6 +2064,8 @@ def main(argv: list[str]) -> int:
                 for k in LESSON_STATES if k in st))
         for lane in report["absent"]:
             print(f"{lane:<14}{'absent: no source from ' + str(args.repo_root):>9}")
+        for lane in report["retired"]:
+            print(f"{lane:<14}{'retired':>9}")
         print(f"{'TOTAL':<14}{report['total']:>9}{'':>7}{report['due_total']:>6}")
     return 0
 

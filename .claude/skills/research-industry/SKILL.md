@@ -3,10 +3,12 @@ name: research-industry
 description: Deep industry research with parallel agents — market overview, key players, talent demand, trends & regulation, entry strategy, Exa primary + web cross-check — with target companies and positioning advice
 argument-hint: <industry-name> [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Write(data/job-todos.md), Read(data/job-todos.md), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
+allowed-tools: Read(*), Glob(data/*), Glob(output/**), Grep(data/*), Write(output/**), Edit(output/**), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*), Task, mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebFetch, WebSearch, Bash(PYTHONIOENCODING=utf-8 python3 tools/profile_ready.py:*)
 ---
 
 # Research Industry — Deep Landscape Analysis with Parallel Agents
+
+Values reach commands only by file: write each value to a file with the Write tool, at a path you choose yourself that uses only letters, digits, `.`, `_`, `-` and `/` and is never made from the value; run `PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path` followed by that path, then put the path it prints where a command shows `<file:NAME>`, keeping the surrounding double quotes exactly as written.
 
 Research an industry in depth by launching six parallel agents, five each investigating a different dimension and a sixth running an independent web cross-check. Produces a comprehensive landscape analysis with target companies ranked by candidate fit, positioning advice, and actionable next steps.
 
@@ -571,9 +573,9 @@ Generate **10-15 talking points** the candidate should be able to discuss in con
 
 ### Step 7: Generate Follow-Up To-Dos
 
-Based on the research findings, generate actionable follow-up items and write them to `data/job-todos.md`.
+Based on the research findings, generate actionable follow-up items and add each to `data/job-todos.md` with the writer.
 
-Read `data/job-todos.md` first. Then add relevant to-dos such as:
+Add relevant to-dos such as:
 - "Deep-dive research [Company] — top-ranked target from [Industry] landscape" — for the top 3-5 companies from the target list (suggest running `/research-company`)
 - "Subscribe to [newsletter/podcast] to build [Industry] knowledge" — from Agent 5's networking entry points
 - "Attend [event] on [date]" — if specific upcoming events were found
@@ -582,13 +584,13 @@ Read `data/job-todos.md` first. Then add relevant to-dos such as:
 - "Draft [Industry] positioning statement" — if the candidate needs to articulate their entry story
 - "Fill skills gap: research [skill] learning resources" — for critical skills gaps identified
 
-Use the same format as existing entries in `data/job-todos.md`:
-- **Priority**: `High` for top 3 companies and immediate actions, `Med` for the rest
-- **Due**: 14 days from today for research tasks, 7 days for networking actions
-- **Status**: `Pending`
-- **Notes**: `From /research-industry on [date]`
+One command per to-do:
 
-If `data/job-todos.md` doesn't exist, create it with the standard header format.
+```bash
+PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "$(cat -- <file:task>)" "$(cat -- <file:priority>)" "$(cat -- <file:due>)" "$(cat -- <file:notes>)"
+```
+
+Files for the command above: `task` holds the to-do; `priority` holds `High` for the top 3 companies and immediate actions, `Med` for the rest; `due` holds the date (YYYY-MM-DD), 14 days from today for research tasks, 7 days for networking actions; `notes` holds `From /research-industry on [date]`. The writer changes only this row and creates the file when it is missing. Never write `data/job-todos.md` by hand: a row that another session adds in between would be lost.
 
 ### Step 8: Write Output File
 

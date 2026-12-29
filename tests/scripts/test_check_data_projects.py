@@ -234,7 +234,9 @@ def test_the_block_stops_at_the_next_section_header():
 def test_a_file_with_no_scoped_header_is_not_examined():
     """No Key Achievements section means nothing this hook has an opinion about."""
     content = "# Project\n\n## Description\n\n- Built the thing\n"
-    assert not warned(run(PROJECT_PATH, content))
+    r = run(PROJECT_PATH, content)
+    # A crash prints no warning either, so the exit code and the empty stderr are asserted too.
+    assert (r.returncode, r.stderr) == (PROCEED, "")
 
 
 # --- false positives: the clean shapes a real file uses --------------------

@@ -181,6 +181,12 @@ def write_print_page(deck: Path) -> Path:
     return page
 
 
+def pdf_target(out: Path) -> Path:
+    """The file print_pdf replaces: the one a symlink names, not the link. realpath also drops
+    "nosuch/.." where exists() says there is no such file, so a check of `out` asks this path."""
+    return Path(os.path.realpath(out))
+
+
 def print_pdf(deck: Path, out: Path, chrome: str) -> int:
     """Print the deck to `out` with Chrome. 0 only when this run wrote a whole PDF there.
 
@@ -188,7 +194,7 @@ def print_pdf(deck: Path, out: Path, chrome: str) -> int:
     PDF. So a PDF from an earlier run is never counted as this run's, and a failed run
     leaves it as it was.
     """
-    target = Path(os.path.realpath(out))   # replace the file a symlink names, not the link
+    target = pdf_target(out)
     fresh = target.with_name(".%s.%s.printing.pdf" % (target.stem, uuid.uuid4().hex[:8]))
     try:
         page = write_print_page(deck)
@@ -249,6 +255,14 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     if not out.is_absolute():
         out = deck.parent / out
+
+    # The same file, not the same spelling: a symlink, a hard link or another letter case
+    # on this disk names the deck too, and the PDF would replace it.
+    target = pdf_target(out)
+    if target.exists() and target.samefile(deck):
+        print("REFUSED: --out %s names the deck itself; the PDF would replace it. "
+              "Give the PDF another name." % out, file=sys.stderr)
+        return 2
 
     frame = Path(args.frame) if args.frame else None
     if frame is not None and not frame.is_file():

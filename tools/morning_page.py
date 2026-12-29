@@ -9,6 +9,9 @@ WHAT IT DOES. Renders one HTML file from sources that only read:
   * tools/day_check.py, the same counts /check prints ("Done so far today")
   * tools/calendar_fetch.py, today and the next 3 days (calendar.readonly token)
   * the commonplace entries that have no take yet (one a day, rotating)
+  * tools/correction_scan.py's file: corrections no session wrote down, last 7 days. Their
+    words are on the live page only; the dated copy names their number, because a proposal
+    can be withdrawn later and a copy would keep its text
   * /standup's synthesis, if it wrote one: output/morning-page/claude-read-<date>.json,
     {"text": "..."}. The two never share a file. Not written by /standup yet, so the block
     says so until it is.
@@ -63,6 +66,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import correction_scan  # noqa: E402
 import day_check  # noqa: E402
 import decision_write  # noqa: E402
 import facts  # noqa: E402
@@ -250,11 +254,12 @@ def gather_live(root: Path, now: datetime) -> dict:
         "waiting_on_them": waiting_on_them(root),
         "funnel": funnel_state.collect(root, now.astimezone()),
         "decisions": decisions_waiting(root),
+        "corrections": correction_scan.for_page(root, now),
     }
 
 
 SOURCES = ("collector", "day", "calendar", "commonplace", "claude_read", "waiting_on_them",
-           "funnel", "decisions")
+           "funnel", "decisions", "corrections")
 
 
 def gather_demo(fixtures: Path = FIXTURES, today: date | None = None) -> dict:
@@ -514,6 +519,7 @@ def build_view(src: dict, now: datetime) -> dict:
         "claude_read": read,
         "waiting_on_them": src.get("waiting_on_them") or {"error": "not read", "rows": None},
         "decisions": decisions_view(src.get("decisions") or {}),
+        "corrections": src.get("corrections") or {"items": [], "problem": None},
         "drift": drift_view(_data(col, "role_queue")),
         "fit_overlay_warning": fit_overlay_warning(_data(col, "role_queue")),
     }
@@ -573,7 +579,7 @@ ul{list-style:none;padding-left:0}li{padding-left:14px;text-indent:-14px}li::bef
 .funnel{grid-column:1/-1}.fgrid2{display:grid;grid-template-columns:3fr 2fr;column-gap:40px}
 ul.cuts{columns:2;column-gap:40px}ul.cuts li{break-inside:avoid}
 code{font:15px/1.3 ui-monospace,Menlo,monospace}summary{cursor:pointer;font-weight:600;margin-top:6px}
-.ruled{color:var(--ok);font-weight:700}.funnel li{display:block}#drift li{display:block}ul.decisions li{display:block;margin:6px 0}ul.ladder li{display:block;margin:6px 0}
+.ruled{color:var(--ok);font-weight:700}.funnel li{display:block}#drift li{display:block}#corrections li{display:block}ul.decisions li{display:block;margin:6px 0}ul.ladder li{display:block;margin:6px 0}
 #sources-failed{margin:0 32px 20px}
 @media (max-width:900px){main{grid-template-columns:1fr;padding:0 16px 16px}
 .fgrid2{grid-template-columns:1fr}ul.cuts{columns:1}#sources-failed{margin:0 16px 16px}
@@ -814,6 +820,26 @@ def render_funnel(f: dict) -> str:
     return out
 
 
+def render_corrections(v: dict, words: bool) -> str:
+    """The proposals of the nightly scan, or nothing when there is nothing to say. `words`
+    False (the dated copy) gives their number only."""
+    items = v["items"]
+    if not items and not v["problem"]:
+        return ""
+    out = f'<p class="warn">{_e(v["problem"])}</p>' if v["problem"] else ""
+    if items and not words:
+        out += f'<p class="muted">{len(items)} proposed; their words are on the live page only.</p>'
+    elif items:
+        out += "<ul>" + "".join(
+            f'<li>"{_e(x["text"][:QUESTION_CHARS])}"<br><span class="muted">{_e(x["date"])}, '
+            f'{"once" if x["times"] == 1 else str(x["times"]) + " times"}: {_e(x["what"])}</span></li>'
+            for x in items[:MAX_ITEMS]) + "</ul>"
+        if len(items) > MAX_ITEMS:
+            out += (f'<p class="muted">and {len(items) - MAX_ITEMS} more in '
+                    f'<code>{_e(correction_scan.STORE_REL.as_posix())}</code></p>')
+    return f'<section id="corrections"><h2>Corrections not written down</h2>{out}</section>\n'
+
+
 def _stamp(now: datetime) -> str:
     """ISO time with its UTC offset, so the browser's STALE check and the run log stay
     right across a time-zone change (the laptop was on Eastern 11-25 to 12-01)."""
@@ -824,7 +850,7 @@ def record_name(day: date) -> str:
     return f"{day.isoformat()}.html"
 
 
-def render(view: dict, now: datetime, demo: bool) -> str:
+def render(view: dict, now: datetime, demo: bool, record: bool = False) -> str:
     band = (f'<div class="band demo">{DEMO_BAND}</div>' if demo
             else f'<div class="band live">{LIVE_BAND}</div>')
     gen = _stamp(now)
@@ -918,7 +944,7 @@ def render(view: dict, now: datetime, demo: bool) -> str:
 <section id="b1"><h2>Today's must-dos</h2>{must}</section>
 <section id="b2"><h2>Waiting on me</h2>{waiting}</section>
 <section id="decisions"><h2>Decisions waiting{total}</h2>{decisions}</section>
-<section id="theirs"><h2>Waiting on them</h2>{theirs}</section>
+{render_corrections(view["corrections"], words=not record)}<section id="theirs"><h2>Waiting on them</h2>{theirs}</section>
 <section id="b5"><h2>Done so far</h2>{done}</section>
 <section id="b6"><h2>Commonplace</h2>{cp}</section>
 </main>
@@ -959,7 +985,7 @@ def main(argv=None) -> int:
     write_page(page, out)
     if not a.demo:
         # Every live render writes the day's record; the last one of the day wins.
-        write_page(page, out.parent / record_name(now.date()))
+        write_page(render(view, now, demo=False, record=True), out.parent / record_name(now.date()))
     print(f"{_stamp(now)} {out}")
     return 0
 

@@ -535,31 +535,70 @@ def test_pipeline_add_reports_the_owners_duplicate_and_writes_nothing(tmp_path):
     (["--url", "https://example.com/a"], None),
     (["--url", "https://example.com/a", "--notes", "via | referral"], None),
     (["--url", "\u2014", "--notes", "-"], None),
-    (["--source-file", "ad.md"], None),
+    (["--source-file", "ad.md"], "Added from inbox/ad.md"),
+    (["--source-file", "first.md"], None),
+    (["--source-file", "irst.md"], "Added from inbox/irst.md"),
+    (["--source-file", "a|b.md"], "Added from inbox/a/b.md"),
+    (["--notes", "via | referral", "--source-file", "ad.md"], "Added from inbox/ad.md"),
+    (["--notes", "asks for five years", "--source-file", "ad.md"],
+     "asks for five years - Added from inbox/ad.md"),
+    (["--notes", "asks for five years", "--source-file", "first.md"], "asks for five years"),
+    (["--url", "https://example.com/new", "--source-file", "ad.md"],
+     "Added from inbox/ad.md https://example.com/new"),
     (["--url", "https://example.com/"], "https://example.com/"),
     (["--url", "https://example.com/a?x=1"], "https://example.com/a?x=1"),
     (["--notes", "Run"], "Run"),
     (["--notes", "CoS"], "CoS"),
     (["--notes", "ref"], "ref"),
 ], ids=["new-url", "new-notes", "known-url-new-notes", "known-url", "all-known", "not-found-marks",
-        "file-name-only", "start-of-the-known-url", "longer-url", "note-in-next-action",
+        "new-file", "known-file", "end-of-the-known-file", "file-with-a-pipe",
+        "known-note-new-file", "new-note-new-file", "new-note-known-file", "new-url-new-file",
+        "start-of-the-known-url", "longer-url", "note-in-next-action",
         "note-in-role", "note-inside-a-word"])
 @pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["real", "dry-run"])
-def test_pipeline_add_on_a_known_job_is_ok_only_when_its_row_holds_the_text(
+def test_pipeline_add_on_a_known_job_adds_the_text_its_row_does_not_hold(
         tmp_path, dry, extra, lost):
-    """/act deletes the inbox file on status ok, so a link the row does not hold is an error."""
+    """/act deletes the inbox file on status ok, so a link the row does not hold is added to it."""
     write_fixture(tmp_path, "data/job-pipeline.md", PIPELINE_MD)
     base = ["--repo-root", str(tmp_path)]
     run_act_apply(*base, "pipeline-add", "Northwind", "--role", "CoS",
-                  "--url", "https://example.com/a", "--notes", "via | referral")
+                  "--url", "https://example.com/a", "--notes", "via | referral",
+                  "--source-file", "first.md")
     before = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
     result, code = run_act_apply(*base, *dry, "pipeline-add", "northwind", "--role", "cos", *extra)
-    assert (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8") == before
+    after = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
+    assert code == 0 and result["action"] == "duplicate_warning", result
+    assert (after == before) == (bool(dry) or not lost)
+    assert result["stored"] is (not dry)
     if lost:
-        assert code == 1 and result["code"] == "not_stored" and lost in result["message"], result
+        assert set(lost.split()) - {"-"} <= set(result["summary"].replace(";", " ").split())
         assert result["existing_roles"] == ["CoS"]
-    else:
-        assert code == 0 and result["action"] == "duplicate_warning", result
+        assert (after.count(f" {lost} |") > before.count(f" {lost} |")) == (not dry)
+
+
+@pytest.mark.parametrize("cell,not_stored", [
+    ("Run /research-company, then /generate-cv", []),
+    ("\u2014", ["Run /research-company, then /generate-cv"]),
+    ("Call Sam on Tuesday", ["Run /research-company, then /generate-cv"]),
+], ids=["same", "empty", "the-users-own"])
+@pytest.mark.parametrize("extra", [[], ["--url", "https://example.com/new"]], ids=["known", "new-link"])
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["real", "dry-run"])
+def test_pipeline_add_on_a_known_job_names_the_next_action_it_did_not_write(
+        tmp_path, dry, extra, cell, not_stored):
+    """The default next action is no text of the capture: the row keeps its own, the result says so."""
+    row = f"| Northwind | CoS | Applied | 2026-06-02 | {cell} | \u2014 | n | https://example.com/a |"
+    marker = "| Company | Role | Stage | Date Updated | Next Action | CV Used | Notes | URL |\n"
+    head, sep, rest = PIPELINE_MD.partition(marker)
+    assert sep
+    rule, _, tail = rest.partition("\n")
+    write_fixture(tmp_path, "data/job-pipeline.md", f"{head}{sep}{rule}\n{row}\n{tail}")
+    result, code = run_act_apply("--repo-root", str(tmp_path), *dry, "pipeline-add", "Northwind",
+                                 "--role", "CoS", *extra)
+    assert code == 0 and result["action"] == "duplicate_warning", result
+    assert result["not_stored"] == not_stored and result["stored"] is (not dry)
+    assert ("next action" in result["summary"]) == bool(not_stored)
+    after = (tmp_path / "data/job-pipeline.md").read_text(encoding="utf-8")
+    assert f"| Applied | 2026-06-02 | {cell} |" in after
 
 
 def test_pipeline_add_finds_a_known_link_written_as_markdown_or_in_the_notes(tmp_path):

@@ -3,7 +3,7 @@ name: follow-up
 description: Draft follow-up messages to existing contacts — sequence-aware, tone-matched, with value-add logic
 argument-hint: [name] [channel:email|linkedin] [context]
 user-invocable: true
-allowed-tools: Read(*), Glob(data/*), Grep(data/*), Write(data/job-todos.md), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
+allowed-tools: Read(*), Glob(data/*), Grep(data/*), Bash(PYTHONIOENCODING=utf-8 python3 tools/todo_write.py:*), Write(tools/.pending-draft.txt), Write(tools/.pending-draft.source), Edit(data/outreach-log.md), Write(data/outreach-log.md), Write(output/**), Edit(framework/style-guidelines.md), Write(memory/lessons.md), mcp__exa__web_search_exa, mcp__exa__web_fetch_exa, WebSearch, WebFetch, Bash(python3 tools/open_draft.py:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/gmail_fetch.py --all-mail --search:*), Bash(PYTHONIOENCODING=utf-8 python3 tools/outside_text.py value-path:*)
 ---
 
 # Follow-Up — Sequence-Aware Follow-Up Messages
@@ -490,12 +490,24 @@ Archive file format:
 
 The entry `open_draft.py` wrote is dated today, so this step is not skipped as backdated.
 
-- If a pending follow-up to-do exists for this contact: update the due date to the next follow-up window (based on sequence position), or mark complete if this was the final attempt (5th+).
-- If no pending to-do exists: create one with the next follow-up date.
-- **Task:** `Follow up: [Name] @ [Company] — [next action]`
-- **Priority:** `Med`
-- **Due:** Next follow-up date per the sequence cadence
-- **Notes:** `Follow-up #N sent [date]`
+- If a pending follow-up to-do exists for this contact: move its due date to the next follow-up window (based on sequence position):
+
+  ```bash
+  PYTHONIOENCODING=utf-8 python3 tools/todo_write.py update "$(cat -- <file:fragment>)" --due "$(cat -- <file:due>)" --notes-append "$(cat -- <file:notes>)"
+  ```
+
+  or, if this was the final attempt (5th+), mark it complete:
+
+  ```bash
+  PYTHONIOENCODING=utf-8 python3 tools/todo_write.py done "$(cat -- <file:fragment>)"
+  ```
+- If no pending to-do exists, create one:
+
+  ```bash
+  PYTHONIOENCODING=utf-8 python3 tools/todo_write.py add "$(cat -- <file:task>)" Med "$(cat -- <file:due>)" "$(cat -- <file:notes>)"
+  ```
+
+Files for the commands above: `fragment` holds the existing to-do's task text; `task` holds `Follow up: [Name] @ [Company] — [next action]`; `due` holds the next follow-up date per the sequence cadence (YYYY-MM-DD); `notes` holds `Follow-up #N sent [date]`. The writer changes only this row and creates the file when it is missing. Never write `data/job-todos.md` by hand: a row that another session adds in between would be lost.
 
 **3. The `data/outreach-log.md` row:** written once by `draft_capture.py confirm` when the send is confirmed, from the networking entry above and the contact's roster name and company (owner ruling Q280 a, 2026-12-17). Do not append a row here. The confirm output carries `outreach_row.pointer` (`data/outreach-log.md:<line>`); for a build, that pointer is the BUILD-LOG's `sent:` line (`framework/artifact-workflow.md` step 7). If confirm exits 1 saying the row was not written, run the `draft_capture.py outreach-row <capture-id>` line it prints.
 
@@ -513,4 +525,3 @@ Outreach-log row: written when the send is confirmed.
 - **Post-meeting follow-up sent late (>48 hours):** Do NOT apologize for the timing of contact (`voice-reference.md` Section 2 apology nuance: apologize for real disruptions, never for reaching out or for taking time). Reframe forward without an apology — e.g. "Wanted to follow up properly on our conversation about [topic]" — not "Apologies for the delayed note".
 - **Contact at company with existing dossier:** Leverage dossier for fresh talking points. If dossier is stale (>14 days), run 1–2 searches for recent news via Exa (`mcp__exa__web_search_exa`), WebSearch fallback.
 - **`data/networking.md` doesn't exist:** Display error pointing to `/networking add` or `/cold-outreach`.
-- **`data/job-todos.md` doesn't exist:** Create it with the standard header before adding the to-do.

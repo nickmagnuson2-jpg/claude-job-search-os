@@ -115,7 +115,7 @@ If `data/notes.md` doesn't exist, it will be created in Step 3.
 
 ### Step 3: Write the Note
 
-Write the destinations JSON from Step 1 (a JSON array) to the `destinations` file, then call `remember_apply.py` with it and the same `note` file as Step 1:
+Write the destinations JSON from Step 1 (a JSON array) to the `destinations` file, then call `remember_apply.py` with it and a `note` file. For a decision or an accomplishment that is the body assembled in Step 1.5, written to a new `note` file; the file of Step 1 holds only the raw sentence, and passing it loses the answers the user just gave. For every other type, and when the user took the escape hatch, it is the `note` file of Step 1. When the destinations need different texts, make one call per text:
 
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py --note "$(cat -- <file:note>)" --destinations "$(cat -- <file:destinations>)" --repo-root .
@@ -123,7 +123,8 @@ PYTHONIOENCODING=utf-8 python3 tools/remember_apply.py --note "$(cat -- <file:no
 
 Parse the response:
 - Single destination: `{"status":"ok","action":"<type>","file":"..."}` — use `file` in confirmation
-- Multi destination: `{"status":"ok","action":"multi_write","results":[...]}` — surface any `warning` fields. If `has_errors` is `true`, some destinations were NOT written: surface each result whose `status` is `error` (for example `direction_required`, a contact note without a direction, or `possible_duplicate_reply`, below) and fix it before confirming
+- Multi destination: `{"status":"ok","action":"multi_write","results":[...]}` — surface any `warning` fields
+- Multi destination, not all written: `{"status":"error","code":"partial_write","results":[...]}`. The message names the destinations that were NOT written; those whose `status` in `results` is `ok` are stored. Rerun only the refused ones, and never write the note to `data/notes.md` instead. Surface each result whose `status` is `error` (for example `direction_required`, a contact note without a direction, or `possible_duplicate_reply`, below) and fix it before confirming
 - Error: `{"status":"error","message":"..."}` — surface to user with fallback suggestion
 
 If the script fails or classify returned empty destinations: fall back to writing `data/notes.md` as general_note. Never for a `direction_required` refusal: that means Step 1.2 was skipped, so go back to Step 1.2, ask the direction, and rerun with ONLY the refused `contact_note` destinations (every one, if the note names several contacts), now carrying the direction (in a multi-destination call the other destinations were already written, so rerunning the whole list writes them twice); the note belongs in `networking.md`.

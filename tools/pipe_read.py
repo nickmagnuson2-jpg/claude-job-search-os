@@ -2,7 +2,7 @@
 """
 pipe_read.py — Pre-process job pipeline for /pipe show command.
 
-Reads: data/job-pipeline.md
+Reads: data/job-pipeline.md. Missing, empty, unreadable or without a table: {"status": "error", ...} and exit 1.
 
 Per-entry output:
   days_since_update, stale (per-stage thresholds), missing_action (next_action is
@@ -34,7 +34,7 @@ from pathlib import Path
 # Shared freeform-stage classifier (single source of truth). See stage_vocab.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_vocab import is_terminal_stage, is_active_pursuit  # noqa: E402
-from md_table import read_file  # noqa: E402
+from md_table import require_text  # noqa: E402
 
 # Per-stage staleness thresholds (calendar days)
 STAGE_THRESHOLDS = {
@@ -265,7 +265,7 @@ def main():
              if args.target_date else date.today())
 
     repo_root = Path(args.repo_root) if args.repo_root else Path.cwd()
-    content = read_file(repo_root / "data" / "job-pipeline.md")
+    content = require_text(repo_root, "data/job-pipeline.md")
 
     result = parse_pipeline(content, today)
     result["target_date"] = today.strftime("%Y-%m-%d")

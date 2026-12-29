@@ -47,6 +47,7 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
+import brief_write  # noqa: E402  record: the one record of a written brief
 import launch_swarm  # noqa: E402  brief_check, template_rules: imported, never copied
 import nightly_run  # noqa: E402  the steps, who records each, and their commands
 import outside_text  # noqa: E402  cleaning model-read text and the pass-by-file form: one copy
@@ -550,6 +551,8 @@ def generate(root: Path, date: str, org: str, standby: str, standing_file: str |
             if rel.endswith("/company.txt"):
                 nightly_run.write_exact(text, folder / rel)       # byte for byte, no newline added
             else:
+                if rel in ("brief.md", "morning.md"):
+                    brief_write.record(folder / rel, text, "nightly_brief")   # before its text (Codex r1 F1)
                 (folder / rel).write_text(text, encoding="utf-8")
         problems = []
         for name in ("brief.md", "morning.md"):

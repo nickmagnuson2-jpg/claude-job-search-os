@@ -15,7 +15,8 @@ add-section writes, at the end of FILE:
 WHY (C3, output/overnight-112126/DECISIONS.md; rule feedback_log_timestamps_from_date_not_estimates):
 a typed time in a log heading drifted 35 min on 2026-11-21 (hooks.md, "18:12" written at 18:47),
 and briefs and check-ins carried "~15:20" and "21:1x" stamps. Here the time has no input slot:
-the CLI takes no time argument, the title may not start with a date or time, and the body may
+the CLI takes no time argument, a title loses a leading stamp of today
+(reported as dropped_stamp) and may not start with another date or a time, and the body may
 not carry a dated heading of its own.
 
 APPEND ONLY, for add-section (the add-only rule for workstream files, orchestration.md
@@ -107,6 +108,8 @@ LOCK_TIMEOUT_S = 30
 DATED_HEADING = re.compile(r"^[ \t]*##[ \t]+\d{4}-\d{2}-\d{2}")
 # A title that starts with a date or a time is a typed stamp in another slot.
 TYPED_STAMP = re.compile(r"^\s*(?:~\s*)?(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d)")
+# What may follow a leading date in the heading shape: a time, "by `date`", one separator.
+STAMP_REST = r"(?:\s+\d{1,2}:\d{2}(?![\w:]))?(?:\s+by\s+`?date`?(?!\w))?\s*[|:-]?(?:\s+|$)"
 
 
 class WriteError(Exception):
@@ -239,6 +242,16 @@ def check_target(path: Path) -> Path:
     return resolved
 
 
+def drop_todays_stamp(title: str, today: str) -> tuple[str, str]:
+    """(title without a leading stamp of `today`, the dropped text or ""). Sessions paste the
+    heading shape into --title: 67 of the 67 refusals counted in 2026-12 began with that day's
+    own date. The heading carries that date from the clock already, so the copy goes; a typed
+    time beside it never reaches the heading. Any other date is left for check_title to refuse."""
+    title = title.strip()
+    m = re.match(re.escape(today) + STAMP_REST, title)
+    return (title[m.end():], m.group(0).strip()) if m else (title, "")
+
+
 def check_title(title: str) -> str:
     title = title.strip()
     if not title:
@@ -316,11 +329,12 @@ def check_not_exempt(target: Path, today) -> None:
 
 def add_section(path: Path, title: str, body: str, *, blank_line: bool = False) -> dict:
     target = check_target(path)
-    title = check_title(title)
     body = check_body(body)
     try:
         with file_lock(target, timeout=LOCK_TIMEOUT_S):
             now = _now()
+            title, dropped = drop_todays_stamp(title, now.date().isoformat())
+            title = check_title(title)
             check_not_exempt(target, now.date())
             # STALE NEXT (owner ruling, 2026-11-23, codify #5): a dated section newer than the header's
             # newest next item is the shape that failed S3's 07:59 suite. Refused here because
@@ -346,7 +360,8 @@ def add_section(path: Path, title: str, body: str, *, blank_line: bool = False) 
         raise WriteError("lock_timeout", str(e)) from None
     if written != len(data):
         raise WriteError("short_write", f"wrote {written} of {len(data)} bytes to {target}")
-    return {"status": "ok", "file": str(target), "heading": heading, "bytes": written}
+    return {"status": "ok", "file": str(target), "heading": heading, "bytes": written,
+            **({"dropped_stamp": dropped} if dropped else {})}
 
 
 def write_state_block(path: Path, block: str) -> None:

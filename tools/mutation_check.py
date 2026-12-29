@@ -31,9 +31,14 @@ EQUIVALENT MUTANTS ARE REAL
     Some mutants cannot change behavior (a redundant guard that a later check subsumes).
     Those may be allowlisted in `tools/mutation-allow.json`, but ONLY with a written
     reason. The reason is a required field, not a shrug: an allowlist without one is how
-    this decays back into "green means done." An entry never covers a mutant that TIMED
-    OUT: that is a hang to bound in code, not a claim about behaviour. A matching entry
-    is named in `allowlist_ignored_timeouts` and the timeout still fails the run.
+    this decays back into "green means done." An entry never covers a mutant that was NOT
+    MEASURED: a hang or a growing list is to be bounded in code, not a claim about behaviour.
+    A matching entry is named in `allowlist_ignored_timeouts` and the run still fails.
+
+NOT MEASURED IS NOT KILLED
+    `timed_out` counts the mutants whose tests ran out of time, went over MEMORY_LIMIT_MB or
+    were ended by a signal. Each names its `ended_by` in `timed_out_mutants`, a signal with
+    its number.
 
 USAGE
     PYTHONIOENCODING=utf-8 python3 tools/mutation_check.py tools/foo.py
@@ -44,7 +49,7 @@ USAGE
 
 EXIT CODES
     0  every mutant killed (or allowlisted with a reason)
-    2  at least one mutant SURVIVED or TIMED OUT, or an isolation run failed, or a test
+    2  at least one mutant SURVIVED or was NOT MEASURED, or an isolation run failed, or a test
        file never ran alone (isolation timed out or was refused: isolation_unmeasured)
     1  usage / setup error (no tests mapped, unparseable target, ...), a full run before
        the review round on HEAD's tree is complete (review_round_required), a run estimated
@@ -64,6 +69,7 @@ import argparse
 import ast
 import atexit
 import contextlib
+import ctypes
 import fcntl
 import functools
 import hashlib
@@ -775,9 +781,64 @@ def dropped_env_names(environ=None, root: Path | None = None) -> list[str]:
     return sorted(k for k, v in environ.items() if k != SWEEP_ENV and points_home(v))
 
 
+# The most memory the tests of one run may hold together. A mutant that loops and fills a list
+# held 25 GB on a 16 GB machine long before the time limit (2026-12-27, launch_swarm.py).
+# macOS refuses setrlimit for this (RLIMIT_AS, _DATA, _RSS at 4 and 64 GB), so it is read.
+MEMORY_LIMIT_MB = 4096
+MEMORY_READ_EVERY = 1.0
+
+
+class _MemoryExceeded(Exception):
+    """The process group held `args[0]` MB, more than its limit, and was ended."""
+
+
+def _footprint_kb(pid: int) -> int:
+    """The memory macOS charges to a process, compressed and swapped pages included. 0 for a
+    process that is gone and on a system without libproc."""
+    try:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    except OSError:
+        return 0
+    info = (ctypes.c_uint64 * 64)()      # struct rusage_info_v0; [9] is ri_phys_footprint
+    return info[9] // 1024 if lib.proc_pid_rusage(pid, 0, info) == 0 else 0
+
+
+def _group_memory_mb(pgid: int) -> int:
+    """Memory held by a process group. 0 when ps gives no answer: the next reading or the time
+    limit decides then. A child that started its own session is not in the group. The resident
+    size alone is not enough: it leaves out compressed pages (707 MB held read as 9 MB)."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pgid=,pid=,rss="], capture_output=True, text=True,
+                             timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    rows = (line.split() for line in out.splitlines())
+    return sum(max(int(row[2]), _footprint_kb(int(row[1])))
+               for row in rows if len(row) == 3 and row[0] == str(pgid)) // 1024
+
+
+def _communicate(proc: subprocess.Popen, timeout: float, memory_limit_mb: int | None):
+    """proc.communicate, which also raises _MemoryExceeded once the group is over the limit."""
+    if memory_limit_mb is None:
+        return proc.communicate(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while deadline - time.monotonic() > MEMORY_READ_EVERY:
+        try:
+            return proc.communicate(timeout=MEMORY_READ_EVERY)
+        except subprocess.TimeoutExpired:
+            held = _group_memory_mb(proc.pid)
+        if held > memory_limit_mb:
+            raise _MemoryExceeded(held)
+    # Always one more full interval: the reading may have used up the time, and a run that
+    # finished meanwhile is not a timeout. The limit can pass by one interval.
+    return proc.communicate(timeout=MEMORY_READ_EVERY)
+
+
 def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
                              cwd: str | Path | None = None,
-                             stop_grace: float | None = None) -> subprocess.CompletedProcess:
+                             stop_grace: float | None = None,
+                             memory_limit_mb: int | None = None,
+                             ) -> subprocess.CompletedProcess:
     """subprocess.run, except a timeout kills the whole PROCESS GROUP, and a stop asks it
     to stop (SIGTERM, then SIGKILL after STOP_GRACE) so a mutation_check child restores.
 
@@ -810,8 +871,8 @@ def _run_reaping_descendants(cmd: list[str], env: dict[str, str], timeout: int,
                                 stderr=subprocess.PIPE, text=True, env=env,
                                 start_new_session=True)
         try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+            out, err = _communicate(proc, timeout, memory_limit_mb)
+        except (subprocess.TimeoutExpired, _MemoryExceeded):
             _kill_process_group(proc)
             # Drain after the kill so the pipes close and no zombie is left behind. The
             # group is already dead, so this returns immediately; the bound is paranoia.
@@ -897,6 +958,10 @@ def _stop_process_group(proc: subprocess.Popen, grace: float) -> None:
             pass
 
 
+# Kinds that say nothing about the mutant: no verdict, no cache entry, never a kill.
+UNMEASURED_KINDS = ("timeout", "memory", "signal")
+
+
 def run_tests(test_files: list, timeout: int,
               target: Path | None = None,
               details: dict | None = None,
@@ -915,6 +980,9 @@ def run_tests(test_files: list, timeout: int,
                    mutant that loops forever and a suite that was merely slow that
                    night look identical from here, so the caller records it as
                    unmeasured (2026-10-06; it used to be scored as a kill)
+      "memory"     the tests went over MEMORY_LIMIT_MB and were ended. Unmeasured too
+      "signal"     a signal ended pytest: a crash of its own, or someone from outside. The
+                   two look identical from here, so it is unmeasured too
       ""           the suite passed (mutant survived)
 
     WHY THIS EXISTS: plain mutation survival measures OBSERVABILITY, not assertion
@@ -966,10 +1034,18 @@ def run_tests(test_files: list, timeout: int,
         env["MUTATION_CHECK_TARGET"] = str(target.relative_to(REPO_ROOT))
     env.update(extra_env or {})
     try:
-        r = _run_reaping_descendants(cmd, env, timeout)
+        r = _run_reaping_descendants(cmd, env, timeout, memory_limit_mb=MEMORY_LIMIT_MB)
+    except _MemoryExceeded as e:
+        if details is not None:
+            details.update(timed_out=False, failed=[],
+                           ended={"ended_by": "memory", "memory_mb": e.args[0]},
+                           output=f"the tests held {e.args[0]} MB, over the limit of "
+                                  f"{MEMORY_LIMIT_MB} MB, and were ended. Not a red suite.")
+        return False, "memory"
     except subprocess.TimeoutExpired:
         if details is not None:
             details.update(timed_out=True, timeout=timeout, failed=[],
+                           ended={"ended_by": "time"},
                            output=f"run exceeded the {timeout}s timeout; no pytest "
                                   f"output was produced. This is a TIMEOUT, not a red "
                                   f"suite -- the distinction changes the fix.")
@@ -982,6 +1058,10 @@ def run_tests(test_files: list, timeout: int,
         details.update(timed_out=False, returncode=r.returncode,
                        failed=_FAILED_RE.findall(out)[:20],
                        output=out[-4000:])
+    if r.returncode < 0:
+        if details is not None:
+            details.update(ended={"ended_by": "signal", "signal": -r.returncode})
+        return False, "signal"
     kinds = set(_SUMMARY_RE.findall(out)) | set(_TB_RE.findall(out))
     if not kinds:
         # Unparseable, NOT "no assertion". Reporting an unknown as a weak kill would
@@ -2442,6 +2522,44 @@ def run_identity(target: Path, original: str, test_files: list,
     return commit, blobs
 
 
+# One row per finished run that tried a break, in the main checkout (output/ is gitignored and
+# backed up). What a FIRST run missed was kept nowhere: the records saved for landing are
+# written after the tests were repaired. Nothing reads a row to decide whether a run may start (swarm 122726 S10).
+RESULT_ROWS = Path("output") / "analysis" / "mutation-runs" / "results.jsonl"
+RESULT_ROWS_ENV = "MUTATION_RESULT_ROWS"        # tests/conftest.py: a throwaway file
+# The branch a run measures, from a starter whose copy of the tree is detached: run_in_worktree,
+# and the driver that tests this file. main() takes it out of the environment, so the tests
+# never inherit it.
+RESULT_BRANCH_ENV = "MUTATION_RESULT_BRANCH"
+
+
+def add_result_row(result: dict, branch: str | None) -> None:
+    """Append `result`'s counts as one JSON line, or nothing when the run tried no break: a
+    reader takes a file's first row as its first run. A row that cannot be written is said on
+    stderr and changes neither the result nor the exit code."""
+    missed, allowed, timed_out = result["survived"], result["allowlisted"], result["timed_out"]
+    tried = result["killed"] + missed + allowed + timed_out
+    if not tried:
+        return
+    row = {"started_at": result["started_at"],
+           "ended_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+           "branch": branch, "commit": result["run_commit"], "target": result["target"],
+           "scope": result["scope"]["mode"], "status": result["status"],
+           "tried": tried, "missed": missed,
+           "missed_list": [{"key": e["key"], "line": e["line"]} for e in result["survivors"]],
+           "allowlisted": allowed, "timed_out": timed_out, "unfinished": result["unfinished"]}
+    path = Path(os.environ.get(RESULT_ROWS_ENV)
+                or Path(vault_paths.main_checkout(REPO_ROOT)) / RESULT_ROWS)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # One unbuffered write in append mode, so two runs ending together keep both rows.
+        with path.open("ab", buffering=0) as f:
+            f.write((json.dumps(row) + "\n").encode("utf-8"))
+    except OSError as e:
+        print(f"mutation_check: no result row written to {path}: {e}", file=sys.stderr,
+              flush=True)
+
+
 def _env_without_git() -> dict[str, str]:
     """The environment minus GIT_*. An inherited GIT_DIR (a hook, a caller's override)
     would make `git worktree add HEAD` read another checkout's HEAD (Grok 214344b883 F2)."""
@@ -2528,7 +2646,7 @@ def _run_forwarding_signals(cmd: list[str], cwd: str, env: dict) -> int:
             signal.signal(s, handler)
 
 
-def run_in_worktree(argv: list[str], args) -> int:
+def run_in_worktree(argv: list[str], args, branch: str | None = None) -> int:
     """Run this tool in a throwaway linked worktree from HEAD, then remove it (2026-10-27:
     the refusal used to print these steps for the caller to do by hand)."""
     try:
@@ -2555,7 +2673,8 @@ def run_in_worktree(argv: list[str], args) -> int:
     try:
         # MUTATION_REPO_ROOT is pinned to the new worktree: inherited, it would point the
         # child back at the caller's tree and mutate it in place after all.
-        env = {**git_env, "MUTATION_REPO_ROOT": str(wt), IN_WORKTREE_CHILD_ENV: str(wt)}
+        env = {**git_env, "MUTATION_REPO_ROOT": str(wt), IN_WORKTREE_CHILD_ENV: str(wt),
+               RESULT_BRANCH_ENV: branch or ""}
         # The --cache store stays in the CALLER'S tree (S5, 2026-11-25): in the temp
         # worktree it was deleted at exit, so a second run of the same HEAD replayed
         # nothing (hits 0 on every --in-worktree record that day). cache_dir() returns
@@ -2920,8 +3039,9 @@ def main() -> int:
     # Imported here, not at the top: design_checklist imports this module as a library, and
     # a fake main checkout in test_land_branch carries only the files that import needs.
     import swarm_events
-    ended = swarm_events.end_refusal(REPO_ROOT, swarm_events.branch_of(REPO_ROOT),
-                                     "mutation_check")
+    here = swarm_events.branch_of(REPO_ROOT)
+    branch = os.environ.pop(RESULT_BRANCH_ENV, None) or here      # for the result row
+    ended = swarm_events.end_refusal(REPO_ROOT, here, "mutation_check")
     if ended:
         print(json.dumps({"status": "error", "code": "swarm_ended", "message": ended}))
         return 1
@@ -2941,7 +3061,7 @@ def main() -> int:
         if refusal:
             print(json.dumps({"status": "error", **refusal}))
             return 1
-        return run_in_worktree(sys.argv[1:], args)
+        return run_in_worktree(sys.argv[1:], args, branch)
 
     target = _under_root(args.target)
     if not target.exists():
@@ -3137,7 +3257,19 @@ def main() -> int:
     baseline_pass, _ = run_tests(test_files, args.timeout, details=baseline_details)
     baseline_seconds = round(time.monotonic() - baseline_started, 1)
     if not baseline_pass:
-        timed_out = baseline_details.get("timed_out")
+        ended = baseline_details.get("ended") or {}
+        code, message = {
+            "time": ("baseline_timeout",
+                     f"mapped tests exceeded the {args.timeout}s timeout on "
+                     f"unmutated source; this is NOT a failing suite"),
+            "memory": ("baseline_memory",
+                       f"mapped tests held {ended.get('memory_mb')} MB on unmutated source, "
+                       f"over the limit of {MEMORY_LIMIT_MB} MB; this is NOT a failing suite"),
+            "signal": ("baseline_signal",
+                       f"signal {ended.get('signal')} ended the mapped tests on unmutated "
+                       f"source; this is NOT a failing suite"),
+        }.get(ended.get("ended_by"),
+              ("baseline_red", "mapped tests fail on unmutated source; fix that first"))
         dropped = dropped_env_names(root=REPO_ROOT)
         if dropped:
             print("mutation_check: baseline red in a linked worktree; these variables "
@@ -3145,11 +3277,7 @@ def main() -> int:
                   + ", ".join(dropped), file=sys.stderr, flush=True)
         print(json.dumps({"status": "error",
                           "dropped_env": dropped,
-                          "code": "baseline_timeout" if timed_out else "baseline_red",
-                          "message": (f"mapped tests exceeded the {args.timeout}s timeout on "
-                                      f"unmutated source; this is NOT a failing suite")
-                                     if timed_out else
-                                     "mapped tests fail on unmutated source; fix that first",
+                          "code": code, "message": message,
                           "failed_tests": baseline_details.get("failed", []),
                           "output_tail": baseline_details.get("output", ""),
                           "tests": [str(t) for t in test_files]}))
@@ -3301,7 +3429,7 @@ def main() -> int:
                 break
             if done and done % PROGRESS_EVERY == 0:
                 print(f"mutation_check: {done}/{len(catalog)} mutants run, {killed} killed, "
-                      f"{len(survived)} survived, {len(timed_out)} timed out, "
+                      f"{len(survived)} survived, {len(timed_out)} not measured, "
                       f"{round(time.monotonic() - run_started)}s", file=sys.stderr, flush=True)
             done += 1
             key = entry["key"]
@@ -3358,7 +3486,7 @@ def main() -> int:
                     argv = tuple(subset_argv(ids, line_order))
                     sel["subset_runs"] += 1
                     passed, kind = run_tests(list(argv), args.timeout, target)
-                    if not passed and kind != "timeout":
+                    if not passed and kind not in UNMEASURED_KINDS:
                         try:
                             if subset_is_valid(argv) and kind == "assertion":
                                 decided = True
@@ -3389,15 +3517,17 @@ def main() -> int:
                         except TargetDiverged:
                             diverged = True       # same handling as the write above
                             break
-                    # A subset that PASSES, or times out, decides nothing: the tiers below
+                    # A subset that PASSES, or was not measured, decides nothing: the tiers below
                     # run, and a survivor is only ever reported after the full mapped set.
             if not decided:
+                details: dict = {}
                 passed, kind = run_tests(fast if tiered else test_files, args.timeout,
-                                         target)
+                                         target, details=details)
                 if passed and tiered:
                     full_reruns += 1
-                    passed, kind = run_tests(test_files, args.timeout, target)
-            if use_cache and kind != "timeout":
+                    passed, kind = run_tests(test_files, args.timeout, target,
+                                             details=details)
+            if use_cache and kind not in UNMEASURED_KINDS:
                 cache_put(ck, "survived" if passed else "killed", kind)
                 cache_stats["writes"] += 1
             if passed:
@@ -3405,13 +3535,16 @@ def main() -> int:
                     allowed.append({**entry, "reason": allow[key]})
                 else:
                     survived.append(entry)
-            elif kind == "timeout":
+            elif kind in UNMEASURED_KINDS:
                 # UNMEASURED, never killed (2026-10-06). The limit is one number shared by
                 # the baseline and every mutant, and night runs measure about twice as slow
                 # as day runs, so a mutant whose tests only ran long was being scored as a
                 # kill. A false kill is the one error this tool must not make: it certifies
                 # that a suite protects a behaviour it does not. A mutant that really does
                 # hang is named here instead, where someone can read it.
+                # The same holds for tests ended for memory or by a signal: `ended_by` says
+                # which. One list, because every reader of it means "not measured".
+                entry = {**entry, **details["ended"]}
                 timed_out.append(entry)
                 # The allowlist never covers one (org 67 ruling, 11-28, on org 1e's 15:13
                 # precedent: bound the loop in code). Before, timeouts were never looked
@@ -3605,6 +3738,13 @@ def main() -> int:
         # "status": "ok" while exiting 2 (simplify.md #8, found 2026-10-28).
         if hard_fail and result["status"] == "ok":
             result["status"] = "strict_failed"
+    if timed_out:
+        causes = [f"signal {e['signal']}" if "signal" in e else e["ended_by"] for e in timed_out]
+        print("mutation_check: not measured, so not a pass (exit 2) until the code or the test "
+              "is changed; an allowlist entry does not cover it: "
+              + ", ".join(f"{e['key']} ({c})" for e, c in zip(timed_out, causes)),
+              file=sys.stderr, flush=True)
+    add_result_row(result, branch)
     print(json.dumps(result, indent=2))
     return 2 if hard_fail else 0
 

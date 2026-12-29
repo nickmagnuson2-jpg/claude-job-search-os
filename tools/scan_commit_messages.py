@@ -14,6 +14,10 @@ destination remote is subtracted: a commit that reached only some other remote r
 private mirror) has not been published to this one, so it is still scanned. --all-remotes
 subtracts every remote ref, and only when asked.
 
+It also reads the branch's landing description, output/landing-descriptions/<branch>.md of the
+main checkout, when there is one: land_branch.py publishes that text as the merge commit's
+message (2026-12-28). The branch is the one --tip names; a detached HEAD has none.
+
 Policy: commit_msg_pii_guard.judge, imported, so a message is judged by the same rule at
 commit time and here. BLOCK tier -> exit 2, each hit with its commit sha. The ambiguous and
 target-word tiers only warn (exit 0), as at commit time; /audit-pii hands every message to
@@ -37,6 +41,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_public_pii as pii  # noqa: E402
 import commit_msg_pii_guard as msg_guard  # noqa: E402
 import count_report  # noqa: E402
+from vault_paths import main_checkout  # noqa: E402
+
+DESC_DIR = "output/landing-descriptions"      # land_branch.DESC_DIR; a test keeps them equal
 
 
 class ScanError(Exception):
@@ -135,6 +142,41 @@ def scan_range(root: Path, tip: str = "HEAD", base: str | None = None,
     return result
 
 
+def branch_of(root: Path, tip: str) -> str | None:
+    """The local branch `tip` names, or None (a detached HEAD, a sha, a tag)."""
+    ref = _git(root, "rev-parse", "--symbolic-full-name", "--verify", "--quiet",
+               "--end-of-options", tip).decode("utf-8", "replace").strip()
+    return ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else None
+
+
+def scan_description(root: Path, tip: str, result: dict) -> str:
+    """Judge the landing description like a message, adding it to `result`. Returns the line
+    that says what was read, so a missing description is visible."""
+    result["landing_description"] = None
+    branch = branch_of(root, tip)
+    if branch is None:
+        return f"landing description: none, {tip} is not a branch"
+    rel = f"{DESC_DIR}/{branch}.md"
+    path = main_checkout(root) / rel
+    if not path.is_file():
+        return f"landing description: none at {rel}"
+    text = path.read_text(encoding="utf-8")
+    label = f"landing description {branch}"
+    judged = msg_guard.judge(root, text)
+    for key, tier in (("hits", "blocked"), ("warned", "warned")):
+        if judged[tier]:
+            result[key].append({"sha": label, "tokens": judged[tier]})
+    result["messages"].append({"sha": label, "message": text})
+    result["landing_description"] = rel
+    result["clean"] = not result["hits"]
+    return f"landing description scanned: {rel}"
+
+
+def source_name(sha: str) -> str:
+    """How a hit's source is named on stderr."""
+    return sha if sha.startswith("landing description ") else f"commit {sha[:8]} message"
+
+
 def messages_out_target(path: str) -> Path:
     """The one path both the refusal and the write use, so the file checked is the file
     written (a `~` the shell left unexpanded used to be checked expanded and written as a
@@ -203,6 +245,7 @@ def main(argv=None) -> int:
 
     try:
         result = scan_range(root, args.tip, args.base, args.remote, args.all_remotes)
+        description_line = scan_description(root, args.tip, result)
     except (ScanError, ValueError, OSError) as exc:
         print(json.dumps({"error": str(exc), "clean": False}, indent=2))
         print(f"BLOCKED: commit-message scan could not run: {exc}", file=sys.stderr)
@@ -221,12 +264,13 @@ def main(argv=None) -> int:
             report["clean"] = False
     print(json.dumps(report, indent=2))
     print(summary_line(result), file=sys.stderr)
+    print(description_line, file=sys.stderr)
     for w in result["warned"]:
-        print(f"commit {w['sha'][:8]} message: ordinary words that are also a pipeline "
+        print(f"{source_name(w['sha'])}: ordinary words that are also a pipeline "
               f"company name, check each: {', '.join(w['tokens'])}", file=sys.stderr)
     if result["hits"]:
         for h in result["hits"]:
-            print(f"BLOCKED: commit {h['sha'][:8]} message names {', '.join(h['tokens'])}",
+            print(f"BLOCKED: {source_name(h['sha'])} names {', '.join(h['tokens'])}",
                   file=sys.stderr)
         return 2
     if write_error:

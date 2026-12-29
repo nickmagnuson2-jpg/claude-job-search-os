@@ -17,6 +17,7 @@ narrower error catch, match section headers exactly rather than by regex, and
 emit errors without a code.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -41,6 +42,28 @@ def read_file_narrow(path: Path) -> str:
         return path.read_text(encoding="utf-8")
     except (FileNotFoundError, PermissionError):
         return ""
+
+
+def require_text(root: Path, rel: str, *, optional: bool = False) -> str:
+    """The text of the data file `rel` under `root`, for a reader that reports counts.
+
+    A file that is missing, empty, unreadable or cut off before its table is reported by name
+    through out_error, so it is never shown as a count of zero. A table without rows is a real
+    zero. `optional` is for a second file that a new user does
+    not have yet: only then a missing one reads as "", and the caller names it."""
+    try:
+        text = (Path(root) / rel).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if optional:
+            return ""
+        out_error(f"no file yet: {rel}", "no_file")
+    except (OSError, UnicodeError) as e:
+        out_error(f"{rel} cannot be read: {type(e).__name__}", "unreadable_file")
+    if not text.strip():
+        out_error(f"{rel} exists but is empty", "empty_file")
+    if not any(line.startswith("|") for line in text.splitlines()):  # the parsers' own rule, no strip
+        out_error(f"{rel} exists but holds no table", "no_table")
+    return text
 
 
 def write_atomic(path: Path, content: str) -> None:
@@ -80,6 +103,29 @@ def write_atomic_or_exit(path: Path, content: str, **extra) -> None:
                   "write_failed", path=str(path), **extra)
 
 
+@contextlib.contextmanager
+def writer_lock(path: Path, error=None):
+    """Hold the file's lock (inbox_lock) from the read to the write of a tool that replaces
+    the whole file. Two such tools at the same moment both read the same text, and the second
+    write dropped what the first had stored and reported (2026-12-28: 28 of 30 pipe_write adds
+    answered ok, 24 rows were in the file).
+
+    A lock that is not free in JOBSEARCH_LOCK_TIMEOUT seconds (default 30) is refused and the
+    body does not run: with the JSON error `locked` and exit 1, or, when `error` is given, by
+    raising error(message), for a caller with an error answer of its own."""
+    from inbox_lock import file_lock   # same folder; only the writers need it
+    with contextlib.ExitStack() as held:   # so an OSError of the body is not caught here
+        try:
+            held.enter_context(file_lock(
+                path, timeout=float(os.environ.get("JOBSEARCH_LOCK_TIMEOUT", "30"))))
+        except OSError as exc:   # LockTimeout is one
+            message = f"{path} is locked, nothing was written; run the command again ({exc})"
+            if error is None:
+                out_error(message, "locked")
+            raise error(message) from exc
+        yield
+
+
 def load_lines(path: Path) -> tuple[str, list[str]]:
     """(content, lines without line endings), or the file_not_found error JSON and exit 1."""
     content = read_file(path)
@@ -93,6 +139,12 @@ def out_ok(action: str, summary: str, **extra) -> None:
     d = {"status": "ok", "action": action, "summary": summary}
     d.update(extra)
     print(json.dumps(d, ensure_ascii=False))
+
+
+def file_holds(path: Path, text: str) -> bool:
+    """Whether `text` is in the file as whole lines, read from disk after a write. A writer's
+    `stored` field comes from here, so it never says stored because the write call returned."""
+    return f"\n{text.strip(chr(10))}\n" in f"\n{read_file(path)}\n"
 
 
 def out_error(message: str, code: str = "error", **extra) -> None:

@@ -21,6 +21,8 @@ Outputs JSON to stdout with keys:
   total_pending         — total pending todos
   morning_starter       — { path, exists, content_preview } for target date
   target_date
+  missing_inputs[]      — ["data/job-pipeline.md"] when it does not exist yet, so an empty
+                          upcoming_scheduled is not read as "no calls"
 
 Usage:
   python3 tools/todos_summary.py [--top-n N] [--target-date YYYY-MM-DD] [--repo-root PATH]
@@ -38,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from todo_daily_metrics import parse_upcoming_scheduled  # noqa: E402
 import todo_read  # noqa: E402
+from md_table import require_text  # noqa: E402
 
 
 PRIORITY_RANK = {"high": 0, "med": 1, "medium": 1, "low": 2}
@@ -49,13 +52,6 @@ def parse_args():
     p.add_argument("--target-date", default=None)
     p.add_argument("--repo-root", default=None)
     return p.parse_args()
-
-
-def read_file(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8")
-    except (FileNotFoundError, PermissionError):
-        return ""
 
 
 parse_date = todo_read.parse_date
@@ -103,8 +99,7 @@ def main():
     today = (datetime.strptime(args.target_date, "%Y-%m-%d").date()
              if args.target_date else todo_read.logical_today())
 
-    todos_path = root / "data" / "job-todos.md"
-    content = read_file(todos_path)
+    content = require_text(root, "data/job-todos.md")
     todos = parse_todos(content)
     ranked = rank_todos(todos, today)
 
@@ -112,7 +107,7 @@ def main():
     # Next-Action free text, not in dated todos — parse them so standup can pin
     # them atop Today's Top 3. Origin: a scheduled interview
     # that standup missed.
-    pipeline_content = read_file(root / "data" / "job-pipeline.md")
+    pipeline_content = require_text(root, "data/job-pipeline.md", optional=True)
     upcoming_scheduled = parse_upcoming_scheduled(pipeline_content, today)
 
     overdue = [t for t in ranked if t["is_overdue"]]
@@ -152,6 +147,7 @@ def main():
             "content_preview": starter_preview,
         },
         "target_date": today.isoformat(),
+        "missing_inputs": [] if pipeline_content else ["data/job-pipeline.md"],
     }
     print(json.dumps(out, indent=2, default=str))
 

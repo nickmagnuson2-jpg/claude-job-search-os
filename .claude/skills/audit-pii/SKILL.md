@@ -100,13 +100,16 @@ PYTHONIOENCODING=utf-8 python3 tools/sweep.py --pattern "$(cat -- <file:token>)"
 PYTHONIOENCODING=utf-8 python3 tools/gen_pii_denylist.py --repo-root .
 ```
 
-Then collect the changed **public, non-gitignored** files:
+Then collect the changed **public, non-gitignored** files, the branch's committed changes and
+the working tree's together:
 
 ```bash
-git status --porcelain
+PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py changed-public
 ```
 
-For each changed/untracked path, keep it if:
+It lists files added or modified in `origin/main...HEAD` plus every path `git status` lists, and
+no ignored untracked file. Exit 1 means it could not read git: fix that, never read it as empty.
+A path of your own that it does not list is public if:
 - `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py ignored "$(cat -- <file:path>)"` exits non-zero (NOT ignored; the `path` file holds the path, which must be inside this repo; it prints the matching ignore rule when ignored).
 
 **That single condition IS the definition of a public artifact.** Anything git does not
@@ -120,10 +123,7 @@ that was untracked, NOT gitignored, and one `git add -A` from shipping). Both ti
 had been to append another prefix, which treats the symptom.
 
 Skip everything else (private `data/**`, gitignored caches, `output/**`, the denylist).
-After the last commit the working tree is clean, so also take the branch's committed
-changes: `git diff --name-only --diff-filter=AM origin/main...HEAD` (added and modified
-only, as `land_branch.changed_files` takes them: a deleted file ships no content and
-`--scan` cannot read it), filtered the same way.
+A deleted file is not listed: it ships no content and `--scan` cannot read it.
 
 If the public-file set is still empty, report "No public files changed", skip the `--scan`
 command below (on an empty list it exits 1 by design), and go to Step 1c: the branch's
@@ -133,7 +133,7 @@ Sweep them in ONE command with `--scan`, which runs the hook's own word-boundary
 matcher over a path list and applies the same public/gitignored/binary filters:
 
 ```bash
-git status --porcelain | awk '{print $2}' \
+PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py changed-public \
   | PYTHONIOENCODING=utf-8 python3 tools/check_public_pii.py --scan --stdin-paths
 ```
 
@@ -219,13 +219,17 @@ ref is still scanned). Pass `--base <ref>` for an explicit `<base>..HEAD`, `--re
 for another destination, `--tip <ref>` once per ref when the push sends a ref other than
 `HEAD`.
 
-What this range does not hold: a merge commit `land_branch.py` builds after the audit, and
-its `Merge-push:` trailer. Nothing reads those messages before the push until the pre-push
+The script also reads the branch's landing description, `output/landing-descriptions/<branch>.md`
+in the main checkout, because `land_branch.py` publishes it as the merge commit's message. Its
+stderr line says which file it read, or `landing description: none`. When a description is written
+or changed after the audit, run this step and Step 2 on it again.
+
+What this range does not hold: the `Merge-push:` trailer `land_branch.py` adds after the audit. Nothing reads that trailer before the push until the pre-push
 guard scans pushed messages (branch `prepush-guard-1129`, which imports this scanner).
 
 - Exit 2 = a denylist token in a message; `hits[]` names each commit sha. Add each to the
   findings as `<commit SHA8 message>`. A message is fixed only by rewording that unpushed
-  commit, so say so.
+  commit, so say so. A hit named `landing description` plus the branch name is fixed by editing that file.
 - Exit 1 = the scan could not run (missing or empty denylist, a rev that does not
   resolve), or the messages file was refused or could not be written. The audit is not done; fix the cause and rerun.
 - Exit 0 = no denylist hit. `warned[]` lists ordinary words that are also a pipeline
@@ -251,8 +255,12 @@ denylist missed, per the anti-anchoring rule in CLAUDE.md / Multi-Agent Design).
 
 Subagent instructions:
 > You are a PII reviewer for a PUBLIC code repository. Below are changed files and the
-> messages of the commits about to be pushed (also public, and permanent once pushed;
-> a private count, metric or directory name in a message is a leak too). Find
+> messages of the commits about to be pushed, with the branch's landing description when there
+> is one (it becomes the merge commit's message). All are public, and permanent once pushed;
+> a private count, metric or directory name in them is a leak too. Flag every
+> count taken from live data (pipeline rows, active processes, contacts, ledger sizes), in the
+> messages, the landing description and the changed files, as type `live-data count`, and
+> suggest a general wording without the number. Find
 > every piece of real personal/company identifying information that should not be in a
 > public repo: real person names, pipeline/target company names, email addresses, phone
 > numbers, physical addresses, side-venture names. Apply this boundary: KEEP real

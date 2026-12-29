@@ -220,7 +220,7 @@ Use `act_apply.py` for all three write types. All commands use `--repo-root .`.
 ```bash
 PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . pipeline-add "$(cat -- <file:company>)" --role "$(cat -- <file:role>)" --url "$(cat -- <file:url>)" --source-file "$(cat -- <file:source_file>)"
 ```
-Extract company name, role, and URL from the inbox item content. Leave out the option of any field not found (the parser refuses `--` as a value). Error code `not_stored` means the job is already in the pipeline and its row does not hold this link or these notes: leave the file, show the user the `message`, and ask whether to add it to the row.
+Extract company name, role, and URL from the inbox item content. Leave out the option of any field not found (the parser refuses `--` as a value). If the job is already in the pipeline (`action: duplicate_warning`), no row is added: its row gets the link, the notes and the file name that it does not hold, and keeps its own next action (`not_stored` names the default one that was not set). Tell the user the `summary`.
 
 **Contact capture → networking:**
 ```bash
@@ -236,7 +236,7 @@ PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . notes-add --cont
 ```
 Include `--company-slug` if a company name is identifiable (converts to lowercase-hyphen slug). Without it, routes to `data/notes.md` under `## From Inbox`.
 
-Check `status` in the returned JSON before deleting the inbox file. Only delete on `"status": "ok"`.
+Check `stored` in the returned JSON before deleting the inbox file. Only delete on `"stored": true` (the text is in the data file, read back after the write). `"status": "ok"` alone is not enough; without `stored: true` leave the file and show the message to the user.
 
 **Inbox cleanup — delete source files:** After each inbox item is successfully processed (executed OR immediately written), delete the source file with `PYTHONIOENCODING=utf-8 python3 tools/skill_cmd.py inbox-remove "$(cat -- <file:inbox_filename>)"` (the file's name alone, without `inbox/`). It deletes one ordinary file directly in `inbox/` and nothing else. Do NOT delete if: the write or execution failed; the user skipped the item; or `cancel` was typed.
 
@@ -279,7 +279,7 @@ PYTHONIOENCODING=utf-8 python3 tools/act_apply.py --repo-root . company-note-add
 Files for the command above: `content` holds From: \<sender\>\nSubject: \<subject\>\n\n\<key content from email\>.
 Pass the email's From, Subject, and a 2-3 sentence content summary as `--content`. Do NOT dump the full raw email body — summarize to preserve readability in company-notes.
 
-For each approved item: check `status: ok` in JSON response for every call → delete inbox file only after ALL calls for that item succeed; on any error, leave file in place and surface the error message to the user.
+For each approved item: check `stored: true` in JSON response for every call → delete inbox file only after ALL calls for that item succeed; on any error, leave file in place and surface the error message to the user.
 
 If no Gmail items of type `job_ad`, `contact_capture`, or `unclassifiable` exist, skip this prompt entirely and proceed directly to Step 5.
 

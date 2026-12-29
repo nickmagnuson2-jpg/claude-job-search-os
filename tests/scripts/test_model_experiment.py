@@ -217,6 +217,7 @@ def test_arm_argv_passes_each_allowed_tool_as_its_own_argument():
 def test_claude_scorer_gets_no_tools(tmp_path):
     """F1 (Fable r1): a scorer with Read could open runs.jsonl and unblind itself."""
     argv = me.scorer_argv("fable", tmp_path)
+    assert argv[argv.index("--settings") + 1] == '{"promptCacheTtl": "5m"}'
     assert argv[argv.index("--tools") + 1] == ""
     assert argv[argv.index("--model") + 1].startswith("claude-fable")
 

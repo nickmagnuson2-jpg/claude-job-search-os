@@ -1237,11 +1237,12 @@ def test_an_evening_reboot_does_not_make_morning_page_late_overnight(tmp_path):
                              launch_agents=agents) == round((late - stamp) / 3600, 1)
 
 
-def test_the_retired_weekly_rules_job_is_not_expected_even_where_it_is_still_installed(tmp_path):
-    """Retired 2026-12-27: its plist lies in disarmed/, so a Mac that still holds the
+@pytest.mark.parametrize("job", ["memory-promotion-scan", "detector-scan"])
+def test_a_retired_job_is_not_expected_even_where_it_is_still_installed(tmp_path, job):
+    """Retired 2026-12-27: the plist lies in disarmed/, so a Mac that still holds the
     installed copy is not told that the job is missing."""
-    name = "com.nickmagnuson.jobsearch.memory-promotion-scan.plist"
+    name = f"com.nickmagnuson.jobsearch.{job}.plist"
     repo = Path(__file__).resolve().parents[2]
     assert (repo / "tools" / "launchd" / "disarmed" / name).is_file()
     (tmp_path / name).write_text("installed copy", encoding="utf-8")
-    assert "memory-promotion-scan" not in cah.expected_jobs(repo, launch_agents=tmp_path)
+    assert job not in cah.expected_jobs(repo, launch_agents=tmp_path)

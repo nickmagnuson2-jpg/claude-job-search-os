@@ -43,7 +43,7 @@ def repo(tmp_path, monkeypatch):
         "p = pathlib.Path('routed.jsonl')\n"
         "p.open('a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "out = pathlib.Path('writer_out')\n"
-        "print(out.read_text() if out.exists() else json.dumps({'status': 'ok', 'action': 'added'}))\n"
+        "print(out.read_text() if out.exists() else json.dumps({'status': 'ok', 'action': 'added', 'stored': True}))\n"
         "sys.exit(int(pathlib.Path('writer_rc').read_text()) if pathlib.Path('writer_rc').exists() else 0)\n")
     subprocess.run([sys.executable, str(TOOLS / "inbox_extract.py"), "--repo-root", str(root),
                     "--out", "output/career-scan/inbox-blocks.jsonl"], check=True,
@@ -222,27 +222,34 @@ def test_a_command_outside_the_allowlist_stops_everything(repo, monkeypatch, cap
     assert not (repo["root"] / "pwned").exists()
 
 
-def test_a_failed_route_leaves_the_inbox_untouched(repo, monkeypatch, capsys):
+def _only_the_routed_block_stays(repo):
+    """The approved delete ran; the block whose text was not stored is still there."""
+    left = {b["sha256"] for b in apply.extract(_inbox(repo))}
+    assert left == {b["sha256"] for b in repo["blocks"][1:]}
+    assert dlog.load_executed(repo["root"]) == {repo["blocks"][0]["block_id"]}
+    return True
+
+
+def test_a_failed_route_keeps_only_its_own_block(repo, monkeypatch, capsys):
     _decide(repo)
     _approve(repo)
     (repo["root"] / "writer_rc").write_text("4")
     code, out = _run(repo, monkeypatch, capsys, "--apply")
     assert code == 1 and out["code"] == "routing_failed"
     assert out["results"][0]["rc"] == 4
-    assert _inbox(repo) == INBOX
-    assert not (repo["root"] / apply.EXECUTED_REL).exists()
+    assert out["kept"] == [repo["blocks"][1]["block_id"]] and out["removed"] == 1
+    assert _only_the_routed_block_stays(repo)
 
 
 @pytest.mark.parametrize("stdout,stored", [
-    ('{"status": "ok", "action": "added"}', True),
-    ('{"status": "ok", "action": "added", "warning": "Similar task already exists: x"}', True),
-    ('{"status": "ok", "action": "duplicate_warning", "logged": true}', True),
-    ('a note\n{"status": "ok", "action": "contact_add"}', True),
-    ('{"status": "ok", "action": "duplicate_warning"}', False),
-    ('{"status": "ok", "action": "duplicate_warning", "logged": false}', False),
-    ('{"status": "ok", "action": "exists"}', False),
-    ('{"status": "ok", "action": "added", "dry_run": true}', False),
-    ('{"status": "error", "action": "added"}', False),
+    ('{"status": "ok", "stored": true}', True),
+    ('{"status": "ok", "action": "duplicate_warning", "stored": true}', True),
+    ('a note\n{"status": "ok", "stored": true}', True),
+    ('{"status": "ok", "action": "added"}', False),
+    ('{"status": "ok", "action": "duplicate_warning", "logged": true}', False),
+    ('{"status": "ok", "checked": true, "stored": false}', False),
+    ('{"status": "ok", "stored": "true"}', False),
+    ('{"status": "ok", "stored": 1}', False),
     ('["ok"]', False),
     ("not json", False),
     ("", False),
@@ -255,30 +262,88 @@ def test_a_block_is_removed_only_when_its_writer_stored_something(
     (repo["root"] / "writer_out").write_text(stdout)
     code, out = _run(repo, monkeypatch, capsys, "--apply")
     assert ("dentist" not in _inbox(repo)) == stored
-    assert (repo["root"] / apply.EXECUTED_REL).exists() == stored
     if not stored:
-        assert code == 1 and out["code"] == "routing_failed" and out["reason"], out
-        assert _inbox(repo) == INBOX
+        assert code == 1 and out["code"] == "routing_failed" and out["results"][0]["reason"], out
+        assert _only_the_routed_block_stays(repo)
 
 
-@pytest.mark.parametrize("result", [
-    {"status": "ok", "action": "add"},
-    {"status": "ok", "action": "duplicate_warning", "logged": True},
-], ids=["added", "logged-to-an-existing-row"])
-def test_a_stored_text_gives_an_empty_reason(result):
-    assert apply.not_stored(json.dumps(result)) == ""
-
-
-def test_the_first_of_two_chained_writers_is_checked_too(repo, monkeypatch, capsys):
-    """The second writer reports a write; the first one stored nothing, so the chain stops."""
+def test_a_rerun_after_a_failure_stores_each_piece_once(repo, monkeypatch, capsys):
+    """Three chained pieces, the middle one fails: the third still runs, and the rerun runs
+    only the middle one and then removes the block (3520.F1)."""
     call = "python3 tools/todo_write.py add {} --repo-root ."
-    _decide(repo, todo_invocation=call.format("one") + " && " + call.format("two"))
+    _decide(repo, todo_invocation=" && ".join(call.format(w) for w in ("one", "two", "three")))
     _approve(repo)
-    (repo["root"] / "writer_out").write_text('{"status": "ok", "action": "duplicate_warning"}')
+    writer = repo["root"] / "tools" / "todo_write.py"
+    good = writer.read_text()
+    writer.write_text("import sys\nif 'two' in sys.argv:\n    sys.exit('broken')\n" + good)
     code, out = _run(repo, monkeypatch, capsys, "--apply")
-    assert code == 1 and out["code"] == "routing_failed"
-    assert len((repo["root"] / "routed.jsonl").read_text().splitlines()) == 1
-    assert _inbox(repo) == INBOX
+    ran = lambda: [json.loads(l)[1] for l in (repo["root"] / "routed.jsonl").read_text().splitlines()]
+    assert code == 1 and len(out["results"]) == 1 and "exited 1" in out["results"][0]["reason"]
+    assert ran() == ["one", "three"] and _only_the_routed_block_stays(repo)
+    writer.write_text(good)
+    code, out = _run(repo, monkeypatch, capsys, "--apply")
+    assert code == 0 and ran() == ["one", "three", "two"], out
+    assert "dentist" not in _inbox(repo)
+
+
+def _real_writers(root):
+    for f in TOOLS.glob("*.py"):
+        if f.name != "todo_write.py":
+            (root / "tools" / f.name).symlink_to(f)
+
+
+def test_a_refused_target_add_does_not_stop_the_rest(repo, monkeypatch, capsys):
+    root = repo["root"]
+    _real_writers(root)
+    (root / "data/scan-targets.yaml").write_text("companies:\n  - name: Acme\n    active: true\n")
+    call = "python3 tools/act_apply.py --repo-root . target-add {} --notes 'raised a round'"
+    _decide(repo, todo_invocation=" && ".join(call.format(c) for c in ("Hooli", "Acme", "Initech")))
+    _approve(repo)
+    for _ in range(2):   # the rerun writes nothing twice and names the same lost note
+        code, out = _run(repo, monkeypatch, capsys, "--apply")
+        targets = (root / "data/scan-targets.yaml").read_text()
+        assert code == 1 and [r["rc"] for r in out["results"]] == [1], out
+        assert "raised a round" in out["results"][0]["reason"]
+        assert [targets.count(f"name: {c}\n") for c in ("Hooli", "Acme", "Initech")] == [1, 1, 1]
+        assert targets.count("raised a round") == 2 and _only_the_routed_block_stays(repo)
+
+
+@pytest.mark.parametrize("known", ["Robin Example Senior", None], ids=["similar-person", "nobody"])
+def test_a_piece_that_builds_on_a_failed_one_is_not_run(repo, monkeypatch, capsys, known):
+    """create fails, so add-entry must not run: it would find the similar name and write the
+    text to another person."""
+    root = repo["root"]
+    _real_writers(root)
+    people = root / "data/people"
+    people.mkdir()
+    if known:
+        subprocess.run([sys.executable, str(TOOLS / "person_write.py"), "--repo-root", str(root),
+                        "create", known], check=True, capture_output=True)
+    before = {p.name: p.read_text() for p in people.glob("*.md")}
+    call = "python3 tools/person_write.py --repo-root . "
+    _decide(repo, todo_invocation=call + "create 'Robin Example' --bad-flag && "
+            + call + "add-entry 'Robin Example' --section owed --text 'a memo'")
+    _approve(repo)
+    code, out = _run(repo, monkeypatch, capsys, "--apply")
+    assert code == 1 and [r["rc"] for r in out["results"]] == [2, None], out
+    assert "add-entry was not run" in out["results"][1]["reason"]
+    assert {p.name: p.read_text() for p in people.glob("*.md")} == before
+    assert _only_the_routed_block_stays(repo)
+
+
+def test_a_dependent_piece_on_a_missing_person_is_not_stored(repo):
+    _real_writers(repo["root"])
+    res = apply.run_invocation("python3 tools/person_write.py --repo-root . add-entry 'Robin Example' "
+                               "--section owed --text 'a memo'", repo["root"], "b", [])
+    assert res[0]["rc"] == 1 and res[0]["reason"] and apply.load_routed(repo["root"]) == []
+
+
+@pytest.mark.parametrize("piece,want", [
+    (["w.py", "add", "x"], "add"), (["w.py", "--repo-root", ".", "add"], "add"),
+    (["w.py", "--dry-run", "--repo-root", ".", "log"], "log"), (["w.py", "--repo-root"], ""),
+])
+def test_command_of(piece, want):
+    assert apply.command_of(piece) == ("w.py", want)
 
 
 @pytest.mark.parametrize("content,stored", [(" --content 'met again, new facts'", True), ("", False)],
@@ -286,9 +351,7 @@ def test_the_first_of_two_chained_writers_is_checked_too(repo, monkeypatch, caps
 def test_a_contact_already_on_the_roster_with_the_real_writers(
         repo, monkeypatch, capsys, content, stored):
     root = repo["root"]
-    for f in TOOLS.glob("*.py"):
-        if f.name != "todo_write.py":
-            (root / "tools" / f.name).symlink_to(f)
+    _real_writers(root)
     (root / "data/networking.md").write_text(
         "# Networking\n\n## Contacts\n\n"
         "| Name | Company | Role | Relationship | Added | Last Interaction | Email |\n"
@@ -296,11 +359,16 @@ def test_a_contact_already_on_the_roster_with_the_real_writers(
         "| Jordan Sample | Acme | PM | peer | 2026-01-01 | - | - |\n\n"
         "## Interaction Log\n\n### Jordan Sample \u2014 Acme\n", encoding="utf-8")
     _decide(repo, todo_invocation="python3 tools/act_apply.py --repo-root . contact-add "
-                                  "'Jordan Sample' --company Acme" + content)
+                                  "'Jordan Sample' --company Hooli" + content)
     _approve(repo)
     code, out = _run(repo, monkeypatch, capsys, "--apply")
     assert ("met again, new facts" in (root / "data/networking.md").read_text()) == stored
     assert (code == 0) == stored and ("dentist" not in _inbox(repo)) == stored, out
+
+
+def test_the_first_stored_piece_makes_the_log_folder(tmp_path):
+    apply.record_routed(tmp_path, "b1", ["add", "one"])
+    assert apply.load_routed(tmp_path) == [["b1", ["add", "one"]]]
 
 
 def test_a_block_that_arrived_after_extraction_aborts(repo, monkeypatch, capsys):

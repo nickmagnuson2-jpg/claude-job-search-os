@@ -194,30 +194,16 @@ delegate already applied those - but the claim-level and voice-level decisions h
 Skipped by default. Most applications do not read one, and a fully generated and audited cover
 letter once went unused because the real artifact was an email.
 
-When the form does require one, follow the Problem-Solution structure in
-`framework/application-workflow.md`: lead with their challenge, prove you have solved something like it,
-bridge to what you would do for them. 250-350 words, hard ceiling 400.
+When the form does require one, **invoke `/cover-letter`. Do not draft or audit the letter here.**
 
-**Then run the Substance-Provenance Audit.** Apply `framework/writing-discipline.md`, which is canonical for
-the `N` / `C` / `I` / `G` labels and the invariant that `G` is blocked in any slot carrying a claim about who
-The user is, what he brings, what he wants, or what he has done.
+```
+/cover-letter [JD from Step 1] "[context]. Seeded by /apply: positioning spine is [spine from Step 5]; the CV leads with [proofs]. Do NOT update the pipeline, /apply owns that step."
+```
 
-| Slot | `G` allowed? | If `G` found |
-|---|---|---|
-| Thesis / opening claim | **No** | STOP. Ask the user to dictate it. |
-| Their-problem statement | **No** | STOP. Either `I` with a citable source, or it is speculation. |
-| Proof-point framing | **No** | STOP. Facts come from `data/projects/*.md`; framing must be `N` or `C`. |
-| Self-positioning | **No** | STOP. Ask the user to dictate that slot. |
-| Bridge | **No** | STOP. Ask for the link or extract from corpus. |
-| Closing CTA / logistics | Yes | Proceed. |
-| Salutation / sign-off | Yes | Proceed. |
-
-**Expect this to block, and do not treat that as a failure.** A cover letter is self-positioning nearly end
-to end. If most substantive sentences come back `G`, the finding is that the letter should not be drafted
-yet - ask the user for the spine.
-
-Save to `output/<company-slug>/MMDDYY-cover-letter.md`. This is the only filename `/apply` owns; CV and cheat
-sheet names belong to the delegate.
+`/cover-letter` owns the letter end to end: the source-corrections check of every project file it draws on,
+the provenance audit, the quality gates, the filename and the PDF. This step once held a shorter copy of that
+procedure without the source-corrections check, so a claim that had already been corrected could reach the
+letter. If a letter rule needs to change, change it in `/cover-letter`.
 
 ### Step 7b: Application form answers (whenever the portal asks free-text questions)
 
@@ -273,7 +259,8 @@ on 9 of 52 of the user's fit calls because his reasoning lived only in his head
 Use `tools/pipe_write.py` (never Edit — rows exceed the Edit-safe length).
 
 - **Not in the pipeline:** `add` with `--stage <pipeline_stage>`, `--url`, and the fit-reason flags.
-- **Already present:** `update`. Set CV Used, next action, notes. **Never regress a stage** - if the row is
+- **Already present:** `update`. Set CV Used (with the cover letter's filename after the CV's, when Step 7 ran),
+  next action, notes. **Never regress a stage** - if the row is
   already `Applied` or later, leave it and note that in the summary.
 - **`--notes` REPLACES the Notes cell**, so it drops any existing `[fit-reason ...]` tag. Re-apply the
   fit-reason in a separate `update` call after setting notes, or compose both in one call.
