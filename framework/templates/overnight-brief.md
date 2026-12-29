@@ -5,8 +5,14 @@ Last updated: YYYY-MM-DD
 The rules below reach commands by file: rule 20 says how to fill a `<file:NAME>`.
 
 <!--
-HOW TO USE. Copy to output/overnight-<MMDDYY>/brief.md, fill every <...>, create
-output/overnight-<MMDDYY>/NEEDS-OWNER.md, then launch with:
+HOW TO USE. Write the brief in another file, with every <...> filled and without the parts the
+template owns (`tools/brief_write.py new` adds them and names each one it finds), create
+output/overnight-<MMDDYY>/NEEDS-OWNER.md, and make the brief from it:
+
+  PYTHONIOENCODING=utf-8 python3 tools/brief_write.py new output/overnight-"$(cat -- <file:mmddyy>)"/brief.md --input "$(cat -- <file:input>)"
+
+Edit it only with the other commands of brief_write.py: the launcher refuses a text that they did
+not write. Then launch with:
 
   PYTHONIOENCODING=utf-8 python3 tools/launch_swarm.py output/overnight-"$(cat -- <file:mmddyy>)"/brief.md --org "$(cat -- <file:org_session>)" --dry-run
 
