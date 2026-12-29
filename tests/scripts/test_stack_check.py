@@ -303,11 +303,44 @@ def test_land_branch_refuses_a_stale_stack(repo, monkeypatch):
 
 
 # --- mutation kills, 2026-11-23 (stack_check: 10 survivors of 51) ----------------------
-def test_own_commits_lists_a_commit_once_when_the_reflog_repeats_it(repo):
+def test_own_commits_lists_a_commit_once_when_the_reflog_repeats_it(repo, monkeypatch):
+    monkeypatch.setitem(GIT_ENV, "GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
     repo.branch("p")
     x = repo.commit("x")
     repo.git("reset", "-q", "--hard", "HEAD~1")    # reset: not an own action
-    repo.git("merge", "-q", "--ff-only", x)        # merge: own action, same sha again
+    repo.git("cherry-pick", x)                     # own action, and the same sha again
+    assert repo.git("reflog", "show", "--format=%H", "refs/heads/p").split().count(x) == 2
+    assert sc.own_commits(repo.path, "p") == [x]
+
+
+# --- a commit taken in without making one (2026-12-28: a shared repair, false refusals) --
+TAKEN_IN = [
+    # (how the parent takes the repair in, the parent made a commit by it)
+    (("merge", "-q", "repair"), False),
+    (("pull", "-q", "--ff-only", ".", "repair"), False),
+    (("cherry-pick", "--ff", "repair"), False),
+    (("merge", "-q", "--no-ff", "-m", "x: Fast-forward", "repair"), True),
+    (("cherry-pick", "repair"), True),
+]
+
+
+@pytest.mark.parametrize("how,made", TAKEN_IN, ids=[" ".join(t[0][:3]) for t in TAKEN_IN])
+def test_a_fast_forward_makes_no_parent(repo, how, made):
+    repo.branch("repair")
+    repo.commit("r1")
+    repo.checkout("main")
+    repo.branch("parent")
+    repo.git(*how)
+    repo.branch("child")
+    repo.commit("c1")
+    repo.checkout("parent")
+    repo.commit("p1")
+    assert _parents(sc.check(repo.path, "child")) == (["parent"] if made else [])
+
+
+def test_a_commit_titled_fast_forward_is_the_branchs_own(repo):
+    repo.branch("p")
+    x = repo.commit("note: fast-forward")
     assert sc.own_commits(repo.path, "p") == [x]
 
 

@@ -10,7 +10,11 @@ count). A review row counts toward the work at `head` when ANY holds:
   - its reviewed commit is in `main..head` (the work's own unlanded lineage, so a new branch
     cut from the capped tip carries the count);
   - one of its unlanded commits has the patch-id of a commit `git cherry <main> <head>` lists
-    as not on main (the same patches carried onto a new branch);
+    as not on main (the same patches carried onto a new branch). A commit that BOTH lines hold,
+    the same sha, ties them only when the row's branch made it, or when no branch with a review
+    of its own is known to have made it (stack_check.own_commits). Otherwise a repair that
+    several branches took in would make a review of one a round of all (RULING Q444 a).
+    LIMIT: a deleted branch or an expired reflog leaves the maker unknown, and the row counts;
   - one of its unlanded commits has the patch-id of the COMBINED diff (merge-base with main to
     X) of an unlanded commit X that is the reviewed commit or descends from it: `git merge
     --squash` onto a new branch turns the whole reviewed line into one patch (swarm 122226 S4).
@@ -48,6 +52,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decision_write as dw  # noqa: E402
+import stack_check  # noqa: E402
 
 # RULING Q104 (design 120426 C2, R6): at most 3 review rounds per branch, counted by a tool.
 REVIEW_ROUND_CAP = 3
@@ -137,8 +142,10 @@ def _patch_ids(root: Path, what: str, commits: list[str]) -> dict[str, set[str]]
 class Lineage:
     """What `main` and the work at `head` hold, read from git once per check."""
 
-    def __init__(self, root: Path, head: str | None, main_ref: str = "main"):
+    def __init__(self, root: Path, head: str | None, main_ref: str = "main",
+                 reviewed: frozenset[str] = frozenset()):
         self.root, self.head, self.main_ref = Path(root), head, main_ref
+        self.reviewed = reviewed           # the branches that have a review of their own
         self.on_main: set[str] = set()
         self.work: set[str] = set()
         self.patches: set[str] = set()
@@ -156,7 +163,8 @@ class Lineage:
             self.patches = set().union(
                 *_patch_ids(self.root, f"the work at {head[:8]}", unlanded).values())
         self._trees: dict[str, list[str]] | None = None
-        self._unlanded_ids: dict[str, set[str]] = {}
+        self._unlanded_ids: dict[str, dict[str, set[str]]] = {}
+        self._makers: dict[str, set[str]] | None = None
         self._combined: dict[str, tuple[str, set[str]]] = {}
         self._main_ids: dict[str, set[str]] = {}
         self._children: dict[str, list[str]] | None = None
@@ -182,14 +190,34 @@ class Lineage:
                 self._trees.setdefault(t, []).append(c)
         return self._trees.get(tree, [])
 
-    def shares_patch(self, commit: str) -> bool:
-        """A commit of `commit`'s unlanded lineage carries a patch the work has not landed."""
+    def shares_patch(self, commit: str, by: str | None = None) -> bool:
+        """A commit of `commit`'s unlanded lineage carries a patch the work has not landed. With
+        `by`, the branch the review names, a commit both lines hold must tie them (_ties)."""
         if not self.patches or not self._has(commit):
             return False
         if commit not in self._unlanded_ids:
-            self._unlanded_ids[commit] = set().union(*_patch_ids(
-                self.root, f"the line of {commit[:8]}", self._unlanded(commit)).values())
-        return bool(self._unlanded_ids[commit] & self.patches)
+            self._unlanded_ids[commit] = _patch_ids(
+                self.root, f"the line of {commit[:8]}", self._unlanded(commit))
+        return any(c not in self.work or self._ties(c, by)
+                   for c, ids in self._unlanded_ids[commit].items() if ids & self.patches)
+
+    def _ties(self, shared: str, by: str | None) -> bool:
+        """A review of branch `by` counts through a commit both lines hold: `by` made it, or no
+        reviewed branch is known to have made it."""
+        if by is None:
+            return True
+        if self._makers is None:
+            self._makers = {}
+            refs = _read(self.root, "the local branches", "for-each-ref", "--format=%(refname)",
+                         "refs/heads")
+            for ref in refs:
+                name = ref.removeprefix("refs/heads/")
+                if name in self.reviewed:
+                    for c in stack_check.produced(_text(self.root, f"the reflog of {name}",
+                                                        *stack_check.REFLOG, ref)):
+                        self._makers.setdefault(c, set()).add(name)
+        makers = self._makers.get(shared, set())
+        return not makers or by in makers
 
     def _combined_ids(self, commit: str) -> tuple[str, set[str]]:
         """(merge-base with main, the patch-id of everything `commit` holds that main does not,
@@ -278,9 +306,14 @@ def brief_key(row: dict) -> tuple[set[str], str] | None:
     return {p for p in b["paths"] if isinstance(p, str)}, b["sha"]
 
 
+def _brief_only(row: dict) -> bool:
+    """A round of its brief, not of the branch it ran from."""
+    return brief_key(row) is not None and not row.get("paths")
+
+
 def counts_toward(row: dict, lin: Lineage, branch: str | None) -> bool:
-    if brief_key(row) and not row.get("paths"):
-        return False                       # a round of its brief, not of the branch it ran from
+    if _brief_only(row):
+        return False
     head = row.get("head")
     commits = [head] if isinstance(head, str) and _SHA_RE.match(head) \
         else lin.commits_of_tree(row["tree"])
@@ -292,7 +325,7 @@ def counts_toward(row: dict, lin: Lineage, branch: str | None) -> bool:
     for c in commits:
         if c in lin.on_main:
             continue
-        if c in lin.work or lin.shares_patch(c) or lin.squashed(c):
+        if c in lin.work or lin.shares_patch(c, row.get("branch")) or lin.squashed(c):
             return True
         if same_name and not lin.squash_landed(c):
             return True
@@ -304,8 +337,9 @@ def review_rounds(ledgers: list[Path], root: Path, branch: str | None, head: str
     """The distinct reviewed trees of the work at `head` (module docstring), from every ledger
     given. Rows with tree null, or waived, are not counted. Raises GitReadFailed when git cannot
     answer: a count taken without a read is not a count."""
-    lin = Lineage(root, head, main_ref)
     rows = [r for r in _rows(ledgers) if r.get("tree") and not r.get("waived")]
+    lin = Lineage(root, head, main_ref, frozenset(
+        r["branch"] for r in rows if isinstance(r.get("branch"), str) and not _brief_only(r)))
     return sorted({r["tree"] for r in rows if counts_toward(r, lin, branch)})
 
 

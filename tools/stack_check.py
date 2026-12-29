@@ -15,8 +15,9 @@ naming its parent with 5 commits missing, and finds no refusal anywhere today.
 THE RULE. Tip T is stacked on branch P when T contains a commit that P itself produced and that
 is not yet in main, while P's current tip is not in T and T is not in P (a branch that
 contains T, e.g. T's own later history or a parent that fast-forwarded onto T, is not its parent). "P itself produced" = a commit recorded in
-P's reflog by commit, merge, rebase, cherry-pick, pull or am, so a branch that was only created
-at someone else's commit (a backup, a fresh branch) is never anyone's parent. The refusal names
+P's reflog by commit, merge, rebase, cherry-pick, pull or am, but not by a fast-forward, which
+makes no commit. So a branch that was only created at someone else's commit (a backup, a fresh
+branch) or only moved forward to one is never anyone's parent. The refusal names
 P, the newest of P's commits that T has (built_on), P's tip, and the commits T is missing.
 
 MECHANISM ONLY. land_branch.py and suite_record.py call check() and decide what a refusal means
@@ -32,11 +33,16 @@ LIMITS (by construction, not bugs):
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 
 OWN_ACTIONS = ("commit", "merge", "rebase", "cherry-pick", "pull", "am")
+REFLOG = ("reflog", "show", "--format=%H\t%gs")    # then the full refname
+# "merge x: Fast-forward", "pull . x: Fast-forward", "cherry-pick: fast-forward". A commit's title
+# follows the first colon, so a title that ends in the word does not match.
+_FAST_FORWARD_RE = re.compile(r"(merge|pull|cherry-pick)\b[^:]*: fast-forward", re.IGNORECASE)
 
 
 @dataclass
@@ -78,12 +84,16 @@ def _branches(repo: str) -> dict:
 
 def own_commits(repo: str, branch: str) -> list:
     """Commits the branch itself produced, newest first, from its reflog."""
-    out = _git(repo, "reflog", "show", "--format=%H\t%gs", f"refs/heads/{branch}").stdout
+    return produced(_git(repo, *REFLOG, f"refs/heads/{branch}").stdout)
+
+
+def produced(reflog: str) -> list:
+    """own_commits, from the text REFLOG prints (review_rounds reads it with its own git)."""
     seen, own = set(), []
-    for line in out.splitlines():
+    for line in reflog.splitlines():
         sha, _, msg = line.partition("\t")
         action = msg.split(":", 1)[0].split(" ", 1)[0]
-        if action in OWN_ACTIONS and sha not in seen:
+        if action in OWN_ACTIONS and sha not in seen and not _FAST_FORWARD_RE.fullmatch(msg):
             seen.add(sha)
             own.append(sha)
     return own
