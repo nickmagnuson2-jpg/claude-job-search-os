@@ -370,6 +370,78 @@ def test_a_grant_admits_the_fourth_round(tmp_path, repo, monkeypatch, name, buil
         assert "grant" not in res and seen == []
 
 
+# ------------------------------------------------------------------- a commit two branches hold
+def shared(root, take=("merge", "-q", "base"), maker_reviewed=True, reviewed_as="feat-x"):
+    """`base` makes one repair; feat-x takes it in by `take`, adds its own work and is reviewed;
+    HEAD is on `sibling`, which holds the repair and work of its own."""
+    sh(root, "checkout", "-q", "-b", "base")
+    commit(root, "repair.txt", "r\n")
+    rows = [row(root, "base")] if maker_reviewed else []
+    sh(root, "checkout", "-q", "-b", "feat-x", "main")
+    commit(root, "x.txt", "x\n") if "--no-ff" in take else None
+    sh(root, *take)
+    commit(root, "x2.txt", "x2\n")
+    rows.append(row(root, reviewed_as))
+    sh(root, "checkout", "-q", "-b", "sibling", "base")
+    commit(root, "s.txt", "s\n")
+    return rows
+
+
+def shared_and_the_maker_went_on(root):
+    rows = shared(root)
+    sh(root, "checkout", "-q", "base")
+    commit(root, "repair2.txt", "r2\n")
+    rows.append(row(root, "base"))
+    sh(root, "checkout", "-q", "sibling")
+    return rows
+
+
+def shared_and_the_maker_deleted(root):
+    rows = shared(root)
+    sh(root, "branch", "-q", "-D", "base")
+    return rows
+
+
+def shared_as_a_copy(root):
+    """A reviewed branch `copy` made another commit with the repair's patch; feat-x holds that."""
+    rows = shared(root)
+    sh(root, "checkout", "-q", "-b", "copy", "main")
+    commit(root, "c.txt", "c\n")
+    sh(root, "cherry-pick", "base")
+    copy = row(root, "copy")
+    sh(root, "checkout", "-q", "-B", "feat-x", "copy")
+    commit(root, "x.txt", "x\n")
+    rows = [rows[0], copy, row(root, "feat-x")]
+    sh(root, "checkout", "-q", "sibling")
+    return rows
+
+
+SHARED = [
+    # (name, build, the branches whose reviews count for `sibling`)
+    ("taken in by a merge commit", lambda r: shared(r, ("merge", "-q", "--no-ff", "-m", "m", "base")),
+     ["base"]),
+    ("taken in by fast-forward", shared, ["base"]),
+    ("the reviewed branch made it", shared_and_the_maker_went_on, ["base", "base"]),
+    ("its maker has no review", lambda r: shared(r, maker_reviewed=False), ["feat-x"]),
+    ("its maker has only a brief's review", lambda r: [
+        dict(x, brief={"paths": ["b.md"], "sha": "a"}) if x["branch"] == "base" else x
+        for x in shared(r)], ["feat-x"]),
+    ("its maker is deleted", shared_and_the_maker_deleted, ["base", "feat-x"]),
+    ("the row names no branch", lambda r: shared(r, reviewed_as=None), ["base", None]),
+    ("the patch under another sha", shared_as_a_copy, ["base", "copy", "feat-x"]),
+]
+
+
+@pytest.mark.parametrize("name,build,counted", SHARED, ids=[t[0] for t in SHARED])
+def test_a_shared_commit_ties_a_review_to_the_branch_that_made_it(tmp_path, repo, name, build,
+                                                                  counted):
+    """2026-12-28: branches that held one repair used up each other's rounds."""
+    rows = build(repo)
+    trees = rr.review_rounds(ledger(tmp_path, rows), repo, "sibling",
+                             sh(repo, "rev-parse", "HEAD"))
+    assert sorted(str(r["branch"]) for r in rows if r["tree"] in trees) == sorted(map(str, counted))
+
+
 def test_rereviewing_a_reviewed_tree_is_not_a_new_round(tmp_path, repo):
     rows = capped(repo)
     res = check(tmp_path, repo, rows, "feat-x")
@@ -607,6 +679,10 @@ def test_landing_counts_against_the_main_it_is_given(tmp_path, repo):
 
 
 # ------------------------------------------------------------------- a failed git read refuses
+def case_shared(root):
+    return shared(root), "sibling"
+
+
 READS = [
     # (name, the git arguments that identify the read, what the refusal names, build)
     ("object listing", ("cat-file", "--batch-all-objects"), "every commit object", case_squash),
@@ -621,6 +697,8 @@ READS = [
     ("one merge-base", ("merge-base",), "the merge-base of", case_squash),
     ("patch text", ("show",), "the patches of", case_squash),
     ("patch ids", ("patch-id",), "the patch-ids of", case_squash),
+    ("local branches", ("for-each-ref",), "the local branches", case_shared),
+    ("a branch's reflog", ("reflog",), "the reflog of", case_shared),
 ]
 FAILURES = {
     "nonzero exit": lambda cmd: subprocess.CompletedProcess(cmd, 128, "", "fatal"),
@@ -710,12 +788,19 @@ def test_a_same_name_row_counts_when_git_cannot_say_its_squash_landed(tmp_path, 
     assert check(tmp_path, repo, rows, "feat-x")["rounds"] == 4
 
 
-def test_one_count_makes_no_git_read_twice(tmp_path, repo, monkeypatch):
-    rows, branch = case_same_name_recut_and_nothing_landed(repo)
+@pytest.mark.parametrize("build,rounds", [(case_same_name_recut_and_nothing_landed, 4),
+                                          (case_shared, 2)], ids=["name reused", "shared commit"])
+def test_one_count_makes_no_git_read_twice(tmp_path, repo, monkeypatch, build, rounds):
+    rows, branch = build(repo)
+    if build is case_shared:                       # a second reviewed line that holds the repair
+        sh(repo, "checkout", "-q", "feat-x")
+        commit(repo, "x3.txt", "x3\n")
+        rows.append(row(repo, "feat-x"))
+        sh(repo, "checkout", "-q", branch)
     seen, real = [], rr._run
     monkeypatch.setattr(rr, "_run", lambda root, *a, stdin=None: (
         seen.append((a, stdin)), real(root, *a, stdin=stdin))[1])
-    assert check(tmp_path, repo, rows, branch)["rounds"] == 4
+    assert check(tmp_path, repo, rows, branch)["rounds"] == rounds
     twice = [a for i, a in enumerate(seen) if a in seen[:i]]
     assert seen and twice == []
 
