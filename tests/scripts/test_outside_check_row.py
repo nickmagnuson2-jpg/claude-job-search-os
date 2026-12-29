@@ -320,7 +320,7 @@ def test_a_branch_no_launch_names_is_noted_not_refused(built):
 
 
 # ------------------------------------------------------------------ a section without a branch
-OWNS = WITH_LINE.replace(LINE, LINE + "- **Owns:** `data/workstreams/w.md`, `data/people/`\n")
+OWNS = WITH_LINE.replace(LINE, LINE + "- **Owns:** `data/workstreams/w.md`, `data/later.md`, `data/people/`\n")
 
 
 @pytest.fixture
@@ -339,29 +339,170 @@ def _touch(root, rel, seconds):
     os.utime(root / "data" / rel, (t, t))
 
 
-def test_a_section_without_a_branch_needs_a_check_after_its_last_change(records, monkeypatch, capsys):
-    window = {"window": "2026-12-23T17:00:00-08:00 to 2099-01-01T00:00:00-08:00"}
+WINDOW = "2026-12-23T17:00:00-08:00 to 2099-01-01T00:00:00-08:00"
+
+
+def close(root, monkeypatch, name="ev"):
+    """The retro's evidence, written by the real command function: the moment the section's files
+    are compared at. Returns the RETRO.md line that names it."""
+    org = root.parent / "proj" / f"{BUILDER}.jsonl"
+    org.parent.mkdir(exist_ok=True)
+    org.write_text(json.dumps({
+        "type": "assistant", "timestamp": "2026-12-24T03:00:00Z", "sessionId": BUILDER,
+        "message": {"content": [{"type": "tool_use", "id": "o1", "name": "Bash", "input": {"command": "ls"}}]}}) + "\n")
+    monkeypatch.setattr(sr, "TRANSCRIPT_ROOT", root.parent)
+    since, until = map(sr.to_utc, ("2026-12-23T17:00:00-08:00", "2026-12-24T17:00:00-08:00"))
+    out = root / "output" / name
+    sr.evidence(SID, since, until, [str(org)], [], root, out, with_run_metrics=False)
+    f = out / "counts.json"
+    return f"Evidence: `{f.relative_to(root)}` sha256:{sr._sha256(f)}\n"
+
+
+def without_branch(root, evidence="", window=WINDOW):
+    text = tp._retro(root, window=window) + evidence
+    return [p.partition("outside check: ")[2] for p in sr.plan_review_problems(text, SID, KEY, root)
+            if "outside check" in p]
+
+
+def checked(root, monkeypatch, capsys):
+    _fill(root)
+    code, out = record(root, monkeypatch, capsys, branch=None)
+    assert code == 0, out
+
+
+def _people(root):
+    return root / "data" / "people"
+
+
+AGAIN = " since the check; run the check again, then swarm_retro.py evidence"
+CHANGED = "data/people/a.md changed"
+GONE = "data/people/a.md is gone"
+
+
+@pytest.mark.parametrize("act, says", [
+    (lambda r: None, None),
+    # in an owned folder
+    (lambda r: (_people(r) / "a.md").write_text("b"), CHANGED),
+    (lambda r: ((_people(r) / "a.md").write_text("b"), _touch(r, "people/a.md", -3600)), CHANGED),
+    (lambda r: (_people(r) / "a.md").unlink(), GONE),
+    (lambda r: (_people(r) / "a.md").rename(_people(r) / "b.md"), GONE + ", data/people/b.md is new"),
+    (lambda r: (_people(r) / "b.md").write_text("a"), "data/people/b.md is new"),
+    (lambda r: ((_people(r) / "sub").mkdir(), (_people(r) / "sub" / "c.md").write_text("c")),
+     "data/people/sub/c.md is new"),
+    # a single owned file
+    (lambda r: (r / "data/workstreams/w.md").write_text("b"), "data/workstreams/w.md changed"),
+    (lambda r: (r / "data/workstreams/w.md").unlink(), "data/workstreams/w.md is gone"),
+    (lambda r: (r / "data/workstreams/w.md").rename(r / "data/workstreams/v.md"), "data/workstreams/w.md is gone"),
+    (lambda r: (r / "data/later.md").write_text("b"), "data/later.md is new"),
+    # no change of the section's content
+    (lambda r: _touch(r, "people/a.md", 3600), None),
+    (lambda r: (_people(r) / "sub").mkdir(), None),
+    (lambda r: (r / "data" / "other.md").write_text("x"), None),
+], ids=["nothing", "folder: changed", "folder: changed, old time", "folder: deleted", "folder: renamed",
+        "folder: new", "folder: new in a subfolder", "file: changed", "file: deleted", "file: renamed",
+        "file: new", "touched", "empty folder", "not owned"])
+def test_the_files_of_a_section_without_a_branch_are_compared(records, monkeypatch, capsys, act, says):
+    checked(records, monkeypatch, capsys)
+    act(records)
+    assert without_branch(records, close(records, monkeypatch)) == ([says + AGAIN] if says else [])
+
+
+@pytest.mark.parametrize("window", [WINDOW, "not readable", "2026-12-23T17:00:00-08:00 to 2026-12-24T17:00:00-08:00"])
+def test_a_change_after_the_evidence_is_not_the_sections(records, monkeypatch, capsys, window):
+    checked(records, monkeypatch, capsys)
+    evidence = close(records, monkeypatch)
+    (_people(records) / "a.md").unlink()
+    (records / "data" / "workstreams" / "w.md").write_text("a later swarm")
+    assert without_branch(records, evidence, window=window) == []
+
+
+def test_evidence_run_again_later_says_what_to_do_and_that_clears_it(records, monkeypatch, capsys):
+    checked(records, monkeypatch, capsys)
+    assert without_branch(records, close(records, monkeypatch)) == []
+    (_people(records) / "a.md").write_text("a later swarm")
+    assert without_branch(records, close(records, monkeypatch)) == [CHANGED + AGAIN]
+    assert record(records, monkeypatch, capsys, branch=None, out="output/2.txt", text="again")[0] == 0
+    assert without_branch(records, close(records, monkeypatch, "ev2")) == []
+
+
+def test_files_that_are_not_the_sections_work_are_not_opened(records, monkeypatch, capsys):
+    outside = records.parent / "elsewhere"
+    outside.mkdir()
+    (outside / "x.md").write_text("not in the repo")
+    links = {"file.md": outside / "x.md", "folder": outside, "linked": records / "data" / "workstreams",
+             "hidden.md": _people(records) / ".env", "gone.md": "nowhere"}
+    for name, target in links.items():
+        (_people(records) / name).symlink_to(target)
+    left_out = [_people(records) / n for n in (".DS_Store", "x.pyc", ".env", ".env.local")]
+    for f in left_out:
+        f.write_text("x")
+    for f in (*left_out, outside / "x.md"):
+        f.chmod(0)                                                        # opening it would fail
+    checked(records, monkeypatch, capsys)
+    [row] = swarm_events.read(records, "outside_check")
+    assert row["files"] == {f"data/{f}": sr._sha256(records / "data" / f) for f in ("people/a.md", "workstreams/w.md")}
+
+
+@pytest.mark.parametrize("owns", ["../elsewhere/", "{}/elsewhere/"])
+def test_an_owned_place_outside_the_repo_is_not_listed(records, monkeypatch, capsys, owns):
+    (records.parent / "elsewhere").mkdir()
+    (records.parent / "elsewhere" / "x.md").write_text("x")
+    launch(records, branch="none", name="o.md",
+           brief=OWNS.replace("`data/people/`", f"`{owns.format(records.parent)}`"))
+    listed = []
+    real = Path.rglob
+    monkeypatch.setattr(Path, "rglob", lambda self, *a: listed.append(self) or real(self, *a))
+    checked(records, monkeypatch, capsys)
+    assert list(swarm_events.read(records, "outside_check")[0]["files"]) == ["data/workstreams/w.md"]
+    assert [d for d in listed if "elsewhere" in str(d)] == []
+
+
+def test_a_link_counts_with_the_content_it_points_at(records, monkeypatch, capsys):
+    target = records / "data" / "other.md"
+    target.write_text("one")
+    (_people(records) / "link.md").symlink_to(target)
+    checked(records, monkeypatch, capsys)
+    target.write_text("two")
+    assert without_branch(records, close(records, monkeypatch)) == ["data/people/link.md changed" + AGAIN]
+
+
+def test_only_a_section_without_a_branch_saves_files(built, monkeypatch, capsys):
+    assert record(built, monkeypatch, capsys)[0] == 0
+    assert "files" not in swarm_events.read(built, "outside_check")[0]
+    close(built, monkeypatch)
+    assert json.loads((built / "output/ev/counts.json").read_text())["outside_files"] == {}
+
+
+@pytest.mark.parametrize("evidence", ["none", "without the files"])
+def test_a_check_without_closing_evidence_does_not_count(records, monkeypatch, capsys, evidence):
+    checked(records, monkeypatch, capsys)
+    line = ""
+    if evidence != "none":
+        close(records, monkeypatch)
+        f = records / "output/ev/counts.json"
+        d = json.loads(f.read_text())
+        del d["outside_files"]
+        f.write_text(json.dumps(d))
+        line = f"Evidence: `output/ev/counts.json` sha256:{sr._sha256(f)}\n"
+    [p] = without_branch(records, line)
+    assert "run swarm_retro.py evidence again" in p
+
+
+def test_a_section_without_a_branch_needs_a_row(records, monkeypatch, capsys):
     _fill(records)
-    bad = lambda **kw: [p for p in _probs(records, **kw) if "outside check" in p]  # noqa: E731
-    assert bad(**window) == ["plan review: S1: outside check: no row"]
+    assert without_branch(records, close(records, monkeypatch)) == ["no row"]
     assert record(records, monkeypatch, capsys, branch="x1")[0] == 2      # it has none
     assert record(records, monkeypatch, capsys, branch=None)[0] == 0
     assert "checked_tree" not in swarm_events.read(records, "outside_check")[0]
-    assert bad(**window) == []
-    for rel in ("workstreams/w.md", "people/a.md"):
-        _touch(records, rel, 3600)
-        [p] = bad(**window)
-        assert f"data/{rel} changed after the check" in p
-        assert bad(window="not readable")   # no window end, nothing is exempt
-        assert bad() == []         # after the window end the change is not the section's
-        _touch(records, rel, -3600)
 
 
-def test_an_owned_file_that_is_gone_does_not_break_the_check(records, monkeypatch, capsys):
-    assert record(records, monkeypatch, capsys, branch=None)[0] == 0
-    (records / "data" / "people" / "a.md").unlink()
-    _fill(records)
-    assert missing(records) == []
+def test_a_row_without_files_never_passes(records, monkeypatch, capsys):
+    checked(records, monkeypatch, capsys)
+    log = swarm_events.events_path(records)
+    rows = [json.loads(x) for x in log.read_text().splitlines()]
+    assert rows[-1].pop("files")
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert without_branch(records, close(records, monkeypatch)) == ["no fingerprints saved, run the check again"]
 
 
 # ------------------------------------------------------------------ where a missing row is seen
