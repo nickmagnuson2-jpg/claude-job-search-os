@@ -20,7 +20,8 @@ WHAT brief_check REQUIRES (framework/templates/overnight-brief.md is the shape):
   * the headings Ranked backlog, Rules for every session, Sections and Close-out: run
     metrics, with the backlog before the sections;
   * one `Ends at:` line above the first heading (end_problems); main also refuses to launch once
-    that time has passed (launch_end_problems);
+    that time has passed (launch_end_problems), and main refuses a text that brief_write.py did
+    not record, unless the swarm has launched already (brief_record_problems);
   * rules numbered 1 to RULE_COUNT under Rules for every session, equal to the template's, or on a
     reopen the rules this swarm first launched with (launched_text);
   * a tier tag at the end of each rule under a 'Swarm rules ...' heading (tier_problems), and a
@@ -401,6 +402,22 @@ def launched_text(brief: Path, root: Path) -> str:
         except OSError:
             return ""
     return ""
+
+
+def brief_record_problems(brief: Path, root: Path) -> list:
+    """A brief whose text its writer did not record, unless its swarm has launched already. The launch
+    asks this, not brief_check: an edit checks a temp file, which has no row of its own."""
+    import brief_write   # here, because it imports this module
+    brief = Path(brief).resolve()
+    stem = swarm_events.stem_of_brief(brief)
+    rows = swarm_events.read(Path(main_checkout(Path(root))), "launch", stem) if stem else []
+    launched = any(r.get("source") == "launch" and not Path(r.get("brief_path") or "").match(FRAME_PLAN_GLOB)
+                   for r in rows)
+    if launched or brief_write.recorded(brief):
+        return []
+    return [f"{brief.name}: tools/brief_write.py did not record this text, so it was made or edited by hand; "
+            "move it aside and make it again with `brief_write.py new FILE --input FILE`, then edit it only "
+            "with the other commands of brief_write.py"]
 
 
 def _h2_starting(b: "Brief", prefix: str) -> str:
@@ -1813,7 +1830,8 @@ def main(argv=None) -> int:
     for w in review_warnings(a.brief.read_text(), ledger_root):
         print(f"WARNING: {w}", file=sys.stderr)
     ends_at, _ = brief_end(a.brief.read_text())
-    problems = brief_check(a.brief, a.org, ledger_root=ledger_root) or launch_end_problems(ends_at)
+    problems = (brief_check(a.brief, a.org, ledger_root=ledger_root) or launch_end_problems(ends_at)
+                or brief_record_problems(a.brief, ledger_root))
     if problems:
         print("launch_swarm: refusing to launch; fix the brief first:", file=sys.stderr)
         for p in problems:

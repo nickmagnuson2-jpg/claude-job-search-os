@@ -109,3 +109,12 @@ def _launched_windows_run(monkeypatch):
     ls = sys.modules.get("launch_swarm")
     if ls is not None:
         monkeypatch.setattr(ls, "windows_not_running", lambda repo, windows: {})
+
+
+@pytest.fixture(autouse=True)
+def _brief_is_recorded(monkeypatch):
+    """launch_swarm.main refuses a brief that brief_write.py did not write. Tests write theirs by
+    hand, so there every brief counts as recorded; test_brief_recorded.py tests the refusal."""
+    ls = sys.modules.get("launch_swarm")
+    if ls is not None:
+        monkeypatch.setattr(ls, "brief_record_problems", lambda brief, root: [])
